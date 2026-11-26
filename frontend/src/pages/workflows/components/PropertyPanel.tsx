@@ -297,7 +297,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         formValues.confidence = nodeConfig.confidence ?? node.data.confidence ?? node.data.defaultConfidence ?? 0.5;
 
         // 执行配置
-        formValues.intervalSeconds = nodeConfig.interval_seconds || 1;
+        formValues.intervalSeconds = nodeConfig.interval_seconds ?? 1;
         formValues.vlTimeoutOverrideEnabled = isVlAlgorithm && nodeConfig.runtime_timeout_override_enabled === true;
         formValues.runtimeTimeout = formValues.vlTimeoutOverrideEnabled
           ? (nodeConfig.runtime_timeout || vlDefaultTimeout)
@@ -1063,9 +1063,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
               <Form.Item
                 label={tr("检测间隔（秒）")}
                 name="intervalSeconds"
-                extra={tr("每N秒执行一次检测，1表示每帧都检测")}
+                extra={tr("0 表示检测每个分析帧，1 表示每秒最多检测一次")}
               >
-                <InputNumber min={0.1} max={60} step={0.1} style={{ width: '100%' }} />
+                <InputNumber min={0} max={60} step={0.1} style={{ width: '100%' }} />
               </Form.Item>
 
               {isOcrAlgorithm ? (

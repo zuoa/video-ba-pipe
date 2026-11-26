@@ -310,7 +310,7 @@ export default function AlgorithmWizard() {
       form.setFieldsValue({
         algorithmName: algorithm.name,
         algorithmDescription: algorithm.description || '',
-        intervalSeconds: algorithm.interval_seconds || 1,
+        intervalSeconds: algorithm.interval_seconds ?? 1,
         runtimeTimeout: algorithm.runtime_timeout || vlConfig.timeout_seconds || 30,
         enableWindowCheck: algorithm.enable_window_check || false,
         windowSize: algorithm.window_size || 30,
@@ -346,7 +346,7 @@ export default function AlgorithmWizard() {
       form.setFieldsValue({
         algorithmName: algorithm.name,
         algorithmDescription: algorithm.description || '',
-        intervalSeconds: algorithm.interval_seconds || 1,
+        intervalSeconds: algorithm.interval_seconds ?? 1,
         labelName: algorithm.label_name || 'OCR Text',
         labelColor: algorithm.label_color || '#1677ff',
         ocrDetectionModelId: ocrConfig.detection_model_id,
@@ -378,7 +378,7 @@ export default function AlgorithmWizard() {
       form.setFieldsValue({
         algorithmName: algorithm.name,
         algorithmDescription: algorithm.description || '',
-        intervalSeconds: algorithm.interval_seconds || 1,
+        intervalSeconds: algorithm.interval_seconds ?? 1,
         enableWindowCheck: algorithm.enable_window_check || false,
         windowSize: algorithm.window_size || 30,
         windowMode: algorithm.window_mode || 'ratio',
@@ -407,7 +407,7 @@ export default function AlgorithmWizard() {
           form.setFieldsValue({
             algorithmName: algorithm.name,
             algorithmDescription: algorithm.description || '',
-            intervalSeconds: algorithm.interval_seconds || 1,
+            intervalSeconds: algorithm.interval_seconds ?? 1,
             runtimeTimeout: algorithm.runtime_timeout || 30,
             memoryLimitMb: algorithm.memory_limit_mb || 512,
             enableWindowCheck: algorithm.enable_window_check || false,
@@ -1593,6 +1593,7 @@ export default function AlgorithmWizard() {
                   label={tr("检测间隔（秒）")}
                   name="intervalSeconds"
                   initialValue={isFrequentFrameScript(selectedDetector?.scriptPath) ? 0.1 : 1}
+                  tooltip={tr("0 表示检测每个分析帧，1 表示每秒最多检测一次")}
                   extra={
                     isFrequentFrameScript(selectedDetector?.scriptPath)
                       ? tr("追踪/事件建议间隔 0.1 秒；徘徊、停留、穿越都在本算法的「输出事件」里选，不必再串一个节点")
@@ -1600,7 +1601,7 @@ export default function AlgorithmWizard() {
                   }
                   rules={[{ required: true, message: tr("请输入检测间隔") }]}
                 >
-                  <InputNumber min={0.1} max={60} step={0.1} style={{ width: '100%' }} />
+                  <InputNumber min={0} max={60} step={0.1} style={{ width: '100%' }} />
                 </Form.Item>
               </Col>
             </Row>

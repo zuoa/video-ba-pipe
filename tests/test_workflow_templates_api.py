@@ -275,7 +275,8 @@ def _create_batch_config_workflow(source, *, name='批量配置测试'):
     )
 
 
-def test_batch_config_preview_and_apply_are_field_scoped(workflow_api):
+@pytest.mark.parametrize('interval_seconds', [0, 2.5])
+def test_batch_config_preview_and_apply_are_field_scoped(workflow_api, interval_seconds):
     client, headers, source = workflow_api
     workflow = _create_batch_config_workflow(source)
     payload = {
@@ -285,7 +286,7 @@ def test_batch_config_preview_and_apply_are_field_scoped(workflow_api):
             'workflow_ids': [workflow.id],
             'node_id': 'algorithm-node',
             'node_type': 'algorithm',
-            'changes': {'confidence': 0.7, 'interval_seconds': 2.5},
+            'changes': {'confidence': 0.7, 'interval_seconds': interval_seconds},
         }],
         'dry_run': True,
     }
@@ -308,7 +309,7 @@ def test_batch_config_preview_and_apply_are_field_scoped(workflow_api):
     config = workflow.data_dict['nodes'][1]['config']
     assert config['confidence'] == 0.7
     assert config['confidence_override_enabled'] is True
-    assert config['interval_seconds'] == 2.5
+    assert config['interval_seconds'] == interval_seconds
     assert workflow.data_dict['nodes'][0]['dataId'] == source.id
     assert workflow.config_version == 2
 

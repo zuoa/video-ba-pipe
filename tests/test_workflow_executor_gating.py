@@ -298,11 +298,11 @@ def test_same_frame_branch_and_topology_keep_cache():
     assert cached.get('result', {}).get('detections')
 
 
-def test_interval_zero_dual_path_does_not_double_run():
+def test_interval_zero_runs_once_per_frame_on_dual_path():
     executor, yolo, ocr = _banner_graph(None, yolo_dets=[BOX], yolo_interval=0, ocr_interval=0)
-    _run(executor)
-
-    assert ocr.call_count == 1
+    for call_count, timestamp in enumerate((1.0, 1.04), start=1):
+        _run(executor, {'frame_timestamp': timestamp})
+        assert yolo.call_count == ocr.call_count == call_count
 
 
 def test_alert_fires_once_per_frame():

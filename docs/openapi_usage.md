@@ -499,7 +499,7 @@ POST /openapi/v1/workflows/batch-config
 
 | 节点类型 | 公共参数 | 约束 |
 | --- | --- | --- |
-| `algorithm` | `confidence`、`interval_seconds` | 置信度 0–1，检测间隔 0.1–60 秒；设置置信度会启用节点覆盖 |
+| `algorithm` | `confidence`、`interval_seconds` | 置信度 0–1，检测间隔 0–60 秒，0 表示检测每个分析帧。设置置信度会启用节点覆盖 |
 | `alert` | `trigger_condition`、`suppression` | 检测窗口 1–300；次数阈值 1–100，比例阈值 0–1；抑制时长 1–3600 秒 |
 | `time_schedule` | `weekly_schedule` | 与单独设置周时段的规则一致 |
 

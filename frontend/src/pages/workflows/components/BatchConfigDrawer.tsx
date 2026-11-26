@@ -311,8 +311,8 @@ const BatchConfigDrawer: React.FC<BatchConfigDrawerProps> = ({
           </div>
           <div className="batch-config-field">
             <Switch checked={draft.applyInterval} onChange={(checked) => updateDraft(match.key, { applyInterval: checked })} />
-            <div><strong>{tr("覆盖检测间隔")}</strong><span>{tr("0.1–60 秒")}</span></div>
-            <InputNumber min={0.1} max={60} step={0.1} addonAfter={tr("秒")} value={draft.intervalSeconds} disabled={!draft.applyInterval} onChange={(value) => updateDraft(match.key, { intervalSeconds: value ?? 1 })} />
+            <div><strong>{tr("覆盖检测间隔")}</strong><span>{tr("0–60 秒，0 表示检测每个分析帧")}</span></div>
+            <InputNumber min={0} max={60} step={0.1} addonAfter={tr("秒")} value={draft.intervalSeconds} disabled={!draft.applyInterval} onChange={(value) => updateDraft(match.key, { intervalSeconds: value ?? 1 })} />
           </div>
         </div>
       ) : match.nodeType === 'alert' ? (

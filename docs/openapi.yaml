@@ -587,7 +587,7 @@ components:
       minProperties: 1
       properties:
         confidence: { type: number, minimum: 0, maximum: 1 }
-        interval_seconds: { type: number, minimum: 0.1, maximum: 60 }
+        interval_seconds: { type: number, minimum: 0, maximum: 60, description: 设为 0 时检测每个分析帧 }
     AlertChanges:
       type: object
       additionalProperties: false

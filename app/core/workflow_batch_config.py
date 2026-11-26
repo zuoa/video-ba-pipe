@@ -86,7 +86,7 @@ def _normalize_changes(node_type: str, changes: Any) -> dict[str, Any]:
     if "confidence" in changes:
         normalized["confidence"] = _number(changes["confidence"], "置信度", 0, 1)
     if "interval_seconds" in changes:
-        normalized["interval_seconds"] = _number(changes["interval_seconds"], "检测间隔", 0.1, 60)
+        normalized["interval_seconds"] = _number(changes["interval_seconds"], "检测间隔", 0, 60)
     if "trigger_condition" in changes:
         normalized["trigger_condition"] = _normalize_trigger_condition(changes["trigger_condition"])
     if "suppression" in changes:

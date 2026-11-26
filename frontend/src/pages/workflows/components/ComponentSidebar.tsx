@@ -129,7 +129,7 @@ const ComponentSidebar: React.FC<ComponentSidebarProps> = ({ onAddNode, videoSou
                     defaultConfidence: defaultConfidence,
                     // 从算法的 ext_config_json 中读取执行配置作为默认值
                     config: {
-                      interval_seconds: algo.interval_seconds || 1,
+                      interval_seconds: algo.interval_seconds ?? 1,
                       ...(algo.algorithm_type === 'vl' ? {} : {
                         runtime_timeout: algo.runtime_timeout || 30,
                         memory_limit_mb: algo.memory_limit_mb || 512,
