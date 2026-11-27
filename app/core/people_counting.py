@@ -1,0 +1,606 @@
+"""Workflow configuration, async persistence, hourly rollups, and retention for pedestrian crossings."""
+
+from collections import defaultdict, deque
+import logging
+import math
+import threading
+import time
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
+
+import peewee as pw
+
+from app.user_scripts.common.counting_gates import EVENT_LINE_COUNT, line_settings
+
+logger = logging.getLogger(__name__)
+
+HOUR_SECONDS = 3600
+
+
+def bucket_start_for(timestamp: float) -> int:
+    return int(math.floor(float(timestamp) / HOUR_SECONDS) * HOUR_SECONDS)
+
+
+def counting_input_node(node_id, nodes, connections):
+    incoming = [
+        edge for edge in connections
+        if (edge.get("to") or edge.get("to_node_id")) == node_id
+    ]
+    if len(incoming) == 1:
+        edge = incoming[0]
+        source_id = edge.get("from") or edge.get("from_node_id")
+        if nodes.get(source_id) == "algorithm" and edge.get("condition") in (None, "", "always"):
+            return source_id
+    raise ValueError("双向客流计数须通过一条无条件连线连接直接上游检测算法")
+
+
+def validate_workflow_people_counting(workflow_data):
+    if not isinstance(workflow_data, dict):
+        return True, None
+    nodes = [node for node in workflow_data.get("nodes") or [] if isinstance(node, dict)]
+    connections = [edge for edge in workflow_data.get("connections") or [] if isinstance(edge, dict)]
+    node_types = {node.get("id"): node.get("type") for node in nodes}
+    for node in nodes:
+        config = node.get("config") or {}
+        if not isinstance(config, dict) or node.get("type") != "algorithm" or config.get("event") != EVENT_LINE_COUNT:
+            continue
+        try:
+            line_settings(config)
+            counting_input_node(node.get("id"), node_types, connections)
+        except ValueError as exc:
+            return False, str(exc)
+    return True, None
+
+
+def _upsert_hourly_deltas(Hourly, workflow_id, source_id, node_id, inserted_rows: List[dict]) -> None:
+    if not inserted_rows:
+        return
+    aggregates: Dict[Tuple[str, int], dict] = {}
+    for row in inserted_rows:
+        gate_id = row["gate_id"]
+        occurred_at = float(row["occurred_at"])
+        event_id = str(row["event_id"])
+        bucket = bucket_start_for(occurred_at)
+        key = (gate_id, bucket)
+        agg = aggregates.get(key)
+        if agg is None:
+            agg = {
+                "in_count": 0,
+                "out_count": 0,
+                "gate_name": row["gate_name"],
+                "updated_at": occurred_at,
+                "latest_event_id": event_id,
+            }
+            aggregates[key] = agg
+        if row["direction"] == "in":
+            agg["in_count"] += 1
+        elif row["direction"] == "out":
+            agg["out_count"] += 1
+        if (occurred_at, event_id) >= (agg["updated_at"], agg["latest_event_id"]):
+            agg["updated_at"] = occurred_at
+            agg["latest_event_id"] = event_id
+            agg["gate_name"] = row["gate_name"]
+
+    for (gate_id, bucket), agg in aggregates.items():
+        updated_at = agg["updated_at"]
+        gate_name = agg["gate_name"]
+        in_delta = agg["in_count"]
+        out_delta = agg["out_count"]
+        Hourly.insert(
+            workflow=workflow_id,
+            source_id=source_id,
+            node_id=node_id,
+            gate_id=gate_id,
+            gate_name=gate_name,
+            bucket_start=bucket,
+            in_count=in_delta,
+            out_count=out_delta,
+            updated_at=updated_at,
+        ).on_conflict(
+            conflict_target=[
+                Hourly.workflow,
+                Hourly.source_id,
+                Hourly.node_id,
+                Hourly.gate_id,
+                Hourly.bucket_start,
+            ],
+            update={
+                Hourly.in_count: Hourly.in_count + in_delta,
+                Hourly.out_count: Hourly.out_count + out_delta,
+                Hourly.gate_name: pw.Case(
+                    None,
+                    ((Hourly.updated_at <= updated_at, gate_name),),
+                    Hourly.gate_name,
+                ),
+                Hourly.updated_at: pw.Case(
+                    None,
+                    ((Hourly.updated_at <= updated_at, updated_at),),
+                    Hourly.updated_at,
+                ),
+            },
+        ).execute()
+
+
+def persist_crossings(workflow_id, source_id, node_id, events) -> int:
+    """Persist crossing detail rows idempotently and roll newly inserted rows into hourly buckets."""
+    from app.core.database_models import PeopleCrossingEvent as Event
+    from app.core.database_models import PeopleCrossingHourly as Hourly
+
+    if not events:
+        return 0
+
+    rows = []
+    seen_ids = set()
+    for event in events:
+        event_id = event["event_id"]
+        if event_id in seen_ids:
+            continue
+        seen_ids.add(event_id)
+        rows.append({
+            **event,
+            "workflow": workflow_id,
+            "source_id": source_id,
+            "node_id": node_id,
+        })
+
+    database = Event._meta.database
+    is_postgres = isinstance(database, pw.PostgresqlDatabase)
+    has_hourly = database.table_exists(Hourly._meta.table_name)
+    inserted_rows: List[dict] = []
+
+    with database.atomic():
+        for start in range(0, len(rows), 50):
+            chunk = rows[start:start + 50]
+            if is_postgres:
+                returned = list(
+                    Event.insert_many(chunk)
+                    .on_conflict(action="nothing")
+                    .returning(
+                        Event.event_id,
+                        Event.gate_id,
+                        Event.gate_name,
+                        Event.direction,
+                        Event.occurred_at,
+                    )
+                    .dicts()
+                )
+                inserted_rows.extend(returned)
+            else:
+                chunk_ids = [row["event_id"] for row in chunk]
+                existing_ids = {
+                    item.event_id
+                    for item in Event.select(Event.event_id).where(Event.event_id.in_(chunk_ids))
+                }
+                new_chunk = [row for row in chunk if row["event_id"] not in existing_ids]
+                if new_chunk:
+                    Event.insert_many(new_chunk).on_conflict(action="nothing").execute()
+                    inserted_rows.extend(new_chunk)
+
+        if has_hourly and inserted_rows:
+            _upsert_hourly_deltas(Hourly, workflow_id, source_id, node_id, inserted_rows)
+
+    return len(inserted_rows)
+
+
+def backfill_hourly_crossings(batch_size: int = 1000) -> int:
+    """Idempotently populate people_crossing_hourly from existing detail rows on schema upgrade."""
+    from app.core.database_models import PeopleCrossingEvent as Event
+    from app.core.database_models import PeopleCrossingHourly as Hourly
+
+    database = Event._meta.database
+    if not database.table_exists(Event._meta.table_name) or not database.table_exists(Hourly._meta.table_name):
+        return 0
+
+    grouped: Dict[Tuple[int, int, str], List[dict]] = defaultdict(list)
+    total = 0
+    for row in Event.select(
+        Event.workflow_id,
+        Event.source_id,
+        Event.node_id,
+        Event.event_id,
+        Event.gate_id,
+        Event.gate_name,
+        Event.direction,
+        Event.occurred_at,
+    ).dicts().iterator():
+        key = (row["workflow"], row["source_id"], row["node_id"])
+        grouped[key].append(row)
+        total += 1
+        if len(grouped[key]) >= batch_size:
+            _upsert_hourly_deltas(Hourly, key[0], key[1], key[2], grouped[key])
+            grouped[key].clear()
+
+    for (workflow_id, source_id, node_id), rows in grouped.items():
+        if rows:
+            _upsert_hourly_deltas(Hourly, workflow_id, source_id, node_id, rows)
+    return total
+
+
+def _accumulate_detail_slice(Event, workflow_id, node_id, slice_start, slice_end, source_id, totals):
+    if slice_start >= slice_end:
+        return
+    conditions = (
+        (Event.workflow == workflow_id)
+        & (Event.node_id == node_id)
+        & (Event.occurred_at >= slice_start)
+        & (Event.occurred_at < slice_end)
+    )
+    if source_id is not None:
+        conditions &= Event.source_id == source_id
+
+    rows = list(
+        Event.select(
+            Event.source_id,
+            Event.gate_id,
+            pw.fn.SUM(pw.Case(None, ((Event.direction == "in", 1),), 0)).alias("in_count"),
+            pw.fn.SUM(pw.Case(None, ((Event.direction == "out", 1),), 0)).alias("out_count"),
+            pw.fn.MAX(Event.occurred_at).alias("max_ts"),
+        )
+        .where(conditions)
+        .group_by(Event.source_id, Event.gate_id)
+        .dicts()
+    )
+    for row in rows:
+        key = (row["source_id"], row["gate_id"])
+        max_ts = float(row["max_ts"])
+        latest = (
+            Event.select(Event.gate_name, Event.event_id)
+            .where(
+                conditions
+                & (Event.source_id == row["source_id"])
+                & (Event.gate_id == row["gate_id"])
+                & (Event.occurred_at == max_ts)
+            )
+            .order_by(Event.event_id.desc())
+            .limit(1)
+            .first()
+        )
+        gate_name = latest.gate_name if latest is not None else ""
+        entry = totals.get(key)
+        if entry is None:
+            totals[key] = {
+                "source_id": row["source_id"],
+                "gate_id": row["gate_id"],
+                "gate_name": gate_name,
+                "in_count": int(row["in_count"] or 0),
+                "out_count": int(row["out_count"] or 0),
+                "_latest_ts": max_ts,
+            }
+        else:
+            entry["in_count"] += int(row["in_count"] or 0)
+            entry["out_count"] += int(row["out_count"] or 0)
+            if max_ts >= entry["_latest_ts"]:
+                entry["_latest_ts"] = max_ts
+                entry["gate_name"] = gate_name
+
+
+def _accumulate_hourly_slice(Hourly, workflow_id, node_id, full_start, full_end, source_id, totals):
+    if full_start >= full_end:
+        return
+    conditions = (
+        (Hourly.workflow == workflow_id)
+        & (Hourly.node_id == node_id)
+        & (Hourly.bucket_start >= full_start)
+        & (Hourly.bucket_start < full_end)
+    )
+    if source_id is not None:
+        conditions &= Hourly.source_id == source_id
+
+    rows = list(
+        Hourly.select(
+            Hourly.source_id,
+            Hourly.gate_id,
+            pw.fn.SUM(Hourly.in_count).alias("in_count"),
+            pw.fn.SUM(Hourly.out_count).alias("out_count"),
+            pw.fn.MAX(Hourly.updated_at).alias("max_ts"),
+        )
+        .where(conditions)
+        .group_by(Hourly.source_id, Hourly.gate_id)
+        .dicts()
+    )
+    for row in rows:
+        key = (row["source_id"], row["gate_id"])
+        max_ts = float(row["max_ts"] or 0.0)
+        latest = (
+            Hourly.select(Hourly.gate_name)
+            .where(
+                conditions
+                & (Hourly.source_id == row["source_id"])
+                & (Hourly.gate_id == row["gate_id"])
+                & (Hourly.updated_at == max_ts)
+            )
+            .order_by(Hourly.bucket_start.desc())
+            .limit(1)
+            .first()
+        )
+        gate_name = latest.gate_name if latest is not None else ""
+        entry = totals.get(key)
+        if entry is None:
+            totals[key] = {
+                "source_id": row["source_id"],
+                "gate_id": row["gate_id"],
+                "gate_name": gate_name,
+                "in_count": int(row["in_count"] or 0),
+                "out_count": int(row["out_count"] or 0),
+                "_latest_ts": max_ts,
+            }
+        else:
+            entry["in_count"] += int(row["in_count"] or 0)
+            entry["out_count"] += int(row["out_count"] or 0)
+            if max_ts >= entry["_latest_ts"]:
+                entry["_latest_ts"] = max_ts
+                entry["gate_name"] = gate_name
+
+
+def summarize_crossings(workflow_id, node_id, start, end, source_id=None):
+    """Aggregate crossings over [start, end) using hourly rollups for whole hours and details for edges."""
+    from app.core.database_models import PeopleCrossingEvent as Event
+    from app.core.database_models import PeopleCrossingHourly as Hourly
+
+    database = Event._meta.database
+    has_hourly = database.table_exists(Hourly._meta.table_name)
+    totals: Dict[Tuple[int, str], dict] = {}
+
+    full_start = int(math.ceil(float(start) / HOUR_SECONDS) * HOUR_SECONDS)
+    full_end = int(math.floor(float(end) / HOUR_SECONDS) * HOUR_SECONDS)
+
+    if has_hourly and full_start < full_end:
+        _accumulate_detail_slice(Event, workflow_id, node_id, start, full_start, source_id, totals)
+        _accumulate_hourly_slice(Hourly, workflow_id, node_id, full_start, full_end, source_id, totals)
+        _accumulate_detail_slice(Event, workflow_id, node_id, full_end, end, source_id, totals)
+    else:
+        _accumulate_detail_slice(Event, workflow_id, node_id, start, end, source_id, totals)
+
+    return [
+        {
+            "source_id": item["source_id"],
+            "gate_id": item["gate_id"],
+            "gate_name": item["gate_name"],
+            "in_count": item["in_count"],
+            "out_count": item["out_count"],
+        }
+        for _, item in sorted(totals.items(), key=lambda pair: pair[0])
+    ]
+
+
+def cleanup_expired_crossings(
+    retention_days: int,
+    *,
+    now: Optional[float] = None,
+    batch_size: int = 2000,
+) -> int:
+    """Purge expired raw crossing details in small batches while preserving hourly summaries."""
+    from app.core.database_models import PeopleCrossingEvent as Event
+
+    days = int(retention_days or 0)
+    if days <= 0:
+        return 0
+    database = Event._meta.database
+    if not database.table_exists(Event._meta.table_name):
+        return 0
+
+    now_ts = time.time() if now is None else float(now)
+    # Align down to a full hour boundary so partial-hour boundary queries remain intact.
+    cutoff = float(math.floor((now_ts - days * 86400.0) / HOUR_SECONDS) * HOUR_SECONDS)
+    limit = max(1, int(batch_size))
+    removed = 0
+    while True:
+        with database.atomic():
+            ids = [
+                row.event_id
+                for row in Event.select(Event.event_id)
+                .where(Event.occurred_at < cutoff)
+                .limit(limit)
+            ]
+            if not ids:
+                break
+            deleted = Event.delete().where(Event.event_id.in_(ids)).execute()
+            removed += int(deleted)
+            if len(ids) < limit:
+                break
+    return removed
+
+
+class PeopleCrossingWriter:
+    """Non-blocking background batch writer with reconnect-safe exponential backoff."""
+
+    _BACKOFF_SECONDS = (0.2, 0.5, 1.0, 2.0, 5.0)
+
+    def __init__(
+        self,
+        workflow_id: int,
+        source_id: int,
+        *,
+        max_queue_size: int = 10000,
+        batch_size: int = 200,
+        flush_interval: float = 0.2,
+        writer_fn: Optional[Callable[[int, int, str, List[dict]], object]] = None,
+        backoff_seconds: Optional[Tuple[float, ...]] = None,
+    ) -> None:
+        self.workflow_id = int(workflow_id)
+        self.source_id = int(source_id)
+        self.max_queue_size = max(1, int(max_queue_size))
+        self.batch_size = max(1, int(batch_size))
+        self.flush_interval = max(0.01, float(flush_interval))
+        self._writer_fn = writer_fn or persist_crossings
+        self._backoff = tuple(backoff_seconds) if backoff_seconds is not None else self._BACKOFF_SECONDS
+
+        self._cond = threading.Condition()
+        self._queue: deque = deque()  # items: (node_id, event_dict)
+        self._in_flight: int = 0
+        self._flush_requested = False
+        self._stop_requested = False
+        self._thread: Optional[threading.Thread] = None
+
+        self._persisted_events = 0
+        self._failed_batches = 0
+        self._dropped_events = 0
+        self._last_drop_log_at = 0.0
+
+    def _ensure_started_locked(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_requested = False
+        self._thread = threading.Thread(
+            target=self._run,
+            name=f"workflow-{self.workflow_id}-people-count-writer",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def enqueue(self, node_id: str, events: Iterable[dict]) -> int:
+        items = [dict(event) for event in (events or [])]
+        if not items:
+            return 0
+        dropped_now = 0
+        with self._cond:
+            if self._stop_requested:
+                logger.warning(
+                    "[Workflow-%s] 客流写入器已停止，跳过入队 %d 条穿越事件",
+                    self.workflow_id,
+                    len(items),
+                )
+                return 0
+            for item in items:
+                if len(self._queue) >= self.max_queue_size:
+                    self._queue.popleft()
+                    self._dropped_events += 1
+                    dropped_now += 1
+                self._queue.append((node_id, item))
+            self._ensure_started_locked()
+            self._cond.notify_all()
+        if dropped_now:
+            now = time.monotonic()
+            if now - self._last_drop_log_at >= 10.0:
+                self._last_drop_log_at = now
+                logger.warning(
+                    "[Workflow-%s] 客流异步写入队列已满(%d)，累计丢弃 %d 条最旧事件",
+                    self.workflow_id,
+                    self.max_queue_size,
+                    self._dropped_events,
+                )
+        return len(items)
+
+    def stats(self) -> Dict[str, int]:
+        with self._cond:
+            return {
+                "queued_events": len(self._queue) + self._in_flight,
+                "persisted_events": self._persisted_events,
+                "failed_batches": self._failed_batches,
+                "dropped_events": self._dropped_events,
+            }
+
+    def flush(self, timeout: float = 5.0) -> bool:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._cond:
+            self._flush_requested = True
+            self._cond.notify_all()
+            while self._queue or self._in_flight > 0:
+                if self._thread is None or not self._thread.is_alive():
+                    self._flush_requested = False
+                    return not self._queue and self._in_flight == 0
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(timeout=min(remaining, 0.1))
+            self._flush_requested = False
+            return True
+
+    def stop(self, timeout: float = 5.0) -> bool:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self._cond:
+            self._stop_requested = True
+            self._cond.notify_all()
+            thread = self._thread
+        if thread is None:
+            return True
+        remaining = max(0.0, deadline - time.monotonic())
+        thread.join(timeout=remaining)
+        with self._cond:
+            drained = not self._queue and self._in_flight == 0
+        return drained and not thread.is_alive()
+
+    def _take_batch_locked(self) -> List[Tuple[str, dict]]:
+        batch: List[Tuple[str, dict]] = []
+        while self._queue and len(batch) < self.batch_size:
+            batch.append(self._queue.popleft())
+        self._in_flight = len(batch)
+        return batch
+
+    def _write_batch_with_retry(self, batch: List[Tuple[str, dict]]) -> bool:
+        grouped: Dict[str, List[dict]] = defaultdict(list)
+        for node_id, event in batch:
+            grouped[node_id].append(event)
+
+        pending_nodes = list(grouped.items())
+        attempt = 0
+        while pending_nodes:
+            node_id, node_events = pending_nodes[0]
+            try:
+                self._writer_fn(self.workflow_id, self.source_id, node_id, node_events)
+                pending_nodes.pop(0)
+                attempt = 0
+                with self._cond:
+                    self._persisted_events += len(node_events)
+                    self._in_flight = max(0, self._in_flight - len(node_events))
+            except Exception as exc:
+                with self._cond:
+                    self._failed_batches += 1
+                    stopping = self._stop_requested
+                # Release possibly broken PostgreSQL connection so next retry reconnects cleanly.
+                try:
+                    from app.core.database_models import close_database_connection
+                    close_database_connection()
+                except Exception:
+                    pass
+                delay = self._backoff[min(attempt, len(self._backoff) - 1)]
+                attempt += 1
+                logger.warning(
+                    "[Workflow-%s] 客流穿越事件异步落库失败(node=%s, count=%d, attempt=%d): %s; %.1fs 后重试",
+                    self.workflow_id,
+                    node_id,
+                    len(node_events),
+                    attempt,
+                    exc,
+                    delay,
+                )
+                if stopping and attempt >= 3:
+                    # On shutdown, put unwritten items back so stats reflect undrained events.
+                    with self._cond:
+                        for remaining_node, remaining_events in reversed(pending_nodes):
+                            for ev in reversed(remaining_events):
+                                self._queue.appendleft((remaining_node, ev))
+                        self._in_flight = 0
+                        self._cond.notify_all()
+                    return False
+                with self._cond:
+                    self._cond.wait(timeout=delay)
+        with self._cond:
+            self._in_flight = 0
+            self._cond.notify_all()
+        return True
+
+    def _run(self) -> None:
+        try:
+            while True:
+                with self._cond:
+                    while not self._queue and not self._stop_requested:
+                        self._cond.wait(timeout=self.flush_interval)
+                    if not self._queue and self._stop_requested:
+                        break
+                    # Brief coalesce window when queue is small and neither flush nor stop is pending.
+                    if not self._stop_requested and not self._flush_requested and len(self._queue) < self.batch_size:
+                        self._cond.wait(timeout=self.flush_interval)
+                    batch = self._take_batch_locked()
+                if not batch:
+                    continue
+                ok = self._write_batch_with_retry(batch)
+                if not ok:
+                    break
+        finally:
+            try:
+                from app.core.database_models import close_database_connection
+                close_database_connection()
+            except Exception:
+                pass
+            with self._cond:
+                self._cond.notify_all()

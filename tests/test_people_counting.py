@@ -1,0 +1,471 @@
+from collections import defaultdict
+from datetime import datetime
+from threading import Lock
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from flask import Flask
+import numpy as np
+from peewee import SqliteDatabase
+import pytest
+
+from app.core import workflow_executor
+from app.core.database_models import PeopleCrossingEvent, PeopleCrossingHourly, User, VideoSource, Workflow
+from app.core.people_counting import (
+    PeopleCrossingWriter,
+    backfill_hourly_crossings,
+    cleanup_expired_crossings,
+    persist_crossings,
+    summarize_crossings,
+    validate_workflow_people_counting,
+)
+from app.core.workflow_executor import WorkflowExecutor
+from app.user_scripts.common.counting_gates import apply_line_count, line_settings
+from app.user_scripts.common.track_events import apply_event, init_event_state
+from app.user_scripts.templates import object_tracker
+from app.web.api.auth import generate_token
+from app.web.api.workflows import register_workflows_api
+
+
+GATE = {'gate_id': 'main', 'name': '入口', 'start': [0.2, 0.5], 'end': [0.8, 0.5]}
+CONFIG = {'event': 'line_count', 'counting_gates': [GATE], 'line_buffer_px': 5}
+
+
+def detection(x, y, track_id=1, label='person'):
+    return {'box': [x - 4, y - 20, x + 4, y], 'track_id': track_id, 'label': label, 'confidence': 0.9}
+
+
+@pytest.mark.parametrize(('points', 'directions'), [
+    ([(50, 35), (50, 65), (50, 35)], ['in', 'out']),
+    ([(50, 65)], []),
+    ([(50, 35), (50, 51), (50, 49), (50, 51), (50, 47)], []),
+    ([(50, 35), (50, 50), (50, 35)], []),
+    ([(50, 35), (50, 50), (50, 65)], ['in']),
+    ([(50, 35), (90, 45), (90, 55), (50, 65)], []),
+    ([(50, 35), (50, 52), (90, 48), (90, 58), (50, 70)], []),
+])
+def test_line_geometry(points, directions):
+    state = {'tracks': {}}
+    emitted = []
+    for timestamp, (x, y) in enumerate(points):
+        emitted.extend(apply_line_count(
+            [detection(x, y)], state=state, settings=line_settings(CONFIG),
+            timestamp=timestamp, width=100, height=100,
+        ))
+    assert [det['attributes']['direction'] for det in emitted] == directions
+
+
+def test_multiple_gates_people_and_duplicate_ids():
+    second = {**GATE, 'gate_id': 'other', 'start': [0.2, 0.65], 'end': [0.8, 0.65]}
+    settings = line_settings({**CONFIG, 'counting_gates': [GATE, second]})
+    state = {'tracks': {}}
+    first = [detection(40, 30, 1), detection(60, 30, 2)]
+    second_sample = [detection(40, 80, 1), detection(60, 80, 2)]
+    assert not apply_line_count(first, state=state, settings=settings, timestamp=0, width=100, height=100)
+    events = apply_line_count(
+        second_sample + second_sample, state=state, settings=settings, timestamp=1, width=100, height=100,
+    )
+    assert {(det['track_id'], det['attributes']['gate_id']) for det in events} == {
+        (1, 'main'), (1, 'other'), (2, 'main'), (2, 'other'),
+    }
+    assert len({det['attributes']['event_id'] for det in events}) == 4
+
+
+def test_counting_adapter_handles_discontinuities_and_real_empty_frames():
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    state = object_tracker.init(CONFIG)
+
+    def sample(ts, detections):
+        return object_tracker.process(
+            frame, CONFIG, state=state, frame_timestamp=ts,
+            upstream_results={'detector': {'detections': detections}},
+        )
+
+    assert state['backend'] == 'bytetrack'
+    assert not sample(0, [detection(50, 35), detection(60, 35, 2, 'car')])['detections']
+    assert sample(0, [detection(50, 65)])['metadata']['reason'] == 'duplicate_sample'
+    assert sample(1, [])['metadata']['track_count'] == 0
+    events = sample(2, [detection(50, 65), detection(60, 65, 2, 'car')])['metadata']['crossing_events']
+    assert len(events) == 1
+    assert events[0]['direction'] == 'in'
+    assert not sample(6, [detection(50, 35)])['detections']
+    assert not sample(1, [detection(50, 65)])['detections']
+    assert sample(2, [detection(50, 35)])['metadata']['crossing_events'][0]['direction'] == 'out'
+
+
+def test_bytetrack_counts_a_crossing_confirmed_by_a_low_score_detection():
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    config = {**CONFIG, 'label_filter': 'car'}
+    state = object_tracker.init(config)
+    for timestamp, y, score in [(0, 44, 0.9), (1, 56, 0.2)]:
+        result = object_tracker.process(
+            frame, config, state=state, frame_timestamp=timestamp,
+            upstream_results={'detector': {
+                'detections': [{'box': [40, y - 40, 60, y], 'label': 'person', 'confidence': score}],
+            }},
+        )
+    assert [event['direction'] for event in result['metadata']['crossing_events']] == ['in']
+
+
+def test_cut_preserves_reid_identity_without_bridging_crossing(monkeypatch):
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    tracker = Mock()
+    tracker.update.side_effect = [
+        [Mock(to_detection=Mock(return_value=detection(50, 35)))],
+        [Mock(to_detection=Mock(return_value=detection(50, 65)))],
+    ]
+    monkeypatch.setattr(object_tracker, 'create_tracker', lambda *_args, **_kwargs: tracker)
+    tracker.backend = 'botsort_reid'
+    motion = iter([((0, 0), False), ((0, 0), True)])
+    monkeypatch.setattr(object_tracker, '_estimate_camera_motion', lambda *_args: next(motion))
+    config = {**CONFIG, 'backend': 'botsort_reid', 'camera_motion_compensation': True}
+    state = object_tracker.init(config)
+    for timestamp in (1, 2):
+        result = object_tracker.process(
+            frame, config, state=state, frame_timestamp=timestamp,
+            upstream_results={'detector': {'detections': [detection(50, 35)]}},
+        )
+        assert not result['detections']
+    tracker.handle_scene_cut.assert_called_once_with(2)
+
+
+def test_legacy_region_exit_keeps_roi_and_expires_before_matching():
+    config = {'event': 'region_cross', 'cross_mode': 'exit', 'disappear_seconds': 3}
+    kwargs = {
+        'state': init_event_state(config), 'config': config,
+        'roi_regions': [{'name': 'zone', 'polygon': [[20, 0], [80, 0], [80, 60], [20, 60]]}],
+        'frame_width': 100, 'frame_height': 100,
+    }
+    assert not apply_event([detection(50, 35)], timestamp=0, **kwargs)[0]
+    assert apply_event([detection(10, 35)], timestamp=1, **kwargs)[0][0]['attributes']['roi_name'] == 'zone'
+    assert not apply_event([detection(50, 35)], timestamp=2, **kwargs)[0]
+    assert not apply_event([detection(10, 35)], timestamp=6, **kwargs)[0]
+
+
+@pytest.mark.parametrize('gates', [
+    [], [GATE, GATE], [{**GATE, 'start': [0.2, 0.5], 'end': [0.2, 0.5]}],
+    [{**GATE, 'end': [1.1, 0.5]}],
+])
+def test_workflow_validates_geometry(gates):
+    with pytest.raises(ValueError):
+        line_settings({**CONFIG, 'counting_gates': gates})
+
+
+def test_workflow_requires_single_ungated_input():
+    graph = {
+        'nodes': [
+            {'id': 'detector', 'type': 'algorithm'},
+            {'id': 'counter', 'type': 'algorithm', 'config': CONFIG},
+        ],
+        'connections': [{'from': 'detector', 'to': 'counter'}],
+    }
+    assert validate_workflow_people_counting(graph) == (True, None)
+    graph['connections'][0]['condition'] = 'detected'
+    assert validate_workflow_people_counting(graph)[0] is False
+
+
+def count_executor():
+    executor = WorkflowExecutor.__new__(WorkflowExecutor)
+    executor._state_lock = Lock()
+    executor.workflow_id = 1
+    executor.video_source = SimpleNamespace(id=2)
+    executor.counting_inputs = {'counter': 'detect'}
+    executor.counting_skipped_samples = defaultdict(int)
+    executor._crossing_writer = None
+    executor.executed_nodes = ['detect']
+    executor.node_results_cache = {}
+    executor._latest_algorithm_results = {}
+    executor.test_mode = False
+    executor._find_upstream_roi = Mock(return_value=None)
+    executor._append_detection_result_jsonl = Mock()
+    return executor
+
+
+@pytest.mark.parametrize('metadata', [
+    {'sample_status': 'failed'}, {'sample_status': 'skipped'},
+    {'execution_state': 'skipped'}, {'error': 'runtime_unavailable'},
+])
+def test_count_sampling_ignores_unsuccessful_results(metadata):
+    executor = count_executor()
+    executor.node_results_cache['detect'] = {
+        '_sample_frame_timestamp': 1, 'result': {'detections': [], 'metadata': metadata},
+    }
+    assert executor._counting_upstream('detect', 1) is None
+
+
+def test_count_sampling_distinguishes_stale_and_empty():
+    executor = count_executor()
+    executor.node_results_cache['detect'] = {'_sample_frame_timestamp': 1, 'result': {'detections': []}}
+    assert executor._counting_upstream('detect', 2) is None
+    assert executor._counting_upstream('detect', 1) == {'detect': {'detections': []}}
+    executor.executed_nodes.clear()
+    assert executor._counting_upstream('detect', 1) is None
+
+
+def test_counting_replay_schedules_by_media_time():
+    executor = count_executor()
+    executor.node_last_exec_time = {}
+    executor._get_node_interval = Mock(return_value=0.5)
+    assert executor._should_execute_node('detect', 0)
+    assert not executor._should_execute_node('detect', 0.25)
+    assert executor._should_execute_node('detect', 0.5)
+    assert executor._should_execute_node('counter', 0.5)
+
+
+def event(event_id, time=1.0, direction='in', name='入口'):
+    return {
+        'event_id': event_id, 'occurred_at': time, 'direction': direction,
+        'tracking_session_id': 'session', 'track_id': 1, 'gate_id': 'main', 'gate_name': name,
+    }
+
+
+def test_async_commit_retries_in_background_without_blocking_tracker(monkeypatch):
+    executor = count_executor()
+    first_crossing = event('1', time=1.0)
+    second_crossing = event('2', time=2.0)
+    first_result = {
+        'has_detection': True,
+        'result': {
+            'detections': [{'attributes': {'event_id': '1'}}],
+            'metadata': {'event': 'line_count', 'crossing_events': [first_crossing]},
+        },
+    }
+    second_result = {
+        'has_detection': True,
+        'result': {
+            'detections': [{'attributes': {'event_id': '2'}}],
+            'metadata': {'event': 'line_count', 'crossing_events': [second_crossing]},
+        },
+    }
+    executor._process_algorithm = Mock(side_effect=[first_result, second_result])
+    persisted_batches = []
+    attempts = {'count': 0}
+
+    def flaky_persist(workflow_id, source_id, node_id, events):
+        attempts['count'] += 1
+        if attempts['count'] == 1:
+            raise RuntimeError('database offline')
+        persisted_batches.append((workflow_id, source_id, node_id, list(events)))
+        return len(events)
+
+    monkeypatch.setattr(workflow_executor, 'persist_crossings', flaky_persist)
+    executor._crossing_writer = PeopleCrossingWriter(
+        executor.workflow_id,
+        executor.video_source.id,
+        flush_interval=0.01,
+        backoff_seconds=(0.01, 0.02),
+        writer_fn=lambda wf, src, nid, evs: workflow_executor.persist_crossings(wf, src, nid, evs),
+    )
+    try:
+        executor.node_results_cache['detect'] = {'_sample_frame_timestamp': 1, 'result': {'detections': []}}
+        out1 = executor._handle_algorithm_node('counter', {'frame_nv12': object(), 'frame_timestamp': 1, 'frame_monotonic': 10.0})
+        assert out1 is not None
+        assert 'counter' in executor.node_results_cache
+        # Tracker continues advancing on frame 2 even while DB retry is in progress.
+        executor.node_results_cache['detect']['_sample_frame_timestamp'] = 2
+        out2 = executor._handle_algorithm_node('counter', {'frame_nv12': object(), 'frame_timestamp': 2, 'frame_monotonic': 11.0})
+        assert out2 is not None
+        assert executor._process_algorithm.call_count == 2
+        assert executor._crossing_writer.flush(timeout=2.0) is True
+        stats = executor._crossing_writer.stats()
+        assert stats['failed_batches'] >= 1
+        assert stats['persisted_events'] == 2
+        persisted_ids = {ev['event_id'] for _, _, _, batch in persisted_batches for ev in batch}
+        assert persisted_ids == {'1', '2'}
+
+        before_calls = attempts['count']
+        executor.test_mode = True
+        executor._commit_counting_result('counter', first_result)
+        assert attempts['count'] == before_calls
+    finally:
+        assert executor._crossing_writer.stop(timeout=2.0) is True
+
+
+def test_persistent_rollup_reopens_and_enforces_workflow_access(tmp_path):
+    path = tmp_path / 'counts.db'
+    models = [User, VideoSource, Workflow, PeopleCrossingEvent]
+    now = datetime.now()
+    database = SqliteDatabase(path)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        owner = User.create(username='owner', role='user', password_hash='unused', created_at=now)
+        visitor = User.create(username='visitor', role='user', password_hash='unused', created_at=now)
+        workflow = Workflow.create(name='counting', created_by=owner.username, created_at=now, updated_at=now)
+        persist_crossings(workflow.id, 7, 'counter', [event('a'), event('b', 2, 'out', '前门')])
+        persist_crossings(workflow.id, 7, 'counter', [event('a'), event('c', 3)])
+        persist_crossings(workflow.id, 8, 'counter', [event('d', 2)])
+    reopened = SqliteDatabase(path)
+    with reopened.bind_ctx(models), reopened.connection_context():
+        app = Flask(__name__)
+        register_workflows_api(app)
+        client = app.test_client()
+        path = f'/api/workflows/{workflow.id}/people-counts'
+        owner_headers = {'Authorization': f'Bearer {generate_token(owner.id, owner.username, owner.role)}'}
+        visitor_headers = {'Authorization': f'Bearer {generate_token(visitor.id, visitor.username, visitor.role)}'}
+        params = {'start': 1, 'end': 3, 'node_id': 'counter', 'source_id': 7}
+        assert client.get(path, query_string=params).status_code == 401
+        assert client.get(path, query_string=params, headers=visitor_headers).status_code == 403
+        response = client.get(path, query_string=params, headers=owner_headers)
+        assert response.status_code == 200
+        assert response.json['gates'] == [{
+            'source_id': 7, 'gate_id': 'main', 'gate_name': '前门', 'in_count': 1, 'out_count': 1,
+        }]
+        assert client.get(path, query_string={**params, 'end': 'NaN'}, headers=owner_headers).status_code == 400
+
+
+def test_custom_counting_labels_and_center_anchor():
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    config = {
+        **CONFIG,
+        'counting_labels': ['head'],
+        'anchor': 'center',
+        'line_buffer_px': 5,
+    }
+    state = object_tracker.init(config)
+    # Box bottom y2 stays below y=50 (at 60 and 80), while center y moves 40 -> 60 across y=50.
+    first = object_tracker.process(
+        frame, config, state=state, frame_timestamp=1.0, frame_monotonic=1.0,
+        upstream_results={'detector': {'detections': [
+            {'box': [40, 20, 60, 60], 'label': 'head', 'confidence': 0.9},
+            {'box': [40, 20, 60, 60], 'label': 'person', 'confidence': 0.9},
+        ]}},
+    )
+    assert not first['detections']
+    second = object_tracker.process(
+        frame, config, state=state, frame_timestamp=2.0, frame_monotonic=2.0,
+        upstream_results={'detector': {'detections': [
+            {'box': [40, 40, 60, 80], 'label': 'head', 'confidence': 0.9},
+            {'box': [40, 40, 60, 80], 'label': 'person', 'confidence': 0.9},
+        ]}},
+    )
+    events = second['metadata']['crossing_events']
+    assert len(events) == 1
+    assert events[0]['direction'] == 'in'
+
+
+def test_min_hits_replays_initial_history_so_early_crossing_is_not_missed():
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    config = {**CONFIG, 'min_hits': 3, 'line_buffer_px': 5}
+    state = object_tracker.init(config)
+    # Crossing happens between frame 1 (y=35) and frame 2 (y=58), confirmed on frame 3 (y=68).
+    emitted = []
+    for ts, y in [(1.0, 35), (2.0, 58), (3.0, 68)]:
+        res = object_tracker.process(
+            frame, config, state=state, frame_timestamp=ts, frame_monotonic=ts,
+            upstream_results={'detector': {'detections': [
+                {'box': [42, y - 24, 58, y], 'label': 'person', 'confidence': 0.9},
+            ]}},
+        )
+        emitted.extend(res['metadata']['crossing_events'])
+    assert [ev['direction'] for ev in emitted] == ['in']
+    assert emitted[0]['occurred_at'] == 3.0
+
+
+def test_adaptive_buffer_step_jump_guard_and_reentry_cooldown():
+    # Height-ratio buffer: box height=20, ratio=0.5 => buffer=10px (line at y=50, need y>=60 to confirm).
+    cfg_buf = {**CONFIG, 'line_buffer_mode': 'height_ratio', 'line_buffer_ratio': 0.5}
+    state = {'tracks': {}}
+    settings = line_settings(cfg_buf)
+    assert not apply_line_count([detection(50, 35)], state=state, settings=settings, timestamp=0, width=100, height=100)
+    assert not apply_line_count([detection(50, 56)], state=state, settings=settings, timestamp=1, width=100, height=100)
+    out = apply_line_count([detection(50, 62)], state=state, settings=settings, timestamp=2, width=100, height=100)
+    assert [d['attributes']['direction'] for d in out] == ['in']
+
+    # Step-jump guard: box height=20, max_step_height_ratio=2.0 => max step 40px; jump of 60px must not count.
+    cfg_jump = {**CONFIG, 'max_step_height_ratio': 2.0}
+    state_jump = {'tracks': {}}
+    settings_jump = line_settings(cfg_jump)
+    assert not apply_line_count([detection(50, 20)], state=state_jump, settings=settings_jump, timestamp=0, width=100, height=100)
+    assert not apply_line_count([detection(50, 80)], state=state_jump, settings=settings_jump, timestamp=1, width=100, height=100)
+
+    # Cooldown: reentry within 5s is ignored; after 5s counts again.
+    cfg_cool = {**CONFIG, 'reentry_cooldown_seconds': 5.0}
+    state_cool = {'tracks': {}}
+    settings_cool = line_settings(cfg_cool)
+    emitted = []
+    for ts, y in [(0, 35), (1, 65), (2, 35), (4, 65), (6.5, 35)]:
+        emitted.extend(apply_line_count(
+            [detection(50, y)], state=state_cool, settings=settings_cool, timestamp=ts, width=100, height=100,
+        ))
+    assert [d['attributes']['direction'] for d in emitted] == ['in', 'out']
+
+
+def test_monotonic_clock_prevents_ntp_wall_clock_rollback_reset():
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+    state = object_tracker.init(CONFIG)
+    # Wall clock jumps backwards from 1700000100.0 to 1700000095.0, while monotonic advances 10.0 -> 10.5.
+    res1 = object_tracker.process(
+        frame, CONFIG, state=state, frame_timestamp=1700000100.0, frame_monotonic=10.0,
+        upstream_results={'detector': {'detections': [detection(50, 35)]}},
+    )
+    assert not res1['detections']
+    res2 = object_tracker.process(
+        frame, CONFIG, state=state, frame_timestamp=1700000095.0, frame_monotonic=10.5,
+        upstream_results={'detector': {'detections': [detection(50, 65)]}},
+    )
+    events = res2['metadata']['crossing_events']
+    assert len(events) == 1
+    assert events[0]['direction'] == 'in'
+    assert events[0]['occurred_at'] == 1700000095.0
+
+
+def test_hourly_rollup_idempotency_hybrid_summary_and_detail_retention(tmp_path):
+    path = tmp_path / 'hourly.db'
+    models = [User, VideoSource, Workflow, PeopleCrossingEvent, PeopleCrossingHourly]
+    now = datetime.now()
+    database = SqliteDatabase(path)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        owner = User.create(username='owner', role='user', password_hash='unused', created_at=now)
+        workflow = Workflow.create(name='counting', created_by=owner.username, created_at=now, updated_at=now)
+
+        # Partial start hour [3500, 3600), full hour [3600, 7200), partial end hour [7200, 7300)
+        batch1 = [
+            event('e1', 3550.0, 'in', '旧门'),
+            event('e2', 4000.0, 'in', '主门'),
+            event('e3', 5000.0, 'out', '主门'),
+        ]
+        batch2 = [
+            event('e2', 4000.0, 'in', '主门'),  # duplicate must NOT double-count hourly rollup
+            event('e4', 7250.0, 'in', '新门'),
+        ]
+        assert persist_crossings(workflow.id, 7, 'counter', batch1) == 3
+        assert persist_crossings(workflow.id, 7, 'counter', batch2) == 1
+
+        # Hybrid summary over [3500, 7300): 3 in, 1 out, latest name '新门'
+        summary = summarize_crossings(workflow.id, 'counter', 3500.0, 7300.0, source_id=7)
+        assert summary == [{
+            'source_id': 7, 'gate_id': 'main', 'gate_name': '新门', 'in_count': 3, 'out_count': 1,
+        }]
+
+        # Purge raw details older than 1 day relative to now=100000 -> removes e1..e4 details, keeps hourly buckets
+        removed = cleanup_expired_crossings(retention_days=1, now=100000.0, batch_size=2)
+        assert removed == 4
+        assert PeopleCrossingEvent.select().count() == 0
+        # Whole-hour query [3600, 7200) is still served accurately from PeopleCrossingHourly!
+        hourly_only = summarize_crossings(workflow.id, 'counter', 3600.0, 7200.0, source_id=7)
+        assert hourly_only == [{
+            'source_id': 7, 'gate_id': 'main', 'gate_name': '主门', 'in_count': 1, 'out_count': 1,
+        }]
+
+
+def test_backfill_hourly_crossings_populates_from_existing_details(tmp_path):
+    path = tmp_path / 'backfill.db'
+    models = [User, VideoSource, Workflow, PeopleCrossingEvent, PeopleCrossingHourly]
+    now = datetime.now()
+    database = SqliteDatabase(path)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables([User, VideoSource, Workflow, PeopleCrossingEvent])
+        owner = User.create(username='owner', role='user', password_hash='unused', created_at=now)
+        workflow = Workflow.create(name='counting', created_by=owner.username, created_at=now, updated_at=now)
+        persist_crossings(workflow.id, 3, 'counter', [
+            event('b1', 3610.0, 'in', 'A'),
+            event('b2', 3620.0, 'out', 'B'),
+        ])
+        database.create_tables([PeopleCrossingHourly])
+        assert backfill_hourly_crossings() == 2
+        summary = summarize_crossings(workflow.id, 'counter', 3600.0, 7200.0, source_id=3)
+        assert summary == [{
+            'source_id': 3, 'gate_id': 'main', 'gate_name': 'B', 'in_count': 1, 'out_count': 1,
+        }]
+

@@ -1,5 +1,8 @@
 // English templates preserve numbered placeholders for localized word order.
 export const uiTemplatesEnglish: Record<string, string> = {
+  "计算顺序：__VAR0__ ÷ __VAR1__": "Calculation: __VAR0__ ÷ __VAR1__",
+  "计数线 __VAR0__": "Counting line __VAR0__",
+  "已配置 __VAR0__ 条计数线": "__VAR0__ counting lines configured",
   " · 保护上界 __VAR0__ 秒": "· Protection upper bound __VAR0__ seconds",
   " · 缺图 __VAR0__": "· Missing image __VAR0__",
   "API 值 · __VAR0__ 条规则": "API values · __VAR0__ rules",

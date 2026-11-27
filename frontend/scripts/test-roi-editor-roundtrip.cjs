@@ -35,6 +35,8 @@ function editorMapper(name) {
   }).outputText;
   return vm.runInNewContext(compiled, {
     data: { is_template: false },
+    algorithms: [],
+    getAlgorithmDefaultConfidence: () => undefined,
     tr: (value) => value,
     console: { log() {} },
   });
@@ -89,3 +91,36 @@ for (const position of [undefined, { x: 260, y: 160 }]) {
 }
 
 console.log(`${count} ROI editor load/save round-trip scenarios passed`);
+
+const counterConfig = {
+  event: 'line_count',
+  counting_gates: [
+    { gate_id: 'front', name: '入口', start: [0.8, 0.5], end: [0.2, 0.5] },
+    { gate_id: 'rear', name: '后门', start: [0.3, 0.1], end: [0.6, 0.7] },
+  ],
+  backend: 'bytetrack',
+  disappear_seconds: 2,
+  line_buffer_px: 6,
+};
+const savedCounter = save(load({ id: 'counter', type: 'algorithm', dataId: 12, config: counterConfig }));
+assert.deepEqual(plain(savedCounter.config), counterConfig);
+assert.deepEqual(plain(load(savedCounter).data.config), counterConfig);
+console.log('Counting gate IDs, coordinates and directions survived the workflow round trip');
+
+const ratioConfig = {
+  function_name: 'height_ratio',
+  denominator_input: 'input_a',
+  input_a: { node_id: 'head', class_filter: [0] },
+  input_b: { node_id: 'mouth', class_filter: [1] },
+  operator: 'greater_than',
+  threshold: 0.3,
+};
+const savedRatio = save(load({
+  id: 'ratio',
+  type: 'function',
+  config: ratioConfig,
+  data: { input_nodes: ['mouth', 'head'] },
+}));
+assert.deepEqual(plain(savedRatio.config), ratioConfig);
+assert.deepEqual(plain(load(savedRatio).data.config), ratioConfig);
+console.log('Function denominator and explicit A/B bindings survived the workflow round trip');

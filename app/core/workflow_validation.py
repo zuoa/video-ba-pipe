@@ -10,6 +10,7 @@ from app.core.webhook_workflow_config import validate_workflow_webhook_nodes
 from app.core.http_request_workflow import validate_http_value_conditions
 from app.core.detection_filter import validate_workflow_detection_filter_nodes
 from app.core.time_schedule import validate_workflow_time_schedule_nodes
+from app.core.people_counting import validate_workflow_people_counting
 
 _logger = logging.getLogger(__name__)
 
@@ -331,6 +332,7 @@ def validate_workflow_configuration(workflow_data):
         validate_single_source_node,
         _validate_ocr_text_conditions,
         _validate_count_change_conditions,
+        validate_workflow_people_counting,
         _validate_ocr_crop_nodes,
         validate_workflow_webhook_nodes,
         validate_http_value_conditions,

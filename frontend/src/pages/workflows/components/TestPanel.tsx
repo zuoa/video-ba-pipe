@@ -1,6 +1,6 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Upload, Alert, Space, Image, message, Tag } from 'antd';
+import { Upload, Alert, Space, Image, message, Table, Tag } from 'antd';
 import Button from '@/components/common/AppButton';
 import AppEmptyState from '@/components/common/AppEmptyState';
 import {
@@ -31,6 +31,7 @@ export interface TestPanelProps {
 }
 
 type InputMode = 'upload-image' | 'upload-video' | 'video-source';
+type ReplayGateCount = { node_id: string; gate_id: string; gate_name: string; in_count: number; out_count: number };
 
 const TestPanel: React.FC<TestPanelProps> = ({ workflow, nodes = [], edges = [], videoSources = [], onBeforeTest }) => {
   const navigate = useNavigate();
@@ -430,6 +431,19 @@ const TestPanel: React.FC<TestPanelProps> = ({ workflow, nodes = [], edges = [],
                     {tr("查看测试结果中心")}
                   </Button>
                 </div>
+                {testResult.video_summary?.people_counts && (
+                  <Table<ReplayGateCount>
+                    size="small"
+                    dataSource={testResult.video_summary.people_counts}
+                    rowKey={row => `${row.node_id}:${row.gate_id}`}
+                    pagination={false}
+                    columns={[
+                      { title: tr("计数线名称"), dataIndex: 'gate_name' },
+                      { title: tr("进入"), dataIndex: 'in_count', align: 'right' },
+                      { title: tr("离开"), dataIndex: 'out_count', align: 'right' },
+                    ]}
+                  />
+                )}
               </>
             ) : (
               <>

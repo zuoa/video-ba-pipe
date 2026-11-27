@@ -4,11 +4,19 @@ Consumes upstream detections, assigns stable track_id values, then optionally
 filters by a built-in event (loiter / stay / region cross).
 """
 
+from collections import deque
+import math
 from typing import Any, Dict, List, Optional
 import uuid
 
 import numpy as np
 
+from app.user_scripts.common.counting_gates import (
+    EVENT_LINE_COUNT,
+    apply_line_count,
+    line_settings,
+    matches_counting_label,
+)
 from app.user_scripts.common.result import build_result, collect_upstream_detections
 from app.user_scripts.common.track_events import apply_event, init_event_state
 from app.user_scripts.common.tracker import create_tracker
@@ -99,7 +107,7 @@ SCRIPT_METADATA = {
                 {"value": "stay", "label": "停留（原地待够久）"},
                 {"value": "region_cross", "label": "穿越热区（按方向）"},
             ],
-            "description": "在追踪结果上直接判定，不必再串徘徊/停留/穿越算法。穿越使用上游 ROI。",
+            "description": "热区穿越使用上游 ROI。双向计数线在工作流的追踪节点中配置。",
         },
         "max_misses": {
             "type": "int",
@@ -315,6 +323,7 @@ def _tracker_kwargs(config: dict) -> Dict[str, Any]:
         ("proximity_threshold", float),
         ("reid_memory_seconds", float),
         ("feature_ema_alpha", float),
+        ("max_center_dist_ratio", float),
     ):
         value = _optional_number(config, key, cast)
         if value is not None:
@@ -357,8 +366,13 @@ def _estimate_camera_motion(frame_rgb: np.ndarray, state: dict):
 
 
 def init(config: dict) -> Dict[str, Any]:
-    backend = str(config.get("backend") or "iou")
+    counting = config.get("event") == EVENT_LINE_COUNT
+    counting_settings = line_settings(config) if counting else None
+    backend = str(config.get("backend") or ("bytetrack" if counting else "iou"))
     kwargs = _tracker_kwargs(config)
+    if counting and counting_settings is not None:
+        kwargs["label_filter"] = list(counting_settings.labels)
+        kwargs.setdefault("max_center_dist_ratio", counting_settings.max_center_dist_ratio)
     reid_backend = None
     reid_error = None
     reid_contract = None
@@ -390,6 +404,7 @@ def init(config: dict) -> Dict[str, Any]:
         "reid_contract": reid_contract,
         "tracking_session_id": uuid.uuid4().hex,
         "camera_motion_frame": None,
+        "line_settings": counting_settings,
     }
 
 
@@ -402,6 +417,7 @@ def process(
     frame_width: Optional[int] = None,
     frame_height: Optional[int] = None,
     frame_timestamp: Optional[float] = None,
+    frame_monotonic: Optional[float] = None,
     pixel_format: str = "nv12",
     frame_rgb: Optional[np.ndarray] = None,
 ) -> dict:
@@ -410,27 +426,76 @@ def process(
     if "tracker" not in state:
         state.update(init(config))
 
-    identity_key = _identity_key(config, frame_width, frame_height)
+    height = int(frame_height or 0)
+    width = int(frame_width or 0)
+    if (height <= 0 or width <= 0) and frame is not None and getattr(frame, "ndim", 0) == 3 and frame.shape[-1] in (3, 4):
+        height, width = frame.shape[:2]
+    counting = config.get("event") == EVENT_LINE_COUNT
+    if counting and (
+        frame_timestamp is None or not math.isfinite(frame_timestamp) or width <= 0 or height <= 0
+    ):
+        return build_result([], metadata={"error": "invalid_counting_sample"})
+
+    clock_ts = (
+        float(frame_monotonic)
+        if isinstance(frame_monotonic, (int, float)) and math.isfinite(frame_monotonic)
+        else frame_timestamp
+    )
+
+    identity_key = _identity_key(config, width, height)
     if state.get("identity_key") not in (None, identity_key):
         state["tracker"].reset()
         state["event"] = init_event_state(config)
         state["tracking_session_id"] = uuid.uuid4().hex
         state["camera_motion_frame"] = None
+        state.pop("last_count_timestamp", None)
+        state.pop("last_count_clock", None)
     state["identity_key"] = identity_key
     if "event" not in state or not isinstance(state.get("event"), dict):
         state["event"] = init_event_state(config)
 
     detections = collect_upstream_detections(upstream_results)
+    sample_interval = None
+    settings = None
+    if counting:
+        settings = state.get("line_settings") or line_settings(config)
+        if not upstream_results:
+            return build_result([], metadata={"execution_state": "skipped", "reason": "upstream_unavailable"})
+        previous_clock = state.get("last_count_clock")
+        if previous_clock is None:
+            previous_clock = state.get("last_count_timestamp")
+        if previous_clock is not None:
+            sample_interval = clock_ts - previous_clock
+            if sample_interval == 0:
+                return build_result([], metadata={"execution_state": "skipped", "reason": "duplicate_sample"})
+            if sample_interval < 0 or sample_interval > settings.gap:
+                state["tracker"].reset()
+                if sample_interval > settings.gap:
+                    state["event"]["gap_resets"] = (
+                        state["event"].get("gap_resets", 0) + len(state["event"]["tracks"])
+                    )
+                state["event"]["tracks"].clear()
+                state["camera_motion_frame"] = None
+                state["tracking_session_id"] = uuid.uuid4().hex
+        detections = [det for det in detections if matches_counting_label(det, settings.labels)]
     backend = state.get("backend") or getattr(state["tracker"], "backend", "iou")
     degraded_reason = None
+    scene_cut = False
     if backend == "botsort_reid":
         reid_backend = state.get("reid_backend")
         degraded_reason = state.get("reid_error")
-        candidates = [
-            (index, det) for index, det in enumerate(detections)
-            if str(det.get("label") or det.get("label_name") or "").lower() == "person"
-            and isinstance(det.get("box") or det.get("bbox"), (list, tuple))
-        ]
+        if counting and settings is not None:
+            candidates = [
+                (index, det) for index, det in enumerate(detections)
+                if matches_counting_label(det, settings.labels)
+                and isinstance(det.get("box") or det.get("bbox"), (list, tuple))
+            ]
+        else:
+            candidates = [
+                (index, det) for index, det in enumerate(detections)
+                if str(det.get("label") or det.get("label_name") or "").lower() == "person"
+                and isinstance(det.get("box") or det.get("bbox"), (list, tuple))
+            ]
         if reid_backend is not None and candidates:
             try:
                 inference_frame = frame_rgb if frame_rgb is not None else frame
@@ -468,39 +533,65 @@ def process(
         elif reid_backend is None:
             degraded_reason = degraded_reason or "runtime_unavailable"
         camera_motion = (0.0, 0.0)
-        scene_cut = False
         if bool(config.get("camera_motion_compensation", False)):
             camera_motion, scene_cut = _estimate_camera_motion(
                 frame_rgb if frame_rgb is not None else frame, state
             )
             if scene_cut and hasattr(state["tracker"], "handle_scene_cut"):
-                state["tracker"].handle_scene_cut(frame_timestamp or 0.0)
+                state["tracker"].handle_scene_cut(clock_ts or 0.0)
+                state["event"]["tracks"].clear()
         tracks = state["tracker"].update(
-            detections, timestamp=frame_timestamp, degraded_reason=degraded_reason,
+            detections, timestamp=clock_ts, degraded_reason=degraded_reason,
             camera_motion=camera_motion,
         )
     else:
-        tracks = state["tracker"].update(detections, timestamp=frame_timestamp)
+        tracks = state["tracker"].update(detections, timestamp=clock_ts)
     tracked = [track.to_detection(backend) for track in tracks]
     if backend == "botsort_reid":
         for detection in tracked:
             attributes = dict(detection.get("attributes") or {})
             attributes["reid_model_contract"] = state.get("reid_contract")
             detection["attributes"] = attributes
-    height = int(frame_height or 0)
-    width = int(frame_width or 0)
-    if (height <= 0 or width <= 0) and frame is not None and getattr(frame, "ndim", 0) == 3 and frame.shape[-1] in (3, 4):
-        height = int(frame.shape[0])
-        width = int(frame.shape[1])
-    emitted, event_meta = apply_event(
-        tracked,
-        config=config,
-        state=state["event"],
-        timestamp=frame_timestamp,
-        roi_regions=roi_regions,
-        frame_width=width,
-        frame_height=height,
-    )
+    if counting:
+        box_histories = {}
+        for track in tracks:
+            raw_hist = getattr(track, "box_history", None)
+            if isinstance(raw_hist, (list, tuple, deque)):
+                box_histories[track.track_id] = list(raw_hist)
+        emitted = apply_line_count(
+            tracked,
+            state=state["event"],
+            settings=settings,
+            timestamp=frame_timestamp,
+            clock_timestamp=clock_ts,
+            width=width,
+            height=height,
+            track_box_histories=box_histories,
+        )
+        state["last_count_timestamp"] = frame_timestamp
+        state["last_count_clock"] = clock_ts
+        event_meta = {
+            "event": EVENT_LINE_COUNT,
+            "event_count": len(emitted),
+            "sample_interval_seconds": sample_interval,
+            "gap_resets": state["event"].get("gap_resets", 0),
+            "scene_cut": scene_cut,
+            "crossing_events": [
+                {
+                    **{key: det["attributes"][key] for key in (
+                        "event_id", "gate_id", "gate_name", "direction", "occurred_at",
+                    )},
+                    "track_id": det["track_id"],
+                    "tracking_session_id": state["tracking_session_id"],
+                }
+                for det in emitted
+            ],
+        }
+    else:
+        emitted, event_meta = apply_event(
+            tracked, config=config, state=state["event"], timestamp=frame_timestamp,
+            roi_regions=roi_regions, frame_width=width, frame_height=height,
+        )
     return build_result(
         emitted,
         metadata={

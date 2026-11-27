@@ -252,6 +252,12 @@ def apply_event(
     emitted: List[dict] = []
     skipped_no_id = 0
 
+    if event == EVENT_REGION_CROSS:
+        previous_ts = state.get("last_sample_ts")
+        if previous_ts is not None and now < previous_ts:
+            state["tracks"].clear()
+        state["last_sample_ts"] = now
+
     for det in detections or []:
         if not isinstance(det, dict):
             continue
@@ -264,6 +270,8 @@ def apply_event(
             continue
 
         record = state["tracks"].get(track_id)
+        if event == EVENT_REGION_CROSS and record is not None and now - record["last_seen_ts"] > disappear_seconds:
+            record = None
         if record is None:
             record = {
                 "first_seen_ts": now,
@@ -313,10 +321,12 @@ def apply_event(
             else:
                 inside, roi_name = _inside_any_roi(center[0], center[1], roi_regions, width, height)
                 prev_inside = record.get("inside")
+                prev_roi_name = record.get("roi_name")
                 prev_center = record.get("last_center")
                 dx = center[0] - prev_center[0] if prev_center else 0.0
                 dy = center[1] - prev_center[1] if prev_center else 0.0
                 record["inside"] = inside
+                record["roi_name"] = roi_name
                 record["last_center"] = center
                 if prev_inside is None:
                     continue
@@ -333,7 +343,7 @@ def apply_event(
                     extra.update({
                         "cross_mode": "enter" if entered else "exit",
                         "cross_direction": settings["cross_direction"],
-                        "roi_name": roi_name,
+                        "roi_name": roi_name if entered else prev_roi_name,
                     })
 
         if matched:
@@ -345,7 +355,7 @@ def apply_event(
     for track_id, record in state["tracks"].items():
         if track_id in live_ids:
             continue
-        gap = now - float(record.get("last_seen_ts") or now)
+        gap = now - record["last_seen_ts"]
         if gap > disappear_seconds:
             stale.append(track_id)
     for track_id in stale:

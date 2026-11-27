@@ -148,3 +148,36 @@ def test_kalman_predict_moves_with_velocity():
     assert predicted.shape == (8,)
     assert predicted_box[2] > predicted_box[0]
     assert predicted[0] >= updated[0]
+
+
+def test_kalman_variable_dt_keeps_id_across_frame_gap():
+    tracker = ByteTracker(match_thresh=0.8, min_hits=1, max_misses=5)
+    # Moving +20px/sec horizontally; after velocity converges, frame gap jumps from 1s to 3s (+60px > box width 40px).
+    samples = [
+        (1.0, [0, 0, 40, 80]),
+        (2.0, [20, 0, 60, 80]),
+        (3.0, [40, 0, 80, 80]),
+        (4.0, [60, 0, 100, 80]),
+        (5.0, [80, 0, 120, 80]),
+        (8.0, [140, 0, 180, 80]),
+    ]
+    ids = []
+    for ts, box in samples:
+        out = tracker.update([_det(box, 0.9, "person")], timestamp=ts)
+        assert len(out) == 1
+        ids.append(out[0].track_id)
+    assert len(set(ids)) == 1
+
+
+def test_low_fps_center_distance_fallback_preserves_id_when_iou_is_zero():
+    # Box width=20, height=60; target steps +35px horizontally (IoU == 0, norm_dist = 35/60 < 1.5).
+    strict = ByteTracker(min_hits=1, max_misses=5, max_center_dist_ratio=0.0)
+    a1 = strict.update([_det([0, 0, 20, 60], 0.9)], timestamp=1.0)[0]
+    a2 = strict.update([_det([35, 0, 55, 60], 0.9)], timestamp=2.0)[0]
+    assert a1.track_id != a2.track_id
+
+    fallback = ByteTracker(min_hits=1, max_misses=5, max_center_dist_ratio=1.5)
+    b1 = fallback.update([_det([0, 0, 20, 60], 0.9)], timestamp=1.0)[0]
+    b2 = fallback.update([_det([35, 0, 55, 60], 0.9)], timestamp=2.0)[0]
+    assert b1.track_id == b2.track_id
+

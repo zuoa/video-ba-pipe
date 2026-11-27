@@ -1,15 +1,8 @@
 import numpy as np
 from typing import Any, Dict, List
 
+from app.core.builtin_functions import SINGLE_INPUT_FUNCTIONS
 from app.user_scripts.common.result import build_result
-
-# 单输入函数列表（只需一个输入节点，依赖 frame 尺寸）
-SINGLE_INPUT_FUNCTIONS = [
-    'height_ratio_frame',
-    'width_ratio_frame',
-    'area_ratio_frame',
-    'size_absolute'
-]
 
 SCRIPT_METADATA = {
     "name": "函数计算器",

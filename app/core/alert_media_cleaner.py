@@ -17,6 +17,7 @@ from app.config import (
     ALERT_VIDEO_RETENTION_DAYS,
     FRAME_SAVE_PATH,
     MEDIA_CLEANUP_INTERVAL_SECONDS,
+    PEOPLE_CROSSING_DETAIL_RETENTION_DAYS,
     VIDEO_SAVE_PATH,
     WINDOW_DETECTION_RETENTION_HOURS,
 )
@@ -324,6 +325,7 @@ class AlertMediaCleaner:
         self.image_retention_days = ALERT_IMAGE_RETENTION_DAYS
         self.video_retention_days = ALERT_VIDEO_RETENTION_DAYS
         self.record_retention_days = ALERT_RECORD_RETENTION_DAYS
+        self.people_crossing_retention_days = PEOPLE_CROSSING_DETAIL_RETENTION_DAYS
         self.window_detection_retention_seconds = WINDOW_DETECTION_RETENTION_HOURS * 3600
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -383,6 +385,15 @@ class AlertMediaCleaner:
                     )
             except Exception as exc:
                 logger.exception(f"[AlertMediaCleaner] 人脸事件留存清理失败: {exc}")
+            try:
+                expired_crossings = self._cleanup_expired_people_crossings()
+                if expired_crossings:
+                    logger.info(
+                        "[AlertMediaCleaner] 客流穿越明细清理完成: "
+                        f"expired_people_crossings={expired_crossings}"
+                    )
+            except Exception as exc:
+                logger.exception(f"[AlertMediaCleaner] 客流穿越明细留存清理失败: {exc}")
             return
 
         recording_config = get_recording_storage_config()
@@ -422,6 +433,7 @@ class AlertMediaCleaner:
             )
             expired_records = self._cleanup_expired_alert_records()
             expired_face_events = self._cleanup_expired_face_events()
+            expired_crossings = self._cleanup_expired_people_crossings()
             reconciled_records = (
                 self._reconcile_missing_media_references()
                 if filesystem_result.removed_files or expired_window_files
@@ -435,6 +447,7 @@ class AlertMediaCleaner:
                 or expired_records
                 or reconciled_records
                 or expired_face_events
+                or expired_crossings
             ):
                 logger.info(
                     "[AlertMediaCleaner] 清理完成: "
@@ -445,6 +458,7 @@ class AlertMediaCleaner:
                     f"expired_records={expired_records}, "
                     f"reconciled_records={reconciled_records}, "
                     f"expired_face_events={expired_face_events}, "
+                    f"expired_people_crossings={expired_crossings}, "
                     f"free_gb={self._get_free_bytes() / 1024 / 1024 / 1024:.2f}"
                 )
             self._monitor_alert_growth(notification_config)
@@ -729,6 +743,14 @@ class AlertMediaCleaner:
                 event.delete_instance()
                 removed += 1
         return removed
+
+    def _cleanup_expired_people_crossings(self) -> int:
+        if self.people_crossing_retention_days <= 0:
+            return 0
+        from app.core.people_counting import cleanup_expired_crossings
+
+        with db.connection_context():
+            return cleanup_expired_crossings(self.people_crossing_retention_days)
 
     def _reconcile_missing_media_references(self) -> int:
         reconciled = 0

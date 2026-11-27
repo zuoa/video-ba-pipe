@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -61,19 +62,20 @@ class KalmanFilterXYAH:
         covariance: np.ndarray,
         dt: float = 1.0,
     ) -> Tuple[np.ndarray, np.ndarray]:
-        _ = dt
-        motion_mat = self._motion_mat(1.0)
+        step = max(1e-3, float(dt)) if math.isfinite(dt) else 1.0
+        motion_mat = self._motion_mat(step)
+        scale = math.sqrt(step)
         std_pos = [
-            self._std_weight_position * mean[3],
-            self._std_weight_position * mean[3],
-            1e-2,
-            self._std_weight_position * mean[3],
+            self._std_weight_position * mean[3] * scale,
+            self._std_weight_position * mean[3] * scale,
+            1e-2 * scale,
+            self._std_weight_position * mean[3] * scale,
         ]
         std_vel = [
-            self._std_weight_velocity * mean[3],
-            self._std_weight_velocity * mean[3],
-            1e-5,
-            self._std_weight_velocity * mean[3],
+            self._std_weight_velocity * mean[3] * scale,
+            self._std_weight_velocity * mean[3] * scale,
+            1e-5 * scale,
+            self._std_weight_velocity * mean[3] * scale,
         ]
         motion_cov = np.diag(np.square(np.r_[std_pos, std_vel]))
         mean = motion_mat @ mean
@@ -124,6 +126,37 @@ def xyah_to_xyxy(xyah: Sequence[float]) -> List[float]:
     return [cx - width / 2.0, cy - height / 2.0, cx + width / 2.0, cy + height / 2.0]
 
 
+class AdaptiveStepEstimator:
+    """Convert raw sample timestamps into a bounded relative Kalman step dt."""
+
+    def __init__(self, min_step: float = 0.25, max_step: float = 4.0) -> None:
+        self.min_step = float(min_step)
+        self.max_step = float(max_step)
+        self._last_timestamp: Optional[float] = None
+        self._nominal_dt: Optional[float] = None
+
+    def reset(self) -> None:
+        self._last_timestamp = None
+        self._nominal_dt = None
+
+    def step(self, timestamp: float) -> float:
+        ts = float(timestamp)
+        if self._last_timestamp is None:
+            self._last_timestamp = ts
+            return 1.0
+        delta = ts - self._last_timestamp
+        self._last_timestamp = ts
+        if not math.isfinite(delta) or delta <= 0.0:
+            return 1.0
+        if self._nominal_dt is None:
+            self._nominal_dt = delta
+            return 1.0
+        rel = delta / self._nominal_dt
+        if 0.5 <= rel <= 2.0:
+            self._nominal_dt = 0.85 * self._nominal_dt + 0.15 * delta
+        return max(self.min_step, min(self.max_step, rel))
+
+
 class ByteTracker(BaseTracker):
     backend = BACKEND_BYTETRACK
 
@@ -138,6 +171,7 @@ class ByteTracker(BaseTracker):
         track_low_thresh: float = 0.1,
         new_track_thresh: float = 0.6,
         match_thresh: float = 0.8,
+        max_center_dist_ratio: float = 0.0,
     ) -> None:
         self.max_misses = int(max_misses)
         self.min_hits = int(min_hits)
@@ -152,16 +186,19 @@ class ByteTracker(BaseTracker):
         self.high_iou_thresh = max(0.0, 1.0 - self.match_thresh)
         self.low_iou_thresh = 0.5
         self.unconfirmed_iou_thresh = 0.3
+        self.max_center_dist_ratio = max(0.0, float(max_center_dist_ratio or 0.0))
         self.tracks: List[Track] = []
         self._ids = IdAllocator()
         self._kf = KalmanFilterXYAH()
         self._kf_state: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        self._step_estimator = AdaptiveStepEstimator()
         self._frame_index = 0
 
     def reset(self) -> None:
         self.tracks = []
         self._ids.reset()
         self._kf_state = {}
+        self._step_estimator.reset()
         self._frame_index = 0
 
     def update(
@@ -171,8 +208,8 @@ class ByteTracker(BaseTracker):
     ) -> List[Track]:
         self._frame_index += 1
         ts = resolve_timestamp(timestamp, self._frame_index)
-        # BYTE Kalman Q/R is calibrated per frame, not per wall-clock second.
-        self._predict_all(1.0)
+        step_dt = self._step_estimator.step(ts)
+        self._predict_all(step_dt)
         parsed = parse_detections(detections, self.label_filter)
         owned, fresh = split_passthrough(parsed)
         matched_ids = set()
@@ -197,13 +234,15 @@ class ByteTracker(BaseTracker):
         unconfirmed = [track for track in remaining_tracks if track.hits < self.min_hits]
 
         leftover_high, leftover_confirmed = self._associate(
-            confirmed, high_dets, self.high_iou_thresh, ts, matched_ids
+            confirmed, high_dets, self.high_iou_thresh, ts, matched_ids,
+            max_center_dist_ratio=self.max_center_dist_ratio,
         )
         _leftover_low, leftover_confirmed = self._associate(
             leftover_confirmed, low_dets, self.low_iou_thresh, ts, matched_ids
         )
         leftover_high, leftover_unconfirmed = self._associate(
-            unconfirmed, leftover_high, self.unconfirmed_iou_thresh, ts, matched_ids
+            unconfirmed, leftover_high, self.unconfirmed_iou_thresh, ts, matched_ids,
+            max_center_dist_ratio=self.max_center_dist_ratio,
         )
 
         for track in leftover_confirmed + leftover_unconfirmed:
@@ -244,6 +283,7 @@ class ByteTracker(BaseTracker):
         iou_threshold: float,
         timestamp: float,
         matched_ids: set,
+        max_center_dist_ratio: float = 0.0,
     ) -> Tuple[List[ParsedDetection], List[Track]]:
         if not tracks or not detections:
             return detections, tracks
@@ -252,6 +292,7 @@ class ByteTracker(BaseTracker):
             detections,
             iou_threshold,
             box_fn=self._predicted_box,
+            max_center_dist_ratio=max_center_dist_ratio,
         )
         for track_idx, det_idx in matches:
             track = tracks[track_idx]

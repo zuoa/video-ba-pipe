@@ -8,7 +8,12 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 
 from app.user_scripts.common import tracker as tracker_common
-from app.user_scripts.common.byte_tracker import KalmanFilterXYAH, xyah_to_xyxy, xyxy_to_xyah
+from app.user_scripts.common.byte_tracker import (
+    AdaptiveStepEstimator,
+    KalmanFilterXYAH,
+    xyah_to_xyxy,
+    xyxy_to_xyah,
+)
 from app.user_scripts.common.tracker import (
     BaseTracker,
     IdAllocator,
@@ -16,6 +21,7 @@ from app.user_scripts.common.tracker import (
     Track,
     append_history,
     box_iou,
+    box_normalized_distance,
     confirmed_tracks,
     mark_missed,
     new_track,
@@ -93,6 +99,7 @@ class BoTSortReIdTracker(BaseTracker):
         proximity_threshold: float = 0.2,
         reid_memory_seconds: float = 300.0,
         feature_ema_alpha: float = 0.9,
+        max_center_dist_ratio: float = 0.0,
     ) -> None:
         self.max_misses = max(1, int(max_misses))
         self.min_hits = max(1, int(min_hits))
@@ -107,11 +114,13 @@ class BoTSortReIdTracker(BaseTracker):
         self.appearance_threshold = float(appearance_threshold)
         self.reid_memory_seconds = max(0.0, float(reid_memory_seconds))
         self.feature_ema_alpha = min(0.999, max(0.0, float(feature_ema_alpha)))
+        self.max_center_dist_ratio = max(0.0, float(max_center_dist_ratio or 0.0))
         self.tracks: List[Track] = []
         self.lost: Dict[int, LostTrack] = {}
         self.features: Dict[int, np.ndarray] = {}
         self._kf = KalmanFilterXYAH()
         self._kf_state: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        self._step_estimator = AdaptiveStepEstimator()
         self._ids = IdAllocator()
         self._frame_index = 0
         self._camera_shift = (0.0, 0.0)
@@ -121,16 +130,17 @@ class BoTSortReIdTracker(BaseTracker):
         self.lost = {}
         self.features = {}
         self._kf_state = {}
+        self._step_estimator.reset()
         self._ids.reset()
         self._frame_index = 0
         self._camera_shift = (0.0, 0.0)
 
-    def _predict(self) -> None:
+    def _predict(self, dt: float = 1.0) -> None:
         for track in self.tracks:
             state = self._kf_state.get(track.track_id)
             if state is None:
                 state = self._kf.initiate(xyxy_to_xyah(track.box))
-            self._kf_state[track.track_id] = self._kf.predict(state[0], state[1], 1.0)
+            self._kf_state[track.track_id] = self._kf.predict(state[0], state[1], dt)
 
     def _predicted_box(self, track: Track) -> List[float]:
         state = self._kf_state.get(track.track_id)
@@ -210,22 +220,30 @@ class BoTSortReIdTracker(BaseTracker):
         min_iou = max(self.proximity_threshold, 1.0 - self.match_thresh)
         for row, track in enumerate(tracks):
             track_feature = self.features.get(track.track_id)
+            pred_box = self._predicted_box(track)
             for col, det in enumerate(detections):
                 if track.label != det.label:
                     continue
-                iou = box_iou(self._predicted_box(track), det.box)
+                iou = box_iou(pred_box, det.box)
                 similarity = None
                 if track_feature is not None and det_features[col] is not None:
                     similarity = float(np.dot(track_feature, det_features[col]))
-                # Appearance refines a spatially plausible active-track match;
-                # it must never teleport an active identity across the frame.
-                # Long-distance matches are handled only by the lost gallery.
-                if iou < min_iou:
-                    continue
-                if similarity is None:
-                    cost[row, col] = 1.0 - iou
-                else:
-                    cost[row, col] = 0.55 * (1.0 - iou) + 0.45 * (1.0 - similarity)
+                if iou >= min_iou:
+                    if similarity is None:
+                        cost[row, col] = 1.0 - iou
+                    else:
+                        cost[row, col] = 0.55 * (1.0 - iou) + 0.45 * (1.0 - similarity)
+                elif self.max_center_dist_ratio > 0.0:
+                    norm_dist = box_normalized_distance(pred_box, det.box)
+                    if norm_dist is None or norm_dist > self.max_center_dist_ratio:
+                        continue
+                    if similarity is not None and similarity < 0.5 * self.appearance_threshold:
+                        continue
+                    dist_cost = norm_dist / self.max_center_dist_ratio
+                    if similarity is None:
+                        cost[row, col] = 1.0 + dist_cost
+                    else:
+                        cost[row, col] = 1.0 + 0.55 * dist_cost + 0.45 * (1.0 - similarity)
         return cost
 
     def _match_active(
@@ -352,7 +370,8 @@ class BoTSortReIdTracker(BaseTracker):
         else:
             self._camera_shift = (0.0, 0.0)
         self._expire_lost(ts)
-        self._predict()
+        step_dt = self._step_estimator.step(ts)
+        self._predict(step_dt)
         raw = []
         for detection in detections or []:
             item = dict(detection)
@@ -423,4 +442,5 @@ class BoTSortReIdTracker(BaseTracker):
                 self.lost[track.track_id] = LostTrack(track, feature, ts)
         self.tracks = []
         self._kf_state = {}
+        self._step_estimator.reset()
         self._camera_shift = (0.0, 0.0)

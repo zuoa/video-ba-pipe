@@ -39,6 +39,17 @@ const firstFiniteNumber = (...values: unknown[]): number | undefined => {
   return undefined;
 };
 
+const formatLabelFilter = (value: unknown, fallback = 'person'): string => {
+  if (Array.isArray(value)) {
+    const joined = value.map(item => String(item).trim()).filter(Boolean).join(', ');
+    return joined || fallback;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    return value.trim();
+  }
+  return fallback;
+};
+
 export const getTrackerEventFormValues = (algorithm?: any, nodeConfig: Record<string, any> = {}) => {
   const scriptConfig = parseAlgorithmScriptConfig(algorithm);
   const fallbackEvent = String(algorithm?.script_path || '').includes('loiter_analyzer.py') ? 'loiter' : 'none';
@@ -52,6 +63,17 @@ export const getTrackerEventFormValues = (algorithm?: any, nodeConfig: Record<st
     disappearSeconds: firstFiniteNumber(nodeConfig.disappear_seconds, scriptConfig.disappear_seconds, 3),
     crossMode: nodeConfig.cross_mode || scriptConfig.cross_mode || 'enter',
     crossDirection: nodeConfig.cross_direction || scriptConfig.cross_direction || 'any',
+    countingGates: nodeConfig.counting_gates || [],
+    lineBufferPx: firstFiniteNumber(nodeConfig.line_buffer_px, 8),
+    lineBufferMode: nodeConfig.line_buffer_mode || 'pixels',
+    lineBufferRatio: firstFiniteNumber(nodeConfig.line_buffer_ratio, 0.15),
+    countingBackend: nodeConfig.backend || 'bytetrack',
+    countingLabels: formatLabelFilter(nodeConfig.counting_labels, 'person'),
+    countingAnchor: nodeConfig.anchor || 'bottom_center',
+    anchorYRatio: firstFiniteNumber(nodeConfig.anchor_y_ratio, 0.85),
+    reentryCooldownSeconds: firstFiniteNumber(nodeConfig.reentry_cooldown_seconds, 0),
+    maxStepHeightRatio: firstFiniteNumber(nodeConfig.max_step_height_ratio, 5),
+    maxCenterDistRatio: firstFiniteNumber(nodeConfig.max_center_dist_ratio, 1.5),
   };
 };
 
@@ -67,6 +89,27 @@ export const trackerEventConfigFromForm = (values: Record<string, any>) => {
     config.cross_mode = values.crossMode || 'enter';
     config.cross_direction = values.crossDirection || 'any';
     config.disappear_seconds = values.disappearSeconds ?? 3;
+  } else if (event === 'line_count') {
+    const rawLabels = String(values.countingLabels ?? '')
+      .split(',')
+      .map(item => item.trim())
+      .filter(Boolean);
+    config.counting_gates = values.countingGates || [];
+    config.line_buffer_px = values.lineBufferPx ?? 8;
+    config.line_buffer_mode = values.lineBufferMode || 'pixels';
+    config.line_buffer_ratio = values.lineBufferRatio ?? 0.15;
+    config.disappear_seconds = values.disappearSeconds ?? 3;
+    config.backend = values.countingBackend || 'bytetrack';
+    config.counting_labels = rawLabels.length ? rawLabels : ['person'];
+    config.anchor = values.countingAnchor || 'bottom_center';
+    if (config.anchor === 'custom') {
+      config.anchor_y_ratio = values.anchorYRatio ?? 0.85;
+    } else {
+      delete config.anchor_y_ratio;
+    }
+    config.reentry_cooldown_seconds = values.reentryCooldownSeconds ?? 0;
+    config.max_step_height_ratio = values.maxStepHeightRatio ?? 5;
+    config.max_center_dist_ratio = values.maxCenterDistRatio ?? 1.5;
   }
   return config;
 };

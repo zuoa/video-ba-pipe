@@ -379,9 +379,11 @@ DEVICE_MODEL_CODE=VB-RK3588-16G-V2
 
 **单输入函数：** `height_ratio_frame`（框高/帧高）、`width_ratio_frame`、`area_ratio_frame`（面积占比）、`size_absolute`（绝对像素尺寸）
 
-**双输入函数：** `area_ratio`（A面积/B面积）、`height_ratio`、`iou_check`（交并比）、`distance_check`（中心距离）
+**双输入函数：** `area_ratio`（面积比）、`height_ratio`（高度比）、`width_ratio`（宽度比）、`iou_check`（交并比）、`distance_check`（中心距离）
 
 > 连接两个算法节点到函数节点时，先连的为输入 A，后连的为输入 B。
+
+面积比、高度比和宽度比可在节点属性中选择分母，面板会显示两个节点的相除顺序。默认以输入 B 为分母，计算 A ÷ B。
 
 ### 10.8 目标尺寸筛选节点（detection_filter）
 

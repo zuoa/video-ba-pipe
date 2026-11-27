@@ -171,3 +171,11 @@ def test_to_detection_emits_dwell_seconds():
     assert detection["attributes"]["first_seen_ts"] == 10
     assert detection["attributes"]["last_seen_ts"] == 18
     assert detection["attributes"]["dwell_seconds"] == 8.0
+
+
+def test_iou_tracker_center_distance_fallback_for_zero_iou_step():
+    tracker = IoUTracker(min_hits=1, max_center_dist_ratio=1.5)
+    first = tracker.update([_det([0, 0, 20, 60])], timestamp=1.0)[0]
+    second = tracker.update([_det([35, 0, 55, 60])], timestamp=2.0)[0]
+    assert first.track_id == second.track_id
+

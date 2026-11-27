@@ -1078,6 +1078,22 @@ export async function getWorkflow(id: number) {
   return request<Workflow>(`/api/workflows/${id}`);
 }
 
+export interface PeopleCountSummary {
+  source_id: number;
+  gate_id: string;
+  gate_name: string;
+  in_count: number;
+  out_count: number;
+}
+
+export function getWorkflowPeopleCounts(
+  id: number,
+  params: { node_id: string; start: number; end: number; source_id?: number },
+  signal?: AbortSignal,
+) {
+  return request<{ gates: PeopleCountSummary[] }>(`/api/workflows/${id}/people-counts`, { params, signal });
+}
+
 export async function createWorkflow(data: WorkflowFormValues) {
   return request<{ id: number; message: string }>('/api/workflows', {
     method: 'POST',

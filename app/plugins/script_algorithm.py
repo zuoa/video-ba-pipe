@@ -191,7 +191,14 @@ class ScriptAlgorithm(BaseAlgorithm):
         # 算法ID（从config获取，用于Hook）
         self.algorithm_id = self.config.get('id')
 
-    def process(self, frame: np.ndarray, roi_regions: list = None, upstream_results: dict = None, frame_timestamp=None) -> dict:
+    def process(
+        self,
+        frame: np.ndarray,
+        roi_regions: list = None,
+        upstream_results: dict = None,
+        frame_timestamp=None,
+        frame_monotonic=None,
+    ) -> dict:
         """
         处理帧（执行脚本）
 
@@ -206,7 +213,7 @@ class ScriptAlgorithm(BaseAlgorithm):
         # 检查脚本是否已加载
         if not hasattr(self, 'process_func') or self.process_func is None:
             logger.error(f"[{self.name}] 脚本未正确加载，请检查 script_path 配置")
-            return {'detections': []}
+            return {'detections': [], 'metadata': {'sample_status': 'failed'}}
 
         input_pixel_format = detect_frame_pixel_format(
             frame,
@@ -233,7 +240,7 @@ class ScriptAlgorithm(BaseAlgorithm):
 
                 if should_skip:
                     logger.info(f"[{self.name}] pre_detect Hook要求跳过处理")
-                    return {'detections': []}
+                    return {'detections': [], 'metadata': {'sample_status': 'skipped'}}
 
                 frame_rgb = modified_frame_rgb
                 frame_for_script = rgb_to_frame_format(modified_frame_rgb, input_pixel_format)
@@ -260,6 +267,7 @@ class ScriptAlgorithm(BaseAlgorithm):
                 'frame_height': frame_height,
                 'pixel_format': input_pixel_format,
                 'frame_timestamp': frame_timestamp,
+                'frame_monotonic': frame_monotonic,
             }
             if 'frame_rgb' in sig.parameters:
                 all_args['frame_rgb'] = frame_rgb
@@ -286,7 +294,7 @@ class ScriptAlgorithm(BaseAlgorithm):
                     f"roi_count={len(roi_regions or [])}, upstream={list((upstream_results or {}).keys())}, "
                     f"models={self._summarize_models(getattr(self, 'resolved_config', self.config))}, error={error}"
                 )
-                return {'detections': []}
+                return {'detections': [], 'metadata': {'sample_status': 'failed'}}
 
             logger.debug(f"[{self.name}] 脚本执行成功，耗时 {exec_time_ms:.2f}ms")
 
@@ -297,7 +305,7 @@ class ScriptAlgorithm(BaseAlgorithm):
                     f"script_path={self.script_path}, source_id={self.config.get('source_id')}, "
                     f"result_type={type(result).__name__}, result={repr(result)[:400]}"
                 )
-                return {'detections': []}
+                return {'detections': [], 'metadata': {'sample_status': 'failed'}}
 
             if 'detections' not in result:
                 logger.warning(
@@ -305,7 +313,7 @@ class ScriptAlgorithm(BaseAlgorithm):
                     f"script_path={self.script_path}, source_id={self.config.get('source_id')}, "
                     f"keys={sorted(result.keys())}"
                 )
-                return {'detections': []}
+                return {'detections': [], 'metadata': {'sample_status': 'failed'}}
 
             detections = result.get('detections', [])
             metadata = result.get('metadata', {})
@@ -325,7 +333,7 @@ class ScriptAlgorithm(BaseAlgorithm):
 
                 if should_skip:
                     logger.info(f"[{self.name}] post_detect Hook要求跳过结果")
-                    return {'detections': []}
+                    return {'detections': [], 'metadata': {'sample_status': 'skipped'}}
 
                 detections = filtered_detections
 
@@ -370,7 +378,7 @@ class ScriptAlgorithm(BaseAlgorithm):
                 f"models={self._summarize_models(getattr(self, 'resolved_config', self.config))}, error={e}"
             )
             logger.error(traceback.format_exc())
-            return {'detections': []}
+            return {'detections': [], 'metadata': {'sample_status': 'failed'}}
 
     def cleanup(self):
         """清理资源"""

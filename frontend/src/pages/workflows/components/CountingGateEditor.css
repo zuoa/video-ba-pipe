@@ -1,0 +1,49 @@
+.counting-gate-toolbar {
+  margin-bottom: 10px;
+}
+
+.counting-gate-preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #18222b;
+}
+
+.counting-gate-preview-empty {
+  min-height: 130px;
+}
+
+.counting-gate-preview img {
+  display: block;
+  width: 100%;
+}
+
+.counting-gate-preview canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+
+.counting-gate-drawing {
+  cursor: crosshair;
+}
+
+.counting-gate-instructions {
+  margin: 10px 0 14px;
+}
+
+.counting-gate-list {
+  display: grid;
+  gap: 8px;
+}
+
+.counting-gate-row {
+  display: grid;
+  grid-template-columns: auto minmax(80px, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+}

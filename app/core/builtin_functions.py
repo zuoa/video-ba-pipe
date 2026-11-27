@@ -1,4 +1,29 @@
-from typing import List, Dict, Any, Tuple, Optional
+import math
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
+from app.core.algorithm import BaseAlgorithm
+
+
+SINGLE_INPUT_FUNCTIONS = frozenset({
+    'height_ratio_frame', 'width_ratio_frame', 'area_ratio_frame', 'size_absolute',
+})
+DUAL_INPUT_RATIO_FUNCTIONS = frozenset({'area_ratio', 'height_ratio', 'width_ratio'})
+
+
+@dataclass
+class FunctionMeasurements:
+    count: int = 0
+    minimum: Optional[float] = None
+    maximum: Optional[float] = None
+
+    def record(self, value: float) -> None:
+        value = float(value)
+        if not math.isfinite(value):
+            return
+        self.count += 1
+        self.minimum = value if self.minimum is None else min(self.minimum, value)
+        self.maximum = value if self.maximum is None else max(self.maximum, value)
 
 
 def get_box_area(box: Tuple[float, float, float, float]) -> float:
@@ -49,122 +74,106 @@ def calculate_distance(box1: Tuple[float, float, float, float],
     return ((c1[0] - c2[0])**2 + (c1[1] - c2[1])**2)**0.5
 
 
+def _box_in_frame_pixels(detection, config):
+    box = detection['box']
+    width = config.get('frame_width')
+    height = config.get('frame_height')
+    if width and height:
+        return BaseAlgorithm.box_to_frame_pixels(box, width, height)
+    return box
+
+
+def _compare_input_ratios(
+    detections_a, detections_b, config, measure, function_name,
+    default_threshold, default_operator, measurements,
+):
+    denominator_input = config.get('denominator_input', 'input_b')
+    if denominator_input not in ('input_a', 'input_b'):
+        raise ValueError("分母必须选择输入 A 或输入 B")
+    if not detections_a or not detections_b:
+        return []
+
+    threshold = config.get('threshold', default_threshold)
+    operator = config.get('operator', default_operator)
+    sizes_b = [(det_b, measure(_box_in_frame_pixels(det_b, config))) for det_b in detections_b]
+    results = []
+    for det_a in detections_a:
+        size_a = measure(_box_in_frame_pixels(det_a, config))
+        for det_b, size_b in sizes_b:
+            numerator, denominator = (size_b, size_a) if denominator_input == 'input_a' else (size_a, size_b)
+            if denominator == 0:
+                continue
+
+            ratio = numerator / denominator
+            if measurements is not None:
+                measurements.record(ratio)
+            matched = False
+            if operator == 'less_than':
+                matched = ratio < threshold
+            elif operator == 'greater_than':
+                matched = ratio > threshold
+            elif operator == 'equal':
+                matched = abs(ratio - threshold) < 0.01
+
+            if matched:
+                results.append({
+                    'object_a': det_a,
+                    'object_b': det_b,
+                    'ratio': ratio,
+                    'threshold': threshold,
+                    'matched': True,
+                    'function': function_name,
+                })
+
+    return results
+
+
 class BuiltinFunction:
-    
+
     @staticmethod
-    def area_ratio(detections_a: List[Dict], detections_b: List[Dict], 
-                   config: Dict) -> List[Dict]:
-        threshold = config.get('threshold', 0.7)
-        operator = config.get('operator', 'less_than')
-        
-        results = []
-        for det_a in detections_a:
-            for det_b in detections_b:
-                area_a = get_box_area(det_a['box'])
-                area_b = get_box_area(det_b['box'])
-                
-                if area_b == 0:
-                    continue
-                
-                ratio = area_a / area_b
-                
-                matched = False
-                if operator == 'less_than':
-                    matched = ratio < threshold
-                elif operator == 'greater_than':
-                    matched = ratio > threshold
-                elif operator == 'equal':
-                    matched = abs(ratio - threshold) < 0.01
-                
-                if matched:
-                    results.append({
-                        'object_a': det_a,
-                        'object_b': det_b,
-                        'ratio': ratio,
-                        'threshold': threshold,
-                        'matched': True,
-                        'function': 'area_ratio'
-                    })
-        
-        return results
-    
+    def area_ratio(
+        detections_a: List[Dict],
+        detections_b: List[Dict],
+        config: Dict,
+        *,
+        measurements: Optional[FunctionMeasurements] = None,
+    ) -> List[Dict]:
+        return _compare_input_ratios(
+            detections_a, detections_b, config, get_box_area, 'area_ratio', 0.7, 'less_than', measurements,
+        )
+
     @staticmethod
-    def height_ratio(detections_a: List[Dict], detections_b: List[Dict], 
-                     config: Dict) -> List[Dict]:
-        threshold = config.get('threshold', 0.3)
-        operator = config.get('operator', 'greater_than')
-        
-        results = []
-        for det_a in detections_a:
-            for det_b in detections_b:
-                height_a = get_box_height(det_a['box'])
-                height_b = get_box_height(det_b['box'])
-                
-                if height_b == 0:
-                    continue
-                
-                ratio = height_a / height_b
-                
-                matched = False
-                if operator == 'less_than':
-                    matched = ratio < threshold
-                elif operator == 'greater_than':
-                    matched = ratio > threshold
-                elif operator == 'equal':
-                    matched = abs(ratio - threshold) < 0.01
-                
-                if matched:
-                    results.append({
-                        'object_a': det_a,
-                        'object_b': det_b,
-                        'ratio': ratio,
-                        'threshold': threshold,
-                        'matched': True,
-                        'function': 'height_ratio'
-                    })
-        
-        return results
-    
+    def height_ratio(
+        detections_a: List[Dict],
+        detections_b: List[Dict],
+        config: Dict,
+        *,
+        measurements: Optional[FunctionMeasurements] = None,
+    ) -> List[Dict]:
+        return _compare_input_ratios(
+            detections_a, detections_b, config, get_box_height, 'height_ratio', 0.3, 'greater_than', measurements,
+        )
+
     @staticmethod
-    def width_ratio(detections_a: List[Dict], detections_b: List[Dict], 
-                    config: Dict) -> List[Dict]:
-        threshold = config.get('threshold', 0.5)
-        operator = config.get('operator', 'greater_than')
-        
-        results = []
-        for det_a in detections_a:
-            for det_b in detections_b:
-                width_a = get_box_width(det_a['box'])
-                width_b = get_box_width(det_b['box'])
-                
-                if width_b == 0:
-                    continue
-                
-                ratio = width_a / width_b
-                
-                matched = False
-                if operator == 'less_than':
-                    matched = ratio < threshold
-                elif operator == 'greater_than':
-                    matched = ratio > threshold
-                elif operator == 'equal':
-                    matched = abs(ratio - threshold) < 0.01
-                
-                if matched:
-                    results.append({
-                        'object_a': det_a,
-                        'object_b': det_b,
-                        'ratio': ratio,
-                        'threshold': threshold,
-                        'matched': True,
-                        'function': 'width_ratio'
-                    })
-        
-        return results
-    
+    def width_ratio(
+        detections_a: List[Dict],
+        detections_b: List[Dict],
+        config: Dict,
+        *,
+        measurements: Optional[FunctionMeasurements] = None,
+    ) -> List[Dict]:
+        return _compare_input_ratios(
+            detections_a, detections_b, config, get_box_width, 'width_ratio', 0.5, 'greater_than', measurements,
+        )
+
     @staticmethod
-    def iou_check(detections_a: List[Dict], detections_b: List[Dict], 
-                  config: Dict) -> List[Dict]:
+    def iou_check(
+        detections_a: List[Dict],
+        detections_b: List[Dict],
+        config: Dict,
+        *,
+        measurements: Optional[FunctionMeasurements] = None,
+    ) -> List[Dict]:
         threshold = config.get('threshold', 0.5)
         operator = config.get('operator', 'greater_than')
         
@@ -172,6 +181,8 @@ class BuiltinFunction:
         for det_a in detections_a:
             for det_b in detections_b:
                 iou = calculate_iou(det_a['box'], det_b['box'])
+                if measurements is not None:
+                    measurements.record(iou)
                 
                 matched = False
                 if operator == 'less_than':
@@ -194,8 +205,13 @@ class BuiltinFunction:
         return results
     
     @staticmethod
-    def distance_check(detections_a: List[Dict], detections_b: List[Dict], 
-                       config: Dict) -> List[Dict]:
+    def distance_check(
+        detections_a: List[Dict],
+        detections_b: List[Dict],
+        config: Dict,
+        *,
+        measurements: Optional[FunctionMeasurements] = None,
+    ) -> List[Dict]:
         threshold = config.get('threshold', 100.0)
         operator = config.get('operator', 'less_than')
         
@@ -203,6 +219,8 @@ class BuiltinFunction:
         for det_a in detections_a:
             for det_b in detections_b:
                 distance = calculate_distance(det_a['box'], det_b['box'])
+                if measurements is not None:
+                    measurements.record(distance)
                 
                 matched = False
                 if operator == 'less_than':
@@ -226,10 +244,15 @@ class BuiltinFunction:
 
 
     @staticmethod
-    def height_ratio_frame(detections_a: List[Dict], detections_b: List[Dict],
-                           config: Dict) -> List[Dict]:
+    def height_ratio_frame(
+        detections_a: List[Dict],
+        detections_b: List[Dict],
+        config: Dict,
+        *,
+        measurements: Optional[FunctionMeasurements] = None,
+    ) -> List[Dict]:
         """
-        检测框高度占图片高度的比例
+        检测框在画面内的可见高度占图片高度的比例
 
         Args:
             detections_a: 检测结果列表
@@ -238,6 +261,7 @@ class BuiltinFunction:
                 - threshold: 阈值（0-1之间的比例）
                 - operator: 运算符 ('less_than', 'greater_than', 'equal')
                 - frame_height: 图片高度（像素）
+                - frame_width: 图片宽度（像素，可选，用于排除画面左右之外的框）
 
         Returns:
             匹配的检测结果列表
@@ -245,11 +269,21 @@ class BuiltinFunction:
         threshold = config.get('threshold', 0.3)
         operator = config.get('operator', 'greater_than')
         frame_height = config.get('frame_height', 1080)
+        frame_width = config.get('frame_width')
+        if frame_height <= 0 or (frame_width is not None and frame_width <= 0):
+            return []
 
         results = []
         for det_a in detections_a:
-            height_a = get_box_height(det_a['box'])
-            ratio = height_a / frame_height if frame_height > 0 else 0
+            x1, y1, x2, y2 = _box_in_frame_pixels(det_a, config)
+            if x2 <= x1 or (frame_width is not None and (x2 <= 0 or x1 >= frame_width)):
+                continue
+            visible_height = min(y2, frame_height) - max(y1, 0)
+            if visible_height <= 0:
+                continue
+            ratio = visible_height / frame_height
+            if measurements is not None:
+                measurements.record(ratio)
 
             matched = False
             if operator == 'less_than':
@@ -272,8 +306,13 @@ class BuiltinFunction:
         return results
 
     @staticmethod
-    def width_ratio_frame(detections_a: List[Dict], detections_b: List[Dict],
-                          config: Dict) -> List[Dict]:
+    def width_ratio_frame(
+        detections_a: List[Dict],
+        detections_b: List[Dict],
+        config: Dict,
+        *,
+        measurements: Optional[FunctionMeasurements] = None,
+    ) -> List[Dict]:
         """
         检测框宽度占图片宽度的比例
 
@@ -296,6 +335,8 @@ class BuiltinFunction:
         for det_a in detections_a:
             width_a = get_box_width(det_a['box'])
             ratio = width_a / frame_width if frame_width > 0 else 0
+            if measurements is not None:
+                measurements.record(ratio)
 
             matched = False
             if operator == 'less_than':
@@ -318,8 +359,13 @@ class BuiltinFunction:
         return results
 
     @staticmethod
-    def area_ratio_frame(detections_a: List[Dict], detections_b: List[Dict],
-                         config: Dict) -> List[Dict]:
+    def area_ratio_frame(
+        detections_a: List[Dict],
+        detections_b: List[Dict],
+        config: Dict,
+        *,
+        measurements: Optional[FunctionMeasurements] = None,
+    ) -> List[Dict]:
         """
         检测框面积占图片面积的比例
 
@@ -346,6 +392,8 @@ class BuiltinFunction:
         for det_a in detections_a:
             area_a = get_box_area(det_a['box'])
             ratio = area_a / frame_area if frame_area > 0 else 0
+            if measurements is not None:
+                measurements.record(ratio)
 
             matched = False
             if operator == 'less_than':
@@ -368,8 +416,13 @@ class BuiltinFunction:
         return results
 
     @staticmethod
-    def size_absolute(detections_a: List[Dict], detections_b: List[Dict],
-                      config: Dict) -> List[Dict]:
+    def size_absolute(
+        detections_a: List[Dict],
+        detections_b: List[Dict],
+        config: Dict,
+        *,
+        measurements: Optional[FunctionMeasurements] = None,
+    ) -> List[Dict]:
         """
         检测框绝对尺寸检测（高度、宽度或面积的绝对像素值）
 
@@ -403,6 +456,9 @@ class BuiltinFunction:
                 unit = '平方像素'
             else:
                 continue
+
+            if measurements is not None:
+                measurements.record(value)
 
             matched = False
             if operator == 'less_than':

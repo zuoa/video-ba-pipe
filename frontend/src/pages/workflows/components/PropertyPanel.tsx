@@ -1,7 +1,7 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams } from 'umi';
-import { Form, Input, Select, Tabs, Space, Tag, Switch, InputNumber, Typography, List, message } from 'antd';
+import { Alert, Form, Input, Select, Tabs, Space, Tag, Switch, InputNumber, Typography, List, message } from 'antd';
 import Button from '@/components/common/AppButton';
 import AppEmptyState from '@/components/common/AppEmptyState';
 import DetectionResponseContract from '@/components/external-api/DetectionResponseContract';
@@ -20,6 +20,7 @@ import {
 import { getNodeTypes } from './nodes';
 import VideoSourceSelector from './VideoSourceSelector';
 import ROIDrawer, { getROIAnchorLabel, ROIRegion } from './ROIDrawer';
+import PeopleCountingControls from './PeopleCountingControls';
 import TimeScheduleEditor from './TimeScheduleEditor';
 import HttpConditionBuilder from './HttpConditionBuilder';
 import { testHttpRequest } from '@/services/api';
@@ -30,8 +31,10 @@ import {
   WeeklySchedule,
 } from '../utils/timeSchedule';
 import {
+  getAlgorithmDefaultConfidence,
   getTrackerEventFormValues,
   isTrackerAlgorithm,
+  parseAlgorithmScriptConfig,
   trackerEventConfigFromForm,
 } from '../utils/algorithmDefaults';
 import './PropertyPanel.css';
@@ -39,6 +42,41 @@ import './PropertyPanel.css';
 const { TextArea } = Input;
 const { Option } = Select;
 const { Text } = Typography;
+
+const SINGLE_INPUT_FUNCTIONS = new Set(['height_ratio_frame', 'width_ratio_frame', 'area_ratio_frame', 'size_absolute']);
+const DUAL_INPUT_RATIO_FUNCTIONS = new Set(['area_ratio', 'height_ratio', 'width_ratio']);
+const FUNCTION_INPUT_TYPES = new Set(['algorithm', 'externalApi', 'external_api', 'function', 'detectionFilter', 'detection_filter']);
+
+function getFunctionInputs(node: any, nodes: any[], edges: any[], functionName: string) {
+  const sourceIds = new Set(edges.filter(edge => edge.target === node.id).map(edge => edge.source));
+  const connected = [...sourceIds]
+    .map(id => nodes.find(candidate => candidate.id === id))
+    .filter(candidate => candidate && (
+      FUNCTION_INPUT_TYPES.has(candidate.type) || FUNCTION_INPUT_TYPES.has(candidate.data?.type)
+    ));
+  const config = node.data?.config;
+  const configured = [config?.input_a?.node_id];
+  if (!SINGLE_INPUT_FUNCTIONS.has(functionName)) {
+    configured.push(config?.input_b?.node_id);
+  }
+  const unassigned = connected.filter(source => !configured.includes(source.id));
+  const [inputA, inputB] = configured.map(id => connected.find(source => source.id === id) ?? unassigned.shift());
+  return { connected, inputA, inputB };
+}
+
+function findDetectionRegions(node: any, nodes: any[], edges: any[], seen = new Set<string>()): ROIRegion[] {
+  if (!node || seen.has(node.id)) return [];
+  seen.add(node.id);
+  for (const edge of edges) {
+    if (edge.target !== node.id) continue;
+    const upstream = nodes.find(item => item.id === edge.source);
+    if (!upstream) continue;
+    if (upstream.data?.roiRegions?.length) return upstream.data.roiRegions;
+    const regions = findDetectionRegions(upstream, nodes, edges, seen);
+    if (regions.length) return regions;
+  }
+  return [];
+}
 
 const WEBHOOK_CREDENTIAL_FORM_FIELDS = new Set([
   'webhookEndpointUrl',
@@ -366,6 +404,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         // 从 config 中读取函数配置
         const config = { ...(node.data?.config || {}) };
         formValues.functionName = config.function_name || 'area_ratio';
+        formValues.ratioDenominatorInput = config.denominator_input === 'input_a' ? 'input_a' : 'input_b';
         formValues.threshold = config.threshold ?? 0.7;
         formValues.operator = config.operator || 'less_than';
         formValues.dimension = config.dimension || 'height';
@@ -584,6 +623,17 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         delete updatedData.disappearSeconds;
         delete updatedData.crossMode;
         delete updatedData.crossDirection;
+        delete updatedData.countingGates;
+        delete updatedData.lineBufferPx;
+        delete updatedData.lineBufferMode;
+        delete updatedData.lineBufferRatio;
+        delete updatedData.countingBackend;
+        delete updatedData.countingLabels;
+        delete updatedData.countingAnchor;
+        delete updatedData.anchorYRatio;
+        delete updatedData.reentryCooldownSeconds;
+        delete updatedData.maxStepHeightRatio;
+        delete updatedData.maxCenterDistRatio;
       } else if (nodeType === 'externalApi' || nodeType === 'external_api') {
         const selectedApi = externalApis.find(item => String(item.id) === String(values.externalApiId));
         const config = { ...(node.data?.config || {}) };
@@ -699,33 +749,17 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         delete updatedData.vlValidationEnable;
         delete updatedData.vlValidationPromptTemplate;
       } else if (nodeType === 'function') {
-        // 自动从连线中识别上游算法节点
-        const upstreamAlgorithmNodes = edges
-          .filter(edge => edge.target === node.id)
-          .map(edge => {
-            const sourceNode = nodes.find(n => n.id === edge.source);
-            return sourceNode;
-          })
-          .filter(n => n && (
-            n.data?.type === 'algorithm' ||
-            n.type === 'algorithm' ||
-            n.data?.type === 'externalApi' ||
-            n.type === 'externalApi' ||
-            n.data?.type === 'function' ||
-            n.type === 'function' ||
-            n.data?.type === 'detectionFilter' ||
-            n.data?.type === 'detection_filter' ||
-            n.type === 'detectionFilter'
-          ));
-
+        const { connected, inputA, inputB } = getFunctionInputs(node, nodes, edges, values.functionName);
         const config = { ...(node.data?.config || {}) };
 
         config.function_name = values.functionName;
+        if (DUAL_INPUT_RATIO_FUNCTIONS.has(values.functionName) && values.ratioDenominatorInput) {
+          config.denominator_input = values.ratioDenominatorInput;
+        }
 
-        // 自动保存上游节点ID
-        if (upstreamAlgorithmNodes.length > 0) {
+        if (inputA) {
           config.input_a = {
-            node_id: upstreamAlgorithmNodes[0].id,
+            node_id: inputA.id,
             class_filter: values.classFilterA ? values.classFilterA.split(',').map((n: string) => parseInt(n.trim())) : []
           };
         }
@@ -733,18 +767,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         config.threshold = values.threshold;
         config.operator = values.operator;
 
-        // 单输入函数列表
-        const singleInputFunctions = [
-          'height_ratio_frame',
-          'width_ratio_frame',
-          'area_ratio_frame',
-          'size_absolute'
-        ];
-
-        // 双输入函数且有两个上游节点时，设置 input_b
-        if (!singleInputFunctions.includes(values.functionName) && upstreamAlgorithmNodes.length > 1) {
+        if (inputB) {
           config.input_b = {
-            node_id: upstreamAlgorithmNodes[1].id,
+            node_id: inputB.id,
             class_filter: values.classFilterB ? values.classFilterB.split(',').map((n: string) => parseInt(n.trim())) : []
           };
         }
@@ -757,13 +782,14 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         updatedData.config = config;
 
         // 保存所有上游节点ID列表到 data 中
-        updatedData.input_nodes = upstreamAlgorithmNodes.map(n => n.id);
+        updatedData.input_nodes = connected.map(source => source.id);
 
         // 清理临时字段
         delete updatedData.inputNodeA;
         delete updatedData.inputNodeB;
         delete updatedData.classFilterA;
         delete updatedData.classFilterB;
+        delete updatedData.ratioDenominatorInput;
       } else if (nodeType === 'detectionFilter' || nodeType === 'detection_filter') {
         const unit = values.filterUnit || 'pixel';
         updatedData.config = {
@@ -1200,6 +1226,8 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                       <Option value="loiter">{tr("徘徊（区域内待够久）")}</Option>
                       <Option value="stay">{tr("停留（原地待够久）")}</Option>
                       <Option value="region_cross">{tr("穿越热区（按方向）")}</Option>
+                      {String(selectedAlgorithm?.script_path).includes('object_tracker.py')
+                        && <Option value="line_count">{tr("双向客流计数")}</Option>}
                     </Select>
                   </Form.Item>
                   <Form.Item noStyle shouldUpdate={(previous, current) => previous.trackEvent !== current.trackEvent}>
@@ -1264,6 +1292,141 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                               extra={tr("目标丢失超过该时间后重新检测穿越")}
                             >
                               <InputNumber min={0.5} max={120} step={0.5} style={{ width: '100%' }} />
+                            </Form.Item>
+                          </>
+                        );
+                      }
+                      if (event === 'line_count') {
+                        const incoming = edges.filter(edge => edge.target === node.id);
+                        const ungated = incoming.length === 1 && [undefined, null, '', 'always'].includes(incoming[0].data?.condition);
+                        const detector = ungated
+                          ? nodes.find(item => item.id === incoming[0].source && (item.data?.type || item.type) === 'algorithm')
+                          : undefined;
+                        const detectorConfig = detector?.data?.config || {};
+                        const detectorAlgorithm = algorithms.find(item => String(item.id) === String(detector?.data?.dataId));
+                        const threshold = detectorConfig.confidence ?? detector?.data?.confidence
+                          ?? getAlgorithmDefaultConfidence(detectorAlgorithm);
+                        const trackerConfig = parseAlgorithmScriptConfig(selectedAlgorithm);
+                        const low = node.data?.config?.track_low_thresh ?? trackerConfig.track_low_thresh ?? 0.1;
+                        const reidBundle = node.data?.config?.reid_model_bundle_id ?? trackerConfig.reid_model_bundle_id;
+                        const source = nodes.find(item => ['source', 'videoSource'].includes(item.data?.type || item.type));
+                        const sourceId = Number(source?.data?.videoSourceId ?? source?.data?.dataId) || undefined;
+                        const regions = findDetectionRegions(detector, nodes, edges);
+                        return (
+                          <>
+                            <Form.Item label={tr("客流计数线")} name="countingGates">
+                              <PeopleCountingControls
+                                sourceId={sourceId}
+                                regions={regions.length ? regions : detectorConfig.roi_regions || []}
+                                workflowId={isTemplate ? undefined : Number(workflowIdParam) || undefined}
+                                nodeId={node.id}
+                                sourceNames={Object.fromEntries(videoSources.map(item => [item.id, item.name]))}
+                              />
+                            </Form.Item>
+                            {!detector && <Alert type="warning" showIcon message={tr("请连接一个直接上游检测算法")} />}
+                            <Form.Item
+                              label={tr("跟踪后端")} name="countingBackend"
+                            >
+                              <Select options={[
+                                { value: 'bytetrack', label: 'ByteTrack' },
+                                { value: 'iou', label: 'IoU' },
+                                { value: 'botsort_reid', label: 'BoT-SORT ReID' },
+                              ]} />
+                            </Form.Item>
+                            <Form.Item noStyle shouldUpdate={(previous, current) => previous.countingBackend !== current.countingBackend}>
+                              {({ getFieldValue: getValue }) => (
+                                <>
+                                  {getValue('countingBackend') !== 'iou' && Number(threshold) > Number(low)
+                                    && <Alert type="warning" showIcon message={tr("检测置信度高于低分续轨阈值，部分低分行人框无法用于续轨")} />}
+                                  {getValue('countingBackend') === 'botsort_reid' && !reidBundle
+                                    && <Alert type="warning" showIcon message={tr("请在追踪算法配置中选择 ReID 模型包")} />}
+                                </>
+                              )}
+                            </Form.Item>
+                            <Form.Item
+                              label={tr("统计目标类别")} name="countingLabels"
+                              extra={tr("多个类别用英文逗号分隔，默认 person；人头模型可填 head")}
+                            >
+                              <Input placeholder="person" />
+                            </Form.Item>
+                            <Form.Item
+                              label={tr("轨迹参考锚点")} name="countingAnchor"
+                              extra={tr("平视场景用脚底中心，俯拍或人头检测建议用框中心")}
+                            >
+                              <Select options={[
+                                { value: 'bottom_center', label: tr("脚底中心（默认）") },
+                                { value: 'center', label: tr("目标框中心") },
+                                { value: 'top_center', label: tr("顶部中心") },
+                                { value: 'custom', label: tr("自定义垂直比例") },
+                              ]} />
+                            </Form.Item>
+                            <Form.Item noStyle shouldUpdate={(previous, current) => previous.countingAnchor !== current.countingAnchor}>
+                              {({ getFieldValue: getValue }) => getValue('countingAnchor') === 'custom' ? (
+                                <Form.Item
+                                  label={tr("锚点垂直比例")} name="anchorYRatio"
+                                  extra={tr("0 为框顶，0.5 为中心，1 为框底")}
+                                >
+                                  <InputNumber min={0} max={1} step={0.05} style={{ width: '100%' }} />
+                                </Form.Item>
+                              ) : null}
+                            </Form.Item>
+                            <Form.Item label={tr("缓冲带模式")} name="lineBufferMode">
+                              <Select options={[
+                                { value: 'pixels', label: tr("固定像素") },
+                                { value: 'height_ratio', label: tr("按目标框高度比例（抗透视）") },
+                                { value: 'frame_ratio', label: tr("按画面短边比例（跨分辨率）") },
+                              ]} />
+                            </Form.Item>
+                            <Form.Item noStyle shouldUpdate={(previous, current) => previous.lineBufferMode !== current.lineBufferMode}>
+                              {({ getFieldValue: getValue }) => (getValue('lineBufferMode') || 'pixels') === 'pixels' ? (
+                                <Form.Item
+                                  label={tr("计数线缓冲距离（像素）")} name="lineBufferPx"
+                                  extra={tr("目标到达缓冲带另一侧后确认穿越")}
+                                >
+                                  <InputNumber min={1} max={200} style={{ width: '100%' }} />
+                                </Form.Item>
+                              ) : (
+                                <Form.Item
+                                  label={tr("计数线缓冲比例")} name="lineBufferRatio"
+                                  extra={tr("相对目标高度或画面短边的比例，推荐 0.10～0.25")}
+                                >
+                                  <InputNumber min={0.01} max={1} step={0.01} style={{ width: '100%' }} />
+                                </Form.Item>
+                              )}
+                            </Form.Item>
+                            <Form.Item
+                              label={tr("同门往返冷却（秒）")} name="reentryCooldownSeconds"
+                              extra={tr("同一轨迹在冷却期内不重复计入同一计数线；0 表示不限制")}
+                            >
+                              <InputNumber min={0} max={300} step={0.5} style={{ width: '100%' }} />
+                            </Form.Item>
+                            <Form.Item
+                              label={tr("低帧率续轨中心距倍距")} name="maxCenterDistRatio"
+                              extra={tr("无框重叠时按目标框高度倍数兜底续轨；0 表示仅用 IoU")}
+                            >
+                              <InputNumber min={0} max={10} step={0.1} style={{ width: '100%' }} />
+                            </Form.Item>
+                            <Form.Item
+                              label={tr("异常瞬移保护倍距")} name="maxStepHeightRatio"
+                              extra={tr("单步位移超过目标框高度该倍数时不触发穿越；0 表示关闭")}
+                            >
+                              <InputNumber min={0} max={50} step={0.5} style={{ width: '100%' }} />
+                            </Form.Item>
+                            <Form.Item
+                              label={tr("穿越最大观测间隔（秒）")} name="disappearSeconds"
+                              extra={tr("客流计数跟随检测节点的采样间隔")}
+                            >
+                              <InputNumber min={0.1} max={120} step={0.1} style={{ width: '100%' }} />
+                            </Form.Item>
+                            <Form.Item noStyle shouldUpdate={(previous, current) => previous.disappearSeconds !== current.disappearSeconds
+                                || previous.intervalSeconds !== current.intervalSeconds}>
+                              {({ getFieldValue: getValue }) => {
+                                if (!detector) return null;
+                                const interval = Number(detectorConfig.interval_seconds ?? 1);
+                                return interval >= Number(getValue('disappearSeconds'))
+                                  ? <Alert type="warning" showIcon message={tr("检测间隔接近或超过穿越最大观测间隔，可能漏计")} />
+                                  : null;
+                              }}
                             </Form.Item>
                           </>
                         );
@@ -2103,31 +2266,13 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         );
       }
 
-      case 'function':
-        // 自动识别上游算法节点
-        const getUpstreamAlgorithmNodes = () => {
-          const upstreamNodes = edges
-            .filter(edge => edge.target === node.id)
-            .map(edge => {
-              const sourceNode = nodes.find(n => n.id === edge.source);
-              return sourceNode;
-            })
-            .filter(n => n && (
-              n.data?.type === 'algorithm' ||
-              n.type === 'algorithm' ||
-              n.data?.type === 'externalApi' ||
-              n.type === 'externalApi' ||
-              n.data?.type === 'function' ||
-              n.type === 'function' ||
-              n.data?.type === 'detectionFilter' ||
-              n.data?.type === 'detection_filter' ||
-              n.type === 'detectionFilter'
-            ));
-
-          return upstreamNodes;
-        };
-
-        const upstreamNodes = getUpstreamAlgorithmNodes();
+      case 'function': {
+        const functionName = node.data?.config?.function_name || 'area_ratio';
+        const { connected, inputA, inputB } = getFunctionInputs(node, nodes, edges, functionName);
+        const inputs = [
+          { letter: 'A', source: inputA },
+          { letter: 'B', source: inputB },
+        ].filter(input => input.source);
 
         return (
           <>
@@ -2137,7 +2282,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                 <span className="config-section-title">{tr("输入配置（自动识别）")}</span>
               </div>
 
-              {upstreamNodes.length === 0 ? (
+              {connected.length === 0 ? (
                 <div className="info-box" style={{ background: '#fff7e6', borderColor: '#ffd591', color: '#d46b08' }}>
                   <InfoCircleOutlined />
                   <span>{tr("请先从上游算法节点连线到当前函数节点")}</span>
@@ -2146,13 +2291,12 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                 <>
                   <div className="info-box" style={{ background: '#f6ffed', borderColor: '#b7eb8f', color: '#52c41a', marginBottom: 12 }}>
                     <InfoCircleOutlined />
-                    <span>{tr("已自动识别")} {upstreamNodes.length} {tr("个上游算法节点")}</span>
+                    <span>{tr("已自动识别")} {connected.length} {tr("个上游算法节点")}</span>
                   </div>
 
-                  {upstreamNodes.map((upstreamNode, index) => {
-                    const letter = index === 0 ? 'A' : 'B';
+                  {inputs.map(({ letter, source: upstreamNode }, index) => {
                     return (
-                      <div key={upstreamNode.id} style={{ marginBottom: 16 }}>
+                      <div key={letter} style={{ marginBottom: 16 }}>
                         <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 8, color: '#262626' }}>
                           {tr("输入节点")}{letter}：{upstreamNode.data?.label || upstreamNode.id}
                         </div>
@@ -2166,13 +2310,13 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
 
                         <Form.Item
                           label={trf("类别过滤__VAR0__", [letter])}
-                          name={index === 0 ? 'classFilterA' : 'classFilterB'}
+                          name={letter === 'A' ? 'classFilterA' : 'classFilterB'}
                           style={{ marginBottom: 0 }}
                         >
                           <Input placeholder={tr("如: 0,1,2 (留空表示全部类别)")} />
                         </Form.Item>
 
-                        {index < upstreamNodes.length - 1 && <div className="form-divider" style={{ margin: '12px 0' }} />}
+                        {index < inputs.length - 1 && <div className="form-divider" style={{ margin: '12px 0' }} />}
                       </div>
                     );
                   })}
@@ -2181,14 +2325,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                   <Form.Item noStyle shouldUpdate={(prevValues, currentValues) => prevValues.functionName !== currentValues.functionName}>
                     {({ getFieldValue }) => {
                       const functionName = getFieldValue('functionName') || 'area_ratio';
-                      const singleInputFunctions = [
-                        'height_ratio_frame',
-                        'width_ratio_frame',
-                        'area_ratio_frame',
-                        'size_absolute'
-                      ];
-
-                      if (singleInputFunctions.includes(functionName) && upstreamNodes.length > 1) {
+                      if (SINGLE_INPUT_FUNCTIONS.has(functionName) && connected.length > 1) {
                         return (
                           <div className="info-box" style={{ marginTop: 12, background: '#fff7e6', borderColor: '#ffd591', color: '#d46b08' }}>
                             <InfoCircleOutlined />
@@ -2204,14 +2341,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                   <Form.Item noStyle shouldUpdate={(prevValues, currentValues) => prevValues.functionName !== currentValues.functionName}>
                     {({ getFieldValue }) => {
                       const functionName = getFieldValue('functionName') || 'area_ratio';
-                      const singleInputFunctions = [
-                        'height_ratio_frame',
-                        'width_ratio_frame',
-                        'area_ratio_frame',
-                        'size_absolute'
-                      ];
-
-                      if (!singleInputFunctions.includes(functionName) && upstreamNodes.length < 2) {
+                      if (!SINGLE_INPUT_FUNCTIONS.has(functionName) && connected.length < 2) {
                         return (
                           <div className="info-box" style={{ marginTop: 12, background: '#fff7e6', borderColor: '#ffd591', color: '#d46b08' }}>
                             <InfoCircleOutlined />
@@ -2252,6 +2382,38 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
               </Form.Item>
 
               <Form.Item
+                noStyle
+                shouldUpdate={(previous, current) => (
+                  previous.functionName !== current.functionName
+                  || previous.ratioDenominatorInput !== current.ratioDenominatorInput
+                )}
+              >
+                {({ getFieldValue }) => {
+                  const selectedFunction = getFieldValue('functionName') || 'area_ratio';
+                  if (!DUAL_INPUT_RATIO_FUNCTIONS.has(selectedFunction)) return null;
+                  const { inputA, inputB } = getFunctionInputs(node, nodes, edges, selectedFunction);
+                  if (!inputA || !inputB || inputA.id === inputB.id) return null;
+
+                  const nameA = inputA.data?.label || inputA.id;
+                  const nameB = inputB.data?.label || inputB.id;
+                  const denominatorIsA = getFieldValue('ratioDenominatorInput') === 'input_a';
+                  const [numerator, denominator] = denominatorIsA ? [nameB, nameA] : [nameA, nameB];
+                  return (
+                    <Form.Item
+                      label={tr("分母")}
+                      name="ratioDenominatorInput"
+                      extra={trf("计算顺序：__VAR0__ ÷ __VAR1__", [numerator, denominator])}
+                    >
+                      <Select options={[
+                        { value: 'input_a', label: `${tr("输入节点")} A · ${nameA}` },
+                        { value: 'input_b', label: `${tr("输入节点")} B · ${nameB}` },
+                      ]} />
+                    </Form.Item>
+                  );
+                }}
+              </Form.Item>
+
+              <Form.Item
                 label={tr("运算符")}
                 name="operator"
               >
@@ -2269,14 +2431,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                   <Form.Item noStyle shouldUpdate={(prevValues, currentValues) => prevValues.functionName !== currentValues.functionName}>
                     {({ getFieldValue }) => {
                       const functionName = getFieldValue('functionName') || 'area_ratio';
-                      const singleInputFunctions = [
-                        'height_ratio_frame',
-                        'width_ratio_frame',
-                        'area_ratio_frame',
-                        'size_absolute'
-                      ];
-
-                      if (singleInputFunctions.includes(functionName)) {
+                      if (SINGLE_INPUT_FUNCTIONS.has(functionName)) {
                         return tr("对于比例函数，值为0-1之间；对于绝对尺寸函数，值为像素值");
                       }
                       return tr("值为0-1之间的小数，如0.7表示70%");
@@ -2319,7 +2474,8 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
             </div>
           </>
         );
-      
+      }
+
       case 'roi':
         // 获取关联的视频源 - 通过 edges 找到连接的 videoSource 节点
         const getRoiVideoSource = () => {

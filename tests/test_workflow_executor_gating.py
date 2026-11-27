@@ -1,15 +1,22 @@
 import threading
 import time
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from app.core.execution_log_collector import ExecutionLogCollector
-from app.core.workflow_executor import WorkflowExecutor
+from app.core.frame_utils import rgb_to_frame_format
+from app.core.numeric_window_detector import NumericWindowDetector
+from app.core.window_detector import WindowDetector
+from app.core.workflow_executor import VIDEO_FRAME_PIXEL_FORMAT, WorkflowExecutor
 from app.core.workflow_types import (
     AlertNodeData,
     AlgorithmNodeData,
     ConditionNodeData,
+    FunctionNodeData,
     SourceNodeData,
     create_node_data,
 )
@@ -147,7 +154,7 @@ def _frame_context(**extra):
     return context
 
 
-def _run(executor, extra_context=None):
+def _run(executor, extra_context=None, worker_pool=None):
     context = _frame_context(**(extra_context or {}))
     with executor._state_lock:
         executor.executed_nodes.clear()
@@ -155,12 +162,288 @@ def _run(executor, extra_context=None):
         executor.execution_results.clear()
         executor._in_progress_nodes.clear()
         executor._node_completion_events.clear()
-    executor._execute_by_topology_levels(executor=None, context=context)
+    executor._execute_by_topology_levels(executor=worker_pool, context=context)
     return context
 
 
 def _skip_cache(executor, node_id):
     return executor.node_results_cache.get(node_id) or {}
+
+
+@pytest.fixture
+def height_ratio_workflow():
+    def build(mouth_detections, head_detections, config=None, mouth_gate=None, head_gate=None):
+        mouth = _CountingAlgo(detections=mouth_detections)
+        head = _CountingAlgo(detections=head_detections)
+        nodes = {
+            'source': SourceNodeData(node_id='source'),
+            'mouth': _algo_node('mouth'),
+            'head': _algo_node('head'),
+            'ratio': FunctionNodeData(node_id='ratio', config={
+                'function_name': 'height_ratio', 'operator': 'greater_than', 'threshold': 0.3,
+                **(config or {}),
+            }),
+            'alert': AlertNodeData(node_id='alert'),
+        }
+        executor = _stub_executor(nodes, [
+            _conn('source', 'mouth'), _conn('source', 'head'),
+            _conn('mouth', 'ratio', mouth_gate), _conn('head', 'ratio', head_gate), _conn('ratio', 'alert'),
+        ], {'mouth': mouth, 'head': head})
+        return executor, mouth, head
+
+    return build
+
+
+@pytest.mark.parametrize('first', ['mouth', 'head'])
+def test_height_ratio_does_not_forward_a_single_hit(height_ratio_workflow, first):
+    executor, _, _ = height_ratio_workflow([], [BOX, BOX])
+    build_levels = executor._build_topology_levels
+    executor._build_topology_levels = lambda: [
+        sorted(level, key=lambda node_id: node_id != first) for level in build_levels()
+    ]
+
+    _run(executor)
+
+    assert len(executor.alert_calls) == 1
+    assert executor.alert_calls[0]['has_detection'] is False
+    assert executor.alert_calls[0]['detections'] == []
+    assert executor.node_results_cache['ratio']['result']['function_results'] == []
+
+
+@pytest.mark.parametrize('unavailable', ['failure', 'interval', 'skipped', 'error_result'])
+def test_height_ratio_does_not_use_previous_frame_results(height_ratio_workflow, unavailable):
+    executor, mouth, _ = height_ratio_workflow([BOX], [BOX])
+    _run(executor)
+    assert len(executor.alert_calls) == 1
+    assert executor.alert_calls[0]['has_detection'] is True
+    assert len(executor.alert_calls[0]['result']['function_results']) == 1
+
+    def fail(*args, **kwargs):
+        raise RuntimeError('detection failed')
+
+    if unavailable == 'failure':
+        mouth.process = fail
+    elif unavailable == 'interval':
+        executor.nodes['mouth'].interval_seconds = 10
+        executor.node_last_exec_time['mouth'] = time.time()
+    elif unavailable == 'skipped':
+        mouth._skip = True
+    else:
+        mouth._metadata = {'error': 'detection failed'}
+    executor.alert_calls.clear()
+    _run(executor, {'frame_timestamp': 2.0})
+
+    assert executor.alert_calls == []
+    assert executor.node_results_cache['ratio']['has_detection'] is False
+
+
+def test_height_ratio_uses_configured_inputs_and_class_filters(height_ratio_workflow):
+    mouth = {**BOX, 'class': 1, 'box': [0, 0, 8, 4]}
+    head = {**BOX, 'class': 2, 'box': [0, 0, 10, 10]}
+    executor, _, head_algo = height_ratio_workflow([mouth], [head], config={
+        'input_a': {'node_id': 'mouth', 'class_filter': [1]},
+        'input_b': {'node_id': 'head', 'class_filter': [2]},
+    }, mouth_gate='detected', head_gate='not_detected')
+    executor.connections[2:4] = reversed(executor.connections[2:4])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        _run(executor, worker_pool=pool)
+
+    assert len(executor.alert_calls) == 1
+    matches = executor.alert_calls[0]['result']['function_results']
+    assert [match['ratio'] for match in matches] == [0.4]
+
+    executor.alert_calls.clear()
+    head_algo._detections = [{**head, 'class': 3}]
+    _run(executor, {'frame_timestamp': 2.0})
+
+    assert executor.alert_calls[0]['has_detection'] is False
+    assert executor.node_results_cache['ratio']['result']['function_results'] == []
+
+
+def test_height_ratio_compares_alarm_boxes_in_the_same_coordinate_system(height_ratio_workflow):
+    frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+    mouth = {**BOX, 'box': [866, 384, 968, 452]}
+    head = {**BOX, 'box': [541 / 1280, 8 / 720, 1033 / 1280, 517 / 720]}
+    executor, _, _ = height_ratio_workflow([mouth], [head], config={
+        'input_a': {'node_id': 'mouth'}, 'input_b': {'node_id': 'head'},
+    })
+
+    context = _run(executor, {'frame': frame})
+
+    assert len(executor.alert_calls) == 1
+    assert executor.alert_calls[0]['has_detection'] is False
+    assert executor.alert_calls[0]['detections'] == []
+    preview = executor._build_node_result_data('ratio', executor.nodes['ratio'], context)
+    assert '实际值 13.36%' in preview['message']
+    assert '条件 > 30.00%' in preview['message']
+    assert '匹配 0 次' in preview['message']
+    assert preview['calculation']['compared_count'] == 1
+    assert preview['calculation']['maximum'] == pytest.approx(68 / 509)
+
+
+@pytest.mark.parametrize(('function_name', 'ratio_b_over_a'), [
+    ('height_ratio', 10),
+    ('width_ratio', 5),
+    ('area_ratio', 50),
+])
+@pytest.mark.parametrize('denominator_input', ['input_a', 'input_b'])
+def test_dual_input_ratio_uses_selected_denominator(
+    height_ratio_workflow, function_name, ratio_b_over_a, denominator_input,
+):
+    mouth = {**BOX, 'box': [0, 0, 20, 10]}
+    head = {**BOX, 'box': [0, 0, 100, 100]}
+    executor, _, _ = height_ratio_workflow([mouth], [head], config={
+        'function_name': function_name,
+        'input_a': {'node_id': 'mouth'},
+        'input_b': {'node_id': 'head'},
+        'denominator_input': denominator_input,
+    })
+    executor.connections[2:4] = reversed(executor.connections[2:4])
+
+    context = _run(executor, {'frame': np.zeros((100, 100, 3), dtype=np.uint8)})
+
+    result = executor.alert_calls[0]['result']
+    if denominator_input == 'input_a':
+        assert [match['ratio'] for match in result['function_results']] == [ratio_b_over_a]
+        assert result['function_results'][0]['object_a']['box'] == mouth['box']
+        assert result['function_results'][0]['object_b']['box'] == head['box']
+        assert any('head ÷ mouth' in log['content'] for log in context['log_collector'].logs)
+    else:
+        assert result['function_results'] == []
+        assert any('mouth ÷ head' in log['content'] for log in context['log_collector'].logs)
+    assert result['metadata']['denominator_input'] == denominator_input
+
+
+def test_function_output_reports_calculation_range_and_matches(height_ratio_workflow):
+    mouth = [{**BOX, 'box': [0, 0, 20, height]} for height in (10, 40)]
+    head = {**BOX, 'box': [0, 0, 100, 100]}
+    executor, _, _ = height_ratio_workflow(mouth, [head])
+
+    context = _run(executor, {'frame': np.zeros((100, 100, 3), dtype=np.uint8)})
+
+    assert len(executor.alert_calls[0]['detections']) == 2
+    assert [match['ratio'] for match in executor.alert_calls[0]['result']['function_results']] == [0.4]
+    preview = executor._build_node_result_data('ratio', executor.nodes['ratio'], context)
+    assert '实际值 10.00%～40.00%' in preview['message']
+    assert '计算 2 次，匹配 1 次' in preview['message']
+    log_message = context['log_collector'].build_alert_message()
+    assert preview['message'] in log_message
+
+
+def test_height_ratio_does_not_substitute_an_extra_branch_for_a_missing_input(height_ratio_workflow):
+    executor, _, _ = height_ratio_workflow([BOX], [])
+    executor.nodes['extra'] = _algo_node('extra')
+    _attach_algo(executor, 'extra', _CountingAlgo(detections=[BOX]))
+    executor.connections.extend([_conn('source', 'extra'), _conn('extra', 'ratio')])
+    executor.execution_graph.clear()
+    executor._build_execution_graph()
+    executor.nodes['head'].interval_seconds = 10
+    executor.node_last_exec_time['head'] = time.time()
+
+    _run(executor)
+
+    assert executor.alert_calls == []
+    assert executor.node_results_cache['ratio']['has_detection'] is False
+
+
+def test_height_ratio_rejects_duplicate_upstream_node(height_ratio_workflow):
+    executor, _, _ = height_ratio_workflow([BOX, BOX], [])
+    executor.connections[3] = _conn('mouth', 'ratio')
+    executor.execution_graph.clear()
+    executor._build_execution_graph()
+
+    _run(executor)
+
+    assert executor.alert_calls == []
+    assert 'ratio' not in executor.node_results_cache
+
+
+def test_height_ratio_requires_valid_boxes_and_a_matching_threshold(height_ratio_workflow):
+    mouth_detections = [
+        {**BOX, 'box': [0, 0, 8, 2]},
+        {**BOX, 'box': [8, 0, 0, 10]},
+        {'label_name': 'No box'},
+    ]
+    head = {**BOX, 'box': [0, 0, 10, 10]}
+    executor, _, _ = height_ratio_workflow(mouth_detections, [head])
+
+    _run(executor)
+
+    assert len(executor.alert_calls) == 1
+    assert executor.alert_calls[0]['has_detection'] is False
+
+
+def test_single_input_function_uses_only_configured_branch(height_ratio_workflow):
+    head = {**BOX, 'box': [0, 0, 5, 4]}
+    executor, _, _ = height_ratio_workflow([], [head], config={
+        'function_name': 'height_ratio_frame', 'input_a': {'node_id': 'head'},
+    })
+    executor.nodes['mouth'].interval_seconds = 10
+    executor.node_last_exec_time['mouth'] = time.time()
+
+    _run(executor)
+
+    assert len(executor.alert_calls) == 1
+    matches = executor.alert_calls[0]['result']['function_results']
+    assert [match['ratio'] for match in matches] == [0.5]
+
+
+@pytest.mark.parametrize(('box', 'expected_ratio'), [
+    ([0, 10, 20, 39], None),
+    ([0, 10, 20, 40], None),
+    ([0, 10, 20, 41], 0.31),
+    ([0, -20, 20, 20], None),
+    ([0, 80, 20, 120], None),
+    ([175, 0, 190, 50], None),
+    ([0, -20, 20, 31], 0.31),
+])
+def test_height_ratio_frame_uses_visible_height_for_alert(height_ratio_workflow, box, expected_ratio):
+    mouth = {**BOX, 'box': box}
+    head = {**BOX, 'box': [0, 0, 20, 80]}
+    executor, _, _ = height_ratio_workflow([mouth], [head], config={
+        'function_name': 'height_ratio_frame', 'input_a': {'node_id': 'mouth'},
+    })
+    build_levels = executor._build_topology_levels
+    executor._build_topology_levels = lambda: [
+        sorted(level, key=lambda node_id: node_id != 'head') for level in build_levels()
+    ]
+    executor.test_mode = True
+    executor.workflow = SimpleNamespace(name='高度占比')
+    executor.numeric_window_detector = NumericWindowDetector()
+    executor._save_test_result_image = lambda *args, **kwargs: None
+    executor.node_handlers['alert'] = executor._handle_output_node
+    frame = np.zeros((100, 160, 3), dtype=np.uint8)
+
+    results = executor.test_execute(frame)
+
+    alert = next(node for node in results['nodes'] if node['node_id'] == 'alert')['data']
+    assert alert['alert_triggered'] is (expected_ratio is not None)
+    matches = executor.node_results_cache['ratio']['result']['function_results']
+    if expected_ratio is None:
+        assert matches == []
+        assert alert['debug_info']['trigger_reason'] == '测试模式：上游条件未通过'
+        assert 'alert_event' not in executor.node_results_cache['alert']
+    else:
+        assert [match['ratio'] for match in matches] == [expected_ratio]
+
+
+def test_height_ratio_frame_under_threshold_stops_live_alert(height_ratio_workflow):
+    executor, _, _ = height_ratio_workflow([{**BOX, 'box': [0, -20, 20, 20]}], [], config={
+        'function_name': 'height_ratio_frame',
+    })
+    executor.running = True
+    executor.video_source = SimpleNamespace(id=1)
+    executor.window_detector = WindowDetector()
+    executor._process_due_reviews = lambda *args: None
+    executor._record_run_once_profile = lambda *args: None
+    executor.node_handlers['alert'] = executor._handle_output_node
+    frame = rgb_to_frame_format(np.zeros((100, 160, 3), dtype=np.uint8), VIDEO_FRAME_PIXEL_FORMAT)
+
+    executor.run_once(frame, frame_timestamp=1.0)
+
+    assert executor.node_results_cache['alert']['alert_triggered'] is False
+    assert executor.node_results_cache['alert']['detection_count'] == 0
 
 
 def _banner_graph(edge_condition, yolo_dets=None, ocr_dets=None, yolo_interval=0, ocr_interval=0):

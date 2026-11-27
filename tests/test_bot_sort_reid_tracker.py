@@ -117,3 +117,18 @@ def test_rejected_crop_is_marked_without_leaking_internal_field():
     assert output['attributes']['reid_status'] == 'not_eligible'
     assert output['attributes']['reid_ineligible_reason'] == 'person_too_small'
     assert '_reid_rejected_reason' not in output
+
+
+def test_botsort_low_fps_distance_fallback_respects_appearance():
+    tracker = BoTSortReIdTracker(min_hits=1, max_center_dist_ratio=1.5, appearance_threshold=0.75)
+    first = tracker.update([_det([0, 0, 20, 60], [1, 0])], timestamp=1.0)[0]
+    # Zero IoU step (norm_dist = 35/60 < 1.5) with matching appearance keeps track ID.
+    second = tracker.update([_det([35, 0, 55, 60], [0.95, 0.31])], timestamp=2.0)[0]
+    assert second.track_id == first.track_id
+
+    # Orthogonal appearance at zero IoU should NOT hijack the active track.
+    tracker2 = BoTSortReIdTracker(min_hits=1, max_center_dist_ratio=1.5, appearance_threshold=0.75)
+    t1 = tracker2.update([_det([0, 0, 20, 60], [1, 0])], timestamp=1.0)[0]
+    t2 = tracker2.update([_det([35, 0, 55, 60], [0, 1])], timestamp=2.0)[0]
+    assert t2.track_id != t1.track_id
+

@@ -34,6 +34,7 @@ class IoUTracker(BaseTracker):
         max_tracks: int = 256,
         history_size: int = 32,
         label_filter: Optional[Sequence[Any]] = None,
+        max_center_dist_ratio: float = 0.0,
     ) -> None:
         self.match_iou = float(match_iou)
         self.max_misses = int(max_misses)
@@ -41,6 +42,7 @@ class IoUTracker(BaseTracker):
         self.max_tracks = int(max_tracks)
         self.history_size = int(history_size)
         self.label_filter = normalize_label_filter(label_filter)
+        self.max_center_dist_ratio = max(0.0, float(max_center_dist_ratio or 0.0))
         self.tracks: List[Track] = []
         self._ids = IdAllocator()
         self._frame_index = 0
@@ -83,6 +85,7 @@ class IoUTracker(BaseTracker):
             unmatched_tracks,
             fresh,
             self.match_iou,
+            max_center_dist_ratio=self.max_center_dist_ratio,
         )
         for track_idx, det_idx in matches:
             mark_matched(unmatched_tracks[track_idx], fresh[det_idx], ts, self.history_size)

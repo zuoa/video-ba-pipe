@@ -12,6 +12,7 @@ from app.core.database_models import (
     SystemSetting, ExternalApi, FaceModelBundle, FaceModelArtifact, FaceGallery,
     FacePerson, FaceGalleryMembership, FaceTemplate, FaceEvent, FaceImportJob,
     ReIdModelBundle, ReIdModelArtifact, ReIdModelImportJob,
+    PeopleCrossingEvent, PeopleCrossingHourly,
 )
 
 
@@ -47,6 +48,8 @@ _DATABASE_MODELS = (
     FaceTemplate,
     FaceImportJob,
     Workflow,
+    PeopleCrossingEvent,
+    PeopleCrossingHourly,
     WorkflowNode,
     WorkflowConnection,
     WorkflowTestResult,
@@ -204,6 +207,7 @@ def _apply_schema_changes():
     _ensure_portability_columns()
     _normalize_existing_records()
     _ensure_workflow_indexes()
+    _ensure_people_counting_schema()
 
     ensure_default_admin_user()
 
@@ -518,6 +522,22 @@ def _ensure_workflow_indexes():
             f"CREATE UNIQUE INDEX IF NOT EXISTS {table_name}_template_source_unique "
             f"ON {table_name} (source_template_id, video_source_id)"
         )
+
+
+def _ensure_people_counting_schema():
+    event_table = PeopleCrossingEvent._meta.table_name
+    if db.table_exists(event_table):
+        indexes = db.get_indexes(event_table)
+        if not any(tuple(index.columns) == ('occurred_at',) for index in indexes):
+            db.execute_sql(
+                f"CREATE INDEX IF NOT EXISTS {event_table}_occurred_at "
+                f"ON {event_table} (occurred_at)"
+            )
+    hourly_table = PeopleCrossingHourly._meta.table_name
+    if db.table_exists(event_table) and db.table_exists(hourly_table):
+        if PeopleCrossingHourly.select().limit(1).count() == 0 and PeopleCrossingEvent.select().limit(1).count() > 0:
+            from app.core.people_counting import backfill_hourly_crossings
+            backfill_hourly_crossings()
 
 
 def _ensure_ownership_columns():

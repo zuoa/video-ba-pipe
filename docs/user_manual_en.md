@@ -361,9 +361,11 @@ Performs math on detection results from one or two upstream algorithm nodes.
 
 **Single-input functions:** `height_ratio_frame` (box height / frame height), `width_ratio_frame`, `area_ratio_frame` (area share), `size_absolute` (absolute pixel size)
 
-**Two-input functions:** `area_ratio` (area A / area B), `height_ratio`, `iou_check` (intersection over union), `distance_check` (center distance)
+**Two-input functions:** `area_ratio`, `height_ratio`, `width_ratio`, `iou_check` (intersection over union), `distance_check` (center distance)
 
 > When wiring two algorithm nodes into a function node, the first connection is input A and the second is input B.
+
+For area, height, and width ratios, choose the denominator in the node properties. The panel shows which node is divided by which. Input B is the default denominator, giving A ÷ B.
 
 ### 10.8 Detection Size Filter Node (detection_filter)
 

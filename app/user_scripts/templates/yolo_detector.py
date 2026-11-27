@@ -655,6 +655,8 @@ def process(frame: np.ndarray,
         'roi_filtered_count': roi_filtered_count,  # ROI过滤掉的数量
         'model_debug_info': model_debug_info,  # 每个模型的详细检测情况
     }
+    if any(info.get('success') is False for info in model_debug_info):
+        debug_metadata['sample_status'] = 'failed'
 
     # 如果是多模型，添加合并调试信息
     if len(stages_results) >= 2:

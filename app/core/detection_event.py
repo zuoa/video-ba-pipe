@@ -7,6 +7,7 @@ EVENT_LABELS = {
     "loiter": "徘徊",
     "stay": "停留",
     "region_cross": "穿越",
+    "line_count": "客流穿越",
 }
 
 

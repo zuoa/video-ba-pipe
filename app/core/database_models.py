@@ -251,6 +251,45 @@ class Workflow(BaseModel):
             return {}
 
 
+class PeopleCrossingEvent(BaseModel):
+    event_id = pw.CharField(max_length=32, primary_key=True)
+    workflow = pw.ForeignKeyField(Workflow, on_delete='CASCADE', backref='people_crossing_events')
+    source_id = pw.IntegerField()
+    node_id = pw.TextField()
+    gate_id = pw.CharField(max_length=64)
+    gate_name = pw.CharField(max_length=100)
+    direction = pw.CharField(max_length=3, constraints=[pw.Check("direction IN ('in', 'out')")])
+    occurred_at = pw.DoubleField()
+    tracking_session_id = pw.CharField(max_length=32)
+    track_id = pw.BigIntegerField()
+
+    class Meta:
+        table_name = 'people_crossing_events'
+        indexes = (
+            (('workflow', 'node_id', 'occurred_at'), False),
+            (('occurred_at',), False),
+        )
+
+
+class PeopleCrossingHourly(BaseModel):
+    workflow = pw.ForeignKeyField(Workflow, on_delete='CASCADE', backref='people_crossing_hourly')
+    source_id = pw.IntegerField()
+    node_id = pw.TextField()
+    gate_id = pw.CharField(max_length=64)
+    gate_name = pw.CharField(max_length=100)
+    bucket_start = pw.BigIntegerField()
+    in_count = pw.BigIntegerField(default=0)
+    out_count = pw.BigIntegerField(default=0)
+    updated_at = pw.DoubleField(default=0.0)
+
+    class Meta:
+        table_name = 'people_crossing_hourly'
+        indexes = (
+            (('workflow', 'source_id', 'node_id', 'gate_id', 'bucket_start'), True),
+            (('workflow', 'node_id', 'bucket_start'), False),
+        )
+
+
 class WorkflowNode(BaseModel):
     """工作流节点配置"""
     id = pw.AutoField()

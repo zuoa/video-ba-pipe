@@ -9,6 +9,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import deque
 from dataclasses import dataclass, field
+import math
 from typing import Any, Deque, Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 
 import numpy as np
@@ -31,6 +32,7 @@ DEFAULTS = {
         "min_hits": 1,
         "max_tracks": 256,
         "history_size": 32,
+        "max_center_dist_ratio": 0.0,
     },
     BACKEND_BYTETRACK: {
         "max_misses": 30,
@@ -41,6 +43,7 @@ DEFAULTS = {
         "track_low_thresh": 0.1,
         "new_track_thresh": 0.6,
         "match_thresh": 0.8,
+        "max_center_dist_ratio": 0.0,
     },
     BACKEND_BOTSORT_REID: {
         "max_misses": 30,
@@ -55,6 +58,7 @@ DEFAULTS = {
         "proximity_threshold": 0.2,
         "reid_memory_seconds": 300.0,
         "feature_ema_alpha": 0.9,
+        "max_center_dist_ratio": 0.0,
     },
 }
 
@@ -71,6 +75,7 @@ class Track:
     last_seen_ts: float = 0.0
     first_seen_ts: float = 0.0
     history: Deque[Tuple[float, float, float]] = field(default_factory=deque)
+    box_history: Deque[Tuple[float, List[float]]] = field(default_factory=deque)
     payload: Dict[str, Any] = field(default_factory=dict)
 
     def dwell_seconds(self) -> float:
@@ -169,10 +174,33 @@ def pairwise_iou(track_boxes: Sequence[Sequence[float]], det_boxes: Sequence[Seq
     return iou
 
 
+def box_normalized_distance(
+    box_a: Sequence[float],
+    box_b: Sequence[float],
+    min_scale_ratio: float = 0.4,
+    max_scale_ratio: float = 2.5,
+) -> Optional[float]:
+    """Center distance normalized by average box height with a scale sanity check."""
+    ax1, ay1, ax2, ay2 = [float(v) for v in box_a[:4]]
+    bx1, by1, bx2, by2 = [float(v) for v in box_b[:4]]
+    ha = max(0.0, ay2 - ay1)
+    hb = max(0.0, by2 - by1)
+    if ha <= 1e-6 or hb <= 1e-6:
+        return None
+    ratio = ha / hb
+    if ratio < min_scale_ratio or ratio > max_scale_ratio:
+        return None
+    acx, acy = (ax1 + ax2) / 2.0, (ay1 + ay2) / 2.0
+    bcx, bcy = (bx1 + bx2) / 2.0, (by1 + by2) / 2.0
+    avg_h = 0.5 * (ha + hb)
+    return math.hypot(acx - bcx, acy - bcy) / avg_h
+
+
 def associate_by_iou(
     track_boxes: Sequence[Sequence[float]],
     det_boxes: Sequence[Sequence[float]],
     iou_threshold: float,
+    max_center_dist_ratio: float = 0.0,
 ):
     n_tracks = len(track_boxes)
     n_dets = len(det_boxes)
@@ -180,16 +208,27 @@ def associate_by_iou(
         return [], list(range(n_tracks)), list(range(n_dets))
 
     iou = pairwise_iou(track_boxes, det_boxes)
+    threshold = float(iou_threshold)
+    dist_limit = max(0.0, float(max_center_dist_ratio or 0.0))
+    invalid = 1e5
+    cost = np.full((n_tracks, n_dets), invalid, dtype=np.float64)
+    for i in range(n_tracks):
+        for j in range(n_dets):
+            if iou[i, j] >= threshold:
+                cost[i, j] = 1.0 - iou[i, j]
+            elif dist_limit > 0.0:
+                norm_dist = box_normalized_distance(track_boxes[i], det_boxes[j])
+                if norm_dist is not None and norm_dist <= dist_limit:
+                    cost[i, j] = 1.0 + norm_dist / dist_limit
+
     matches: List[Tuple[int, int]] = []
     unmatched_tracks = set(range(n_tracks))
     unmatched_dets = set(range(n_dets))
 
     if _linear_sum_assignment is not None:
-        cost = 1.0 - iou
-        cost[iou < float(iou_threshold)] = 1e5
         rows, cols = _linear_sum_assignment(cost)
         for row, col in zip(rows.tolist(), cols.tolist()):
-            if iou[row, col] >= float(iou_threshold):
+            if float(cost[row, col]) < invalid:
                 matches.append((int(row), int(col)))
                 unmatched_tracks.discard(int(row))
                 unmatched_dets.discard(int(col))
@@ -197,9 +236,9 @@ def associate_by_iou(
         pairs = []
         for i in range(n_tracks):
             for j in range(n_dets):
-                if iou[i, j] >= float(iou_threshold):
-                    pairs.append((float(iou[i, j]), i, j))
-        pairs.sort(reverse=True)
+                if float(cost[i, j]) < invalid:
+                    pairs.append((float(cost[i, j]), i, j))
+        pairs.sort()
         for _, i, j in pairs:
             if i in unmatched_tracks and j in unmatched_dets:
                 matches.append((i, j))
@@ -300,11 +339,13 @@ def center_of(box: Sequence[float]) -> Tuple[float, float]:
 
 def append_history(track: Track, timestamp: float, history_size: int) -> None:
     cx, cy = center_of(track.box)
-    if not isinstance(track.history, deque):
-        track.history = deque(track.history, maxlen=int(history_size))
-    if track.history.maxlen != int(history_size):
-        track.history = deque(track.history, maxlen=int(history_size))
+    size = int(history_size)
+    if not isinstance(track.history, deque) or track.history.maxlen != size:
+        track.history = deque(track.history, maxlen=size)
     track.history.append((float(timestamp), cx, cy))
+    if not isinstance(track.box_history, deque) or track.box_history.maxlen != size:
+        track.box_history = deque(track.box_history, maxlen=size)
+    track.box_history.append((float(timestamp), [float(v) for v in track.box[:4]]))
 
 
 def new_track(
@@ -324,6 +365,7 @@ def new_track(
         last_seen_ts=float(timestamp),
         first_seen_ts=float(timestamp),
         history=deque(maxlen=int(history_size)),
+        box_history=deque(maxlen=int(history_size)),
         payload=dict(det.payload),
     )
     append_history(track, timestamp, history_size)
@@ -369,6 +411,7 @@ def associate_class_aware(
     detections: Sequence[ParsedDetection],
     iou_threshold: float,
     box_fn=None,
+    max_center_dist_ratio: float = 0.0,
 ):
     if box_fn is None:
         box_fn = lambda track: track.box
@@ -387,6 +430,7 @@ def associate_class_aware(
             [box_fn(tracks[idx]) for idx in track_indices],
             [detections[idx].box for idx in det_indices],
             iou_threshold,
+            max_center_dist_ratio=max_center_dist_ratio,
         )
         for local_t, local_d in local_matches:
             track_idx = track_indices[local_t]
@@ -464,6 +508,7 @@ def create_tracker(backend: str = BACKEND_IOU, **kwargs) -> BaseTracker:
             max_tracks=kwargs.get("max_tracks", defaults["max_tracks"]),
             history_size=kwargs.get("history_size", defaults["history_size"]),
             label_filter=normalize_label_filter(kwargs.get("label_filter")),
+            max_center_dist_ratio=kwargs.get("max_center_dist_ratio", defaults["max_center_dist_ratio"]),
         )
     if normalized == BACKEND_BYTETRACK:
         from app.user_scripts.common.byte_tracker import ByteTracker
@@ -479,6 +524,7 @@ def create_tracker(backend: str = BACKEND_IOU, **kwargs) -> BaseTracker:
             track_low_thresh=kwargs.get("track_low_thresh", defaults["track_low_thresh"]),
             new_track_thresh=kwargs.get("new_track_thresh", defaults["new_track_thresh"]),
             match_thresh=kwargs.get("match_thresh", defaults["match_thresh"]),
+            max_center_dist_ratio=kwargs.get("max_center_dist_ratio", defaults["max_center_dist_ratio"]),
         )
     if normalized in {BACKEND_BOTSORT_REID, "botsort", "reid"}:
         from app.user_scripts.common.bot_sort_reid_tracker import BoTSortReIdTracker
@@ -498,5 +544,6 @@ def create_tracker(backend: str = BACKEND_IOU, **kwargs) -> BaseTracker:
             proximity_threshold=kwargs.get("proximity_threshold", defaults["proximity_threshold"]),
             reid_memory_seconds=kwargs.get("reid_memory_seconds", defaults["reid_memory_seconds"]),
             feature_ema_alpha=kwargs.get("feature_ema_alpha", defaults["feature_ema_alpha"]),
+            max_center_dist_ratio=kwargs.get("max_center_dist_ratio", defaults["max_center_dist_ratio"]),
         )
     raise ValueError(f"未知跟踪后端: {backend}，可选 {SUPPORTED_BACKENDS}")

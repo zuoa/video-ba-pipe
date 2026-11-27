@@ -4,6 +4,7 @@
 """
 import base64
 import json
+import math
 import os
 import time
 import traceback
@@ -16,7 +17,7 @@ import numpy as np
 from flask import jsonify, request
 
 from app import logger
-from app.config import FRAME_SAVE_PATH, VIDEO_SAVE_PATH
+from app.config import ANALYSIS_TARGET_FPS, FRAME_SAVE_PATH, VIDEO_SAVE_PATH
 from app.core.database_models import Workflow, VideoSource, WorkflowTestResult
 from app.core.workflow_executor import WorkflowExecutor
 from app.core.license_service import LicenseError, ensure_workflow_entitled
@@ -285,25 +286,88 @@ def _sample_video_frames(video_path: str, max_samples: int = 12) -> List[Tuple[i
     return frames
 
 
+def _iter_counting_frames(video_path: str, sample_fps: float):
+    cap = cv2.VideoCapture(video_path)
+    try:
+        if not cap.isOpened():
+            raise ValueError('无法打开视频文件')
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        fps = fps if math.isfinite(fps) and fps > 0 else 1.0
+        stride = max(1, math.ceil(fps / sample_fps))
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        preview_stride = max(1, math.ceil(total_frames / stride / 12))
+        frame_idx = 0
+        while True:
+            ret, frame = cap.read()
+            if not ret or frame is None:
+                break
+            if frame_idx % stride == 0:
+                preview = (frame_idx // stride % preview_stride == 0 if total_frames > 0
+                           else frame_idx // stride < 12)
+                yield frame_idx, frame_idx / fps, frame, preview
+            frame_idx += 1
+        if not frame_idx:
+            raise ValueError('视频中未读取到有效帧')
+    finally:
+        cap.release()
+
+
 def _run_video_test(workflow: Workflow, video_rel_path: str, video_abs_path: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """执行视频测试（抽样多帧）"""
-    sampled_frames = _sample_video_frames(video_abs_path, max_samples=12)
     executor = WorkflowExecutor(workflow.id, test_mode=True)
+    try:
+        return _collect_video_test(workflow, executor, video_rel_path, video_abs_path)
+    finally:
+        executor.cleanup()
+
+
+def _collect_video_test(workflow, executor, video_rel_path, video_abs_path):
+    counting = bool(executor.counting_inputs)
+    if counting:
+        source_fps = getattr(workflow.video_source, 'source_fps', ANALYSIS_TARGET_FPS)
+        sampled_frames = _iter_counting_frames(video_abs_path, max(1, min(ANALYSIS_TARGET_FPS, source_fps)))
+    else:
+        sampled_frames = ((*sample, True) for sample in _sample_video_frames(video_abs_path, max_samples=12))
 
     frame_results: List[Dict[str, Any]] = []
     detection_images: List[Dict[str, Any]] = []
+    crossings = []
+    gate_counts = {}
+    if counting:
+        for node_id in executor.counting_inputs:
+            for gate in executor.algorithms[node_id].config.get('counting_gates', []):
+                gate_counts[node_id, gate['gate_id']] = {
+                    'node_id': node_id, 'gate_id': gate['gate_id'], 'gate_name': gate['name'],
+                    'in_count': 0, 'out_count': 0,
+                }
+    processed_frames = detected_frames = total_detections = 0
 
     best_result: Optional[Dict[str, Any]] = None
     best_score = -1
 
     total_start = time.time()
 
-    for index, (frame_idx, second, frame_bgr) in enumerate(sampled_frames, start=1):
+    for index, (frame_idx, second, frame_bgr, preview) in enumerate(sampled_frames, start=1):
         frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
-        frame_result = executor.test_execute(frame_rgb, frame_bgr)
+        if counting:
+            frame_result = executor.test_execute(frame_rgb, frame_bgr, replay_timestamp=second, capture_image=preview)
+            for node_id in executor.counting_inputs:
+                cached = executor.node_results_cache.get(node_id) or {}
+                metadata = (cached.get('result') or {}).get('metadata') or {}
+                for event in metadata.get('crossing_events', []):
+                    key = node_id, event['gate_id']
+                    counts = gate_counts[key]
+                    counts[f"{event['direction']}_count"] += 1
+                    crossings.append({'node_id': node_id, **event})
+        else:
+            frame_result = executor.test_execute(frame_rgb, frame_bgr)
 
         det_count = _extract_detection_count(frame_result)
         triggered = _extract_alert_triggered(frame_result)
+        processed_frames += 1
+        detected_frames += int(det_count > 0)
+        total_detections += det_count
+        if not preview:
+            continue
 
         # 优先使用测试执行生成的带框图，若没有则回退到原始抽样帧
         frame_rel_path = _extract_best_result_image(frame_result)
@@ -333,8 +397,6 @@ def _run_video_test(workflow: Workflow, video_rel_path: str, video_abs_path: str
             best_result = frame_result
 
     execution_time = int((time.time() - total_start) * 1000)
-    detected_frames = sum(1 for item in frame_results if item['detection_count'] > 0)
-    total_detections = sum(int(item['detection_count']) for item in frame_results)
 
     if best_result is None:
         best_result = {
@@ -354,13 +416,16 @@ def _run_video_test(workflow: Workflow, video_rel_path: str, video_abs_path: str
         'logs': best_result.get('logs', []),
         'video_summary': {
             'video_path': video_rel_path,
-            'sampled_frames': len(frame_results),
+            'sampled_frames': processed_frames,
             'detected_frames': detected_frames,
             'total_detections': total_detections,
             'frames': frame_results,
         },
-        'message': f"视频测试完成：抽样 {len(frame_results)} 帧，命中 {detected_frames} 帧",
+        'message': f"视频测试完成：抽样 {processed_frames} 帧，命中 {detected_frames} 帧",
     }
+    if counting:
+        response['video_summary']['people_counts'] = list(gate_counts.values())
+        response['video_summary']['crossing_events'] = crossings
 
     return response, detection_images
 

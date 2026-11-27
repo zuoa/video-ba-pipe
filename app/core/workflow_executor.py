@@ -6,6 +6,7 @@ import base64
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -44,6 +45,12 @@ from app.config import (
 from app.core.compressed_ringbuffer import CompressedVideoRingBuffer
 from app.core.cv2_compat import cv2, require_cv2
 from app.core.algorithm import BaseAlgorithm
+from app.core.builtin_functions import (
+    BUILTIN_FUNCTIONS,
+    DUAL_INPUT_RATIO_FUNCTIONS,
+    FunctionMeasurements,
+    SINGLE_INPUT_FUNCTIONS,
+)
 from app.core.frame_utils import (
     detect_frame_pixel_format,
     frame_to_bgr,
@@ -79,6 +86,12 @@ from app.core.webhook_notifier import (
     webhook_dispatcher,
 )
 from app.core.public_media_config import build_public_media_url
+from app.core.people_counting import (
+    EVENT_LINE_COUNT,
+    PeopleCrossingWriter,
+    counting_input_node,
+    persist_crossings,
+)
 
 try:
     from app.core.database_models import (
@@ -117,6 +130,7 @@ _GATE_SKIP_REASON_MESSAGES = {
     'upstream_not_executed': '已跳过：上游未执行',
     'upstream_empty': '已跳过：上游无目标',
     'gate_failed': '已跳过：门控未通过',
+    'function_input_unavailable': '已跳过：函数输入本帧无可用结果',
 }
 
 
@@ -320,6 +334,9 @@ class WorkflowExecutor:
         self.algorithm_configs = {}
         self.algorithm_datamap = {}
         self.algorithm_roi_configs = {}
+        self.counting_inputs = {}
+        self._crossing_writer = None
+        self.counting_skipped_samples = defaultdict(int)
         self.external_api_configs = {}
         self.external_api_datamap = {}
         self.execution_graph = defaultdict(list)
@@ -466,6 +483,21 @@ class WorkflowExecutor:
 
         self.running = False
         self._cleaned_up = True
+
+        crossing_writer = getattr(self, '_crossing_writer', None)
+        if crossing_writer is not None:
+            try:
+                drained = crossing_writer.stop(timeout=5.0)
+                if not drained:
+                    logger.warning(
+                        f"[Workflow-{self.workflow_id}] 退出时客流异步写入队列未完全刷盘: {crossing_writer.stats()}"
+                    )
+            except Exception as exc:
+                logger.warning(
+                    f"[Workflow-{self.workflow_id}] 关闭客流异步写入器失败: {exc}",
+                    exc_info=True,
+                )
+            self._crossing_writer = None
 
         self._cleanup_algorithms()
         self._cleanup_window_detector()
@@ -639,6 +671,12 @@ class WorkflowExecutor:
                             '_preview_mode': bool(getattr(self, 'test_mode', False)),
                         })
                         full_config, effective_confidence_threshold = self._sync_single_model_confidence(full_config)
+                        counting_source = None
+                        if node_config.get('event') == EVENT_LINE_COUNT:
+                            counting_source = counting_input_node(
+                                node_id, {key: value.node_type for key, value in self.nodes.items()}, self.connections,
+                            )
+                            full_config['backend'] = node_config.get('backend') or 'bytetrack'
 
                         logger.info(f"[Workflow-{self.workflow_id}] 节点 {node_id} 合并后的完整配置 models: {full_config.get('models', 'NOT_FOUND')}")
 
@@ -653,6 +691,8 @@ class WorkflowExecutor:
                             self.algorithms[node_id] = CascadeAlgorithm(full_config)
                         else:
                             self.algorithms[node_id] = ScriptAlgorithm(full_config)
+                        if counting_source is not None:
+                            self.counting_inputs[node_id] = counting_source
 
                         # 存储算法元数据（用于后续访问）
                         self.algorithm_datamap[node_id] = {
@@ -1096,37 +1136,8 @@ class WorkflowExecutor:
                 return False
         return True
 
-    def _check_function_node_ready(self, node_id):
-        """检查函数节点的所有上游节点是否都已执行完成
-
-        只检查实际连线的上游节点（connections），忽略 input_nodes 配置
-        因为前端可能配置了多个 input_nodes，但实际只连线了一部分
-        """
-        node = self.nodes.get(node_id)
-        if not isinstance(node, FunctionNodeData):
-            return True
-
-        # 只从连线中获取上游节点（忽略 input_nodes 配置）
-        connected_upstream = []
-        for conn in self.connections:
-            if conn['to'] == node_id:
-                from_node_id = conn['from']
-                connected_upstream.append(from_node_id)
-
-        if not connected_upstream:
-            # 没有连线，静默返回 False
-            return False
-
-        # 检查所有连线的上游节点是否都已完成
-        for upstream_id in connected_upstream:
-            if upstream_id not in self.node_results_cache:
-                # 上游节点未完成（可能因为执行间隔跳过），静默返回 False
-                return False
-
-        return True
-
     def _check_detection_filter_node_ready(self, node_id):
-        """尺寸筛选节点只有在唯一上游结果已进入缓存后才执行。"""
+        """尺寸筛选节点只处理唯一上游节点的当前帧结果。"""
         node = self.nodes.get(node_id)
         if not isinstance(node, DetectionFilterNodeData):
             return True
@@ -1137,7 +1148,8 @@ class WorkflowExecutor:
         if len(upstream_ids) != 1:
             return False
         with self._state_lock:
-            return upstream_ids[0] in self.node_results_cache
+            upstream_id = upstream_ids[0]
+            return upstream_id in self.executed_nodes and upstream_id in self.node_results_cache
     
     def _get_node_interval(self, node_id):
         node = self.nodes.get(node_id)
@@ -1278,16 +1290,18 @@ class WorkflowExecutor:
         )
         return filtered_result
     
-    def _should_execute_node(self, node_id):
-        current_time = time.time()
+    def _should_execute_node(self, node_id, sample_time=None):
+        if node_id in getattr(self, 'counting_inputs', {}):
+            return True
+        current_time = time.time() if sample_time is None else sample_time
         interval = self._get_node_interval(node_id)
 
         if interval <= 0:
             logger.debug(f"[Workflow-{self.workflow_id}] 节点 {node_id} interval={interval}<=0，总是执行")
             return True
 
-        last_exec = self.node_last_exec_time.get(node_id, 0)
-        time_since_last = current_time - last_exec
+        last_exec = self.node_last_exec_time.get(node_id)
+        time_since_last = current_time - last_exec if last_exec is not None else interval
         if time_since_last >= interval:
             logger.debug(f"[Workflow-{self.workflow_id}] 节点 {node_id} 距离上次执行{time_since_last:.2f}秒>=interval({interval}秒)，执行")
             self.node_last_exec_time[node_id] = current_time
@@ -1304,6 +1318,7 @@ class WorkflowExecutor:
         roi_regions=None,
         upstream_results=None,
         frame=None,
+        frame_monotonic=None,
     ):
         if frame_nv12 is None:
             frame_nv12 = frame
@@ -1315,6 +1330,7 @@ class WorkflowExecutor:
 
         try:
             effective_roi_regions = roi_regions if roi_regions is not None else self.algorithm_roi_configs.get(node_id, [])
+            counting = node_id in getattr(self, 'counting_inputs', {})
 
             if roi_regions is not None:
                 logger.debug(f"[Workflow-{self.workflow_id}] 算法节点 {node_id} 使用context中的ROI配置，包含 {len(roi_regions)} 个区域")
@@ -1335,8 +1351,11 @@ class WorkflowExecutor:
                 process_params = {}
             if 'frame_timestamp' in process_params:
                 process_kwargs['frame_timestamp'] = frame_timestamp
+            if 'frame_monotonic' in process_params:
+                process_kwargs['frame_monotonic'] = frame_monotonic
             result = algo.process(frame_nv12, effective_roi_regions, **process_kwargs)
-            result = self._apply_algorithm_confidence_filter(node_id, result)
+            if not counting:
+                result = self._apply_algorithm_confidence_filter(node_id, result)
             if isinstance(result, dict):
                 result = dict(result)
                 result['detections'] = BaseAlgorithm.normalize_detection_results(result.get('detections', []))
@@ -1357,17 +1376,18 @@ class WorkflowExecutor:
                 )
 
             # 记录本节点最近一次检测结果，供「最新检测帧」快照聚合使用。
-            try:
-                with self._state_lock:
-                    self._latest_algorithm_results[node_id] = {
-                        'detections': result.get('detections', []) if isinstance(result, dict) else [],
-                        'roi_mask': roi_mask,
-                        'label_color': label_color,
-                        'roi_regions': effective_roi_regions or [],
-                        'frame_timestamp': frame_timestamp,
-                    }
-            except Exception:
-                pass
+            if not counting:
+                try:
+                    with self._state_lock:
+                        self._latest_algorithm_results[node_id] = {
+                            'detections': result.get('detections', []) if isinstance(result, dict) else [],
+                            'roi_mask': roi_mask,
+                            'label_color': label_color,
+                            'roi_regions': effective_roi_regions or [],
+                            'frame_timestamp': frame_timestamp,
+                        }
+                except Exception:
+                    pass
 
             # 返回结果，包含节点 ID 和 label_color（用于下游 Alert 节点）
             return {
@@ -1921,9 +1941,54 @@ class WorkflowExecutor:
             logger.error(f"[Workflow-{self.workflow_id}] 外部 API 节点 {node_id} 执行异常: {exc}", exc_info=True)
             raise
 
+    def _counting_upstream(self, source_id, timestamp):
+        with self._state_lock:
+            if source_id not in self.executed_nodes:
+                return None
+            cached = self.node_results_cache.get(source_id) or {}
+        if timestamp is None or cached.get('_sample_frame_timestamp') != timestamp or cached.get('skipped'):
+            return None
+        payload = cached.get('result') or {}
+        metadata = payload.get('metadata') or {}
+        if metadata.get('execution_state') == 'skipped' or metadata.get('sample_status') or metadata.get('error'):
+            return None
+        if not isinstance(payload.get('detections'), list):
+            return None
+        return {source_id: payload}
+
+    def _get_crossing_writer(self) -> PeopleCrossingWriter:
+        writer = getattr(self, '_crossing_writer', None)
+        if writer is None:
+            writer = PeopleCrossingWriter(
+                self.workflow_id,
+                self.video_source.id,
+                writer_fn=lambda wf_id, src_id, nid, evs: persist_crossings(wf_id, src_id, nid, evs),
+            )
+            self._crossing_writer = writer
+        return writer
+
+    def _commit_counting_result(self, node_id, result):
+        payload = result['result']
+        metadata = payload.setdefault('metadata', {})
+        detections = payload['detections']
+        emitted_ids = {det.get('attributes', {}).get('event_id') for det in detections}
+        events = [
+            event for event in metadata.get('crossing_events', [])
+            if event['event_id'] in emitted_ids
+        ]
+        if metadata.get('event') == EVENT_LINE_COUNT:
+            metadata['crossing_events'] = events
+            metadata['event_count'] = len(events)
+        if not events or self.test_mode:
+            return
+        writer = self._get_crossing_writer()
+        writer.enqueue(node_id, events)
+        metadata['writer_stats'] = writer.stats()
+
     def _handle_algorithm_node(self, node_id, context):
         frame_nv12 = context.get('frame_nv12')
         frame_timestamp = context.get('frame_timestamp')
+        frame_monotonic = context.get('frame_monotonic')
         log_collector = context.get('log_collector')  # 获取日志收集器
 
         if frame_nv12 is None:
@@ -1942,14 +2007,46 @@ class WorkflowExecutor:
             if roi_regions:
                 logger.debug(f"[Workflow-{self.workflow_id}] 算法节点 {node_id} 使用全局context中的ROI配置，包含 {len(roi_regions)} 个区域")
 
-        upstream_results = self._get_upstream_results(node_id)
+        counting_source = getattr(self, 'counting_inputs', {}).get(node_id)
+        if counting_source is not None:
+            upstream_results = self._counting_upstream(counting_source, frame_timestamp)
+            if upstream_results is None:
+                self.counting_skipped_samples[node_id] += 1
+                return {
+                    'node_id': node_id,
+                    'skipped': True,
+                    'has_detection': False,
+                    'result': {'detections': [], 'metadata': {
+                        'execution_state': 'skipped',
+                        'reason': 'no_current_detection_sample',
+                        'skipped_samples': self.counting_skipped_samples[node_id],
+                    }},
+                }
+        else:
+            upstream_results = self._get_upstream_results(node_id)
 
         try:
-            result = self._process_algorithm(node_id, frame_nv12, frame_timestamp, roi_regions, upstream_results)
+            process_kwargs = {}
+            if frame_monotonic is not None:
+                process_kwargs['frame_monotonic'] = frame_monotonic
+            result = self._process_algorithm(
+                node_id, frame_nv12, frame_timestamp, roi_regions, upstream_results, **process_kwargs
+            )
             if result:
-                self._append_detection_result_jsonl(node_id, result, frame_timestamp)
+                result['_sample_frame_timestamp'] = frame_timestamp
+                if counting_source is not None:
+                    self._commit_counting_result(node_id, result)
+                    result['result'].setdefault('metadata', {})['skipped_samples'] = self.counting_skipped_samples[node_id]
+                    with self._state_lock:
+                        self._latest_algorithm_results[node_id] = {
+                            'detections': result['result']['detections'],
+                            'label_color': result.get('label_color'),
+                            'frame_timestamp': result['_sample_frame_timestamp'],
+                        }
+                if not self.test_mode or (counting_source is None and context.get('_replay_timestamp') is None):
+                    self._append_detection_result_jsonl(node_id, result, result['_sample_frame_timestamp'])
 
-                if self.test_mode:
+                if self.test_mode and context.get('_capture_test_image', True):
                     frame_rgb = context.get('frame')
                     detections = result.get('result', {}).get('detections', [])
                     result_image = self._save_test_result_image(
@@ -1989,6 +2086,7 @@ class WorkflowExecutor:
                             metadata={
                                 'detection_count': detection_count,
                                 'algorithm_name': algorithm_name,
+                                **(result_metadata if counting_source is not None else {}),
                             },
                         )
                         logger.debug(f"[Workflow-{self.workflow_id}] 算法节点 {node_id} 已记录检测摘要，命中 {detection_count} 个目标")
@@ -2525,161 +2623,182 @@ class WorkflowExecutor:
             self.node_results_cache[node_id] = cache_data
         return context
 
+    @staticmethod
+    def _function_input_detections(payload, input_config):
+        """Keep the configured classes and detections with a usable xyxy box."""
+        class_filter = input_config.get('class_filter') or []
+        detections = []
+        for detection in payload['detections']:
+            if not isinstance(detection, dict):
+                continue
+            if class_filter and detection.get('class', detection.get('class_id')) not in class_filter:
+                continue
+            try:
+                x1, y1, x2, y2 = box = tuple(float(value) for value in detection.get('box'))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if all(math.isfinite(value) for value in box) and x2 > x1 and y2 > y1:
+                detections.append({**detection, 'box': list(box)})
+        return detections
+
     def _handle_function_node(self, node_id, context):
-        """处理函数节点：直接调用内置函数，不依赖 self.algorithms"""
-        frame = context.get('frame')
-        frame_timestamp = context.get('frame_timestamp')
-        log_collector = context.get('log_collector')  # 获取日志收集器
+        """Compute exclusively from the connected inputs selected for the current frame."""
+        log_collector = context.get('log_collector')
+        config = self.nodes[node_id].config or {}
+        function_name = config.get('function_name', 'area_ratio')
 
-        if frame is None:
-            if log_collector:
-                log_collector.add_warning(node_id, "输入帧为空")
-            logger.warning(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 输入帧为空")
-            return None
+        with self._state_lock:
+            # 计算失败时也不能留下上一帧的函数输出。
+            self.node_results_cache.pop(node_id, None)
+        func = BUILTIN_FUNCTIONS.get(function_name)
+        if func is None:
+            raise ValueError(f"未知函数: {function_name}")
 
-        # 获取节点配置（从 workflow_data 中读取完整配置）
-        node_data_dict = next((n for n in self.workflow_data.get('nodes', []) if n['id'] == node_id), {})
-        if not node_data_dict:
-            if log_collector:
-                log_collector.add_warning(node_id, "在工作流数据中未找到")
-            logger.warning(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 在工作流数据中未找到")
-            return None
+        is_single_input = function_name in SINGLE_INPUT_FUNCTIONS
+        is_dual_ratio = function_name in DUAL_INPUT_RATIO_FUNCTIONS
+        input_keys = ('input_a',) if is_single_input else ('input_a', 'input_b')
+        input_configs = [config.get(key) or {} for key in input_keys]
+        connected = list(dict.fromkeys(self._get_node_dependencies(node_id)))
+        # 保留仍有连线的 A/B 配置，旧工作流按连线顺序识别输入。
+        configured = [item.get('node_id') for item in input_configs]
+        available = iter(source for source in connected if source not in configured)
+        input_ids = [source if source in connected else next(available, None) for source in configured]
+        if None in input_ids or len(set(input_ids)) != len(input_keys):
+            raise ValueError(f"函数 {function_name} 需要 {len(input_keys)} 个不同的上游输入节点")
 
-        node_config = node_data_dict.get('config', {})
-        function_name = node_config.get('function_name', 'area_ratio')
+        with self._state_lock:
+            inputs = [
+                self.node_results_cache.get(source) if source in self.executed_nodes else None
+                for source in input_ids
+            ]
 
-        logger.debug(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 原始配置: {node_config}")
-        logger.debug(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 开始处理，函数类型: {function_name}")
-
-        # 获取上游结果
-        upstream_results = self._get_upstream_results(node_id)
-        if not upstream_results:
-            if log_collector:
-                log_collector.add_warning(node_id, "没有上游结果")
-            logger.warning(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 没有上游结果")
-            return None
-
-        logger.debug(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 上游节点: {list(upstream_results.keys())}")
-
-        # 导入内置函数模块
-        try:
-            from app.core.builtin_functions import BUILTIN_FUNCTIONS
-
-            if function_name not in BUILTIN_FUNCTIONS:
+        detections_by_input = []
+        for slot, source, input_config, cached in zip(('A', 'B'), input_ids, input_configs, inputs):
+            payload = (cached or {}).get('result') or {}
+            metadata = payload.get('metadata') or {}
+            if (
+                not isinstance(payload.get('detections'), list)
+                or self._is_skip_result(source, cached)
+                or metadata.get('error')
+            ):
                 if log_collector:
-                    log_collector.add_error(node_id, f"未知函数: {function_name}")
-                logger.error(f"[Workflow-{self.workflow_id}] 未知函数: {function_name}")
-                return None
-
-            # 准备输入数据
-            upstream_node_ids = list(upstream_results.keys())
-            node_a_id = upstream_node_ids[0]
-            result_a = upstream_results.get(node_a_id, {})
-            detections_a = result_a.get('detections', [])
-
-            logger.debug(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 从节点 {node_a_id} 获取 {len(detections_a)} 个检测结果")
-
-            # 判断是单输入还是双输入函数
-            single_input_functions = ['height_ratio_frame', 'width_ratio_frame', 'area_ratio_frame', 'size_absolute']
-            is_single_input = function_name in single_input_functions
-
-            # 准备函数配置
-            frame_height, frame_width = frame.shape[:2]
-            function_config = {
-                'threshold': node_config.get('threshold', 0.7),
-                'operator': node_config.get('operator', 'less_than'),
-                'frame_height': frame_height,
-                'frame_width': frame_width,
-                'dimension': node_config.get('dimension', 'height')
-            }
-
-            # 调用内置函数
-            func = BUILTIN_FUNCTIONS[function_name]
-
-            if is_single_input:
-                # 单输入函数
-                logger.debug(f"[Workflow-{self.workflow_id}] 调用单输入函数 {function_name}")
-                results = func(detections_a, [], function_config)
-
-                # 收集匹配的检测框
-                all_detections = []
-                for r in results:
-                    all_detections.append(r['object_a'])
-            else:
-                # 双输入函数
-                if len(upstream_node_ids) < 2:
-                    if log_collector:
-                        log_collector.add_warning(node_id, f"双输入函数 {function_name} 需要两个上游节点，但只有 {len(upstream_node_ids)} 个")
-                    logger.warning(f"[Workflow-{self.workflow_id}] 双输入函数 {function_name} 需要两个上游节点，但只有 {len(upstream_node_ids)} 个")
-                    return None
-
-                node_b_id = upstream_node_ids[1]
-                result_b = upstream_results.get(node_b_id, {})
-                detections_b = result_b.get('detections', [])
-
-                logger.debug(f"[Workflow-{self.workflow_id}] 调用双输入函数 {function_name}，节点A: {node_a_id}({len(detections_a)}个), 节点B: {node_b_id}({len(detections_b)}个)")
-
-                results = func(detections_a, detections_b, function_config)
-
-                # 收集匹配的检测框
-                all_detections = []
-                for r in results:
-                    all_detections.append(r['object_a'])
-                    all_detections.append(r['object_b'])
-
-            logger.debug(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 处理完成，匹配数: {len(results)}, 返回检测数: {len(all_detections)}")
-
-            # 记录函数执行日志
-            if log_collector:
-                log_collector.add_info(
-                    node_id,
-                    f"函数 {function_name} 处理完成，匹配数: {len(results)}",
-                    metadata={
-                        'event_type': 'function',
-                        'function_name': function_name,
-                        'matched_count': len(results),
-                    }
-                )
-                log_collector.add_detection_result(
-                    node_id,
-                    all_detections,
-                    node_name=f"函数 {function_name} 输出",
-                    has_detection=len(all_detections) > 0,
-                    metadata={
-                        'function_name': function_name,
-                        'matched_count': len(results),
+                    log_collector.add_info(node_id, f"输入 {slot}（{source}）本帧没有可用结果")
+                return {
+                    'node_id': node_id,
+                    'has_detection': False,
+                    'skipped': True,
+                    'result': {
+                        'detections': [],
+                        'function_results': [],
+                        'metadata': {
+                            'execution_state': 'skipped',
+                            'reason_code': 'function_input_unavailable',
+                        },
                     },
-                )
-                logger.debug(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 已记录日志: 函数 {function_name} 处理完成，匹配数: {len(results)}")
+                }
+            detections_by_input.append(self._function_input_detections(payload, input_config))
 
-            # 返回标准格式的结果
-            result = {
-                'node_id': node_id,
-                'has_detection': len(all_detections) > 0,
-                'result': {
-                    'detections': all_detections,
-                    'function_results': results,
-                    'metadata': {
-                        'function_name': function_name,
-                        'matched_count': len(results)
-                    }
-                },
-                'roi_mask': None,
-                'label_color': '#00FF00',  # 函数节点使用绿色
-                'upstream_node_id': node_a_id
-            }
+        function_config = {
+            'threshold': config.get('threshold', 0.7),
+            'operator': config.get('operator', 'less_than'),
+            'dimension': config.get('dimension', 'height'),
+        }
+        if is_single_input or is_dual_ratio:
+            frame_width = context.get('frame_width')
+            frame_height = context.get('frame_height')
+            if frame_width is None or frame_height is None:
+                frame = context.get('frame')
+                if frame is None:
+                    raise ValueError("输入帧为空")
+                frame_height, frame_width = frame.shape[:2]
+            function_config.update(frame_width=frame_width, frame_height=frame_height)
+        if is_single_input:
+            detections_by_input.append([])
+        if is_dual_ratio:
+            function_config['denominator_input'] = config.get('denominator_input', 'input_b')
 
-            with self._state_lock:
-                self.node_results_cache[node_id] = result
-            return result
+        detections_a, detections_b = detections_by_input
+        measurements = FunctionMeasurements()
+        results = func(detections_a, detections_b, function_config, measurements=measurements)
+        object_keys = ('object_a',) if is_single_input else ('object_a', 'object_b')
+        detections = [
+            match[object_key]
+            for match in results
+            for object_key in object_keys
+        ]
+        metadata = {'function_name': function_name, 'matched_count': len(results)}
+        summary = f"函数 {function_name}"
+        if is_dual_ratio:
+            denominator_input = function_config['denominator_input']
+            denominator_index = input_keys.index(denominator_input)
+            denominator_id = input_ids[denominator_index]
+            numerator_id = input_ids[1 - denominator_index]
+            metadata.update(
+                denominator_input=denominator_input,
+                denominator_node_id=denominator_id,
+                numerator_node_id=numerator_id,
+            )
+            numerator_name = self._get_workflow_node_name(numerator_id, numerator_id)
+            denominator_name = self._get_workflow_node_name(denominator_id, denominator_id)
+            summary += f"，{numerator_name} ÷ {denominator_name}"
 
-        except Exception as exc:
-            if log_collector:
-                log_collector.add_error(node_id, f"处理异常: {str(exc)}")
-            logger.error(f"[Workflow-{self.workflow_id}] 函数节点 {node_id} 处理异常: {exc}")
-            import traceback
-            traceback.print_exc()
-            return None
+        operator = function_config['operator']
+        threshold = function_config['threshold']
+        metadata['calculation'] = {
+            'operator': operator,
+            'threshold': threshold,
+            'compared_count': measurements.count,
+            'minimum': measurements.minimum,
+            'maximum': measurements.maximum,
+        }
+        comparator = {'less_than': '<', 'greater_than': '>', 'equal': '≈'}.get(operator, operator)
+        is_percentage = is_dual_ratio or function_name in (
+            'height_ratio_frame', 'width_ratio_frame', 'area_ratio_frame', 'iou_check',
+        )
+        value_format = '.2%' if is_percentage else '.2f'
+        unit = ''
+        if not is_percentage:
+            unit = ' px²' if function_name == 'size_absolute' and function_config['dimension'] == 'area' else ' px'
+        summary += f"，条件 {comparator} {format(threshold, value_format)}{unit}"
+        if measurements.minimum is None:
+            summary += "，无有效计算值"
+        else:
+            summary += f"，实际值 {format(measurements.minimum, value_format)}{unit}"
+            if measurements.maximum != measurements.minimum:
+                summary += f"～{format(measurements.maximum, value_format)}{unit}"
+        summary += f"，计算 {measurements.count} 次，匹配 {len(results)} 次"
+        metadata['calculation_summary'] = summary
+        if WORKFLOW_FRAME_LOGS_ENABLED:
+            logger.info("[Workflow-%s] [%s] %s", self.workflow_id, node_id, summary)
+        if log_collector:
+            log_collector.add_info(
+                node_id,
+                summary,
+                metadata={'event_type': 'function', **metadata},
+            )
+            log_collector.add_detection_result(
+                node_id,
+                detections,
+                node_name=f"函数 {function_name} 输出",
+                has_detection=bool(results),
+                metadata=metadata,
+            )
+
+        result = {
+            'node_id': node_id,
+            'has_detection': bool(results),
+            'result': {
+                'detections': detections,
+                'function_results': results,
+                'metadata': metadata,
+            },
+            'roi_mask': None,
+            'label_color': '#00FF00',
+            'upstream_node_id': input_ids[0],
+        }
+        with self._state_lock:
+            self.node_results_cache[node_id] = result
+        return result
 
     def _handle_detection_filter_node(self, node_id, context):
         """Filter one upstream detection list by an absolute or frame-relative size rule."""
@@ -3097,7 +3216,12 @@ class WorkflowExecutor:
             had_last_exec = node_id in self.node_last_exec_time
             prev_last_exec = self.node_last_exec_time.get(node_id)
 
-            if not self._should_execute_node(node_id):
+            sample_time = context.get('_replay_timestamp')
+            should_execute = (
+                self._should_execute_node(node_id) if sample_time is None
+                else self._should_execute_node(node_id, sample_time)
+            )
+            if not should_execute:
                 # 禁止对本帧 skip 哨兵 del cache（skipped_nodes 已在入口返回，此处再守一层）
                 if node_id in self.skipped_nodes:
                     return self._copy_cached_node_result(node_id, context)
@@ -3146,6 +3270,11 @@ class WorkflowExecutor:
 
             try:
                 result = handler(node_id, context)
+
+                if result is None and isinstance(node, (AlgorithmNodeData, FunctionNodeData, DetectionFilterNodeData, ExternalApiNodeData, HttpRequestNodeData)):
+                    with self._state_lock:
+                        self.node_results_cache.pop(node_id, None)
+                    return None
 
                 if self._is_skip_result(node_id, result):
                     with self._state_lock:
@@ -3214,6 +3343,9 @@ class WorkflowExecutor:
         result = self._execute_node(node_id, context)
         if result is None:
             return
+        is_function = isinstance(self.nodes.get(node_id), FunctionNodeData)
+        if (is_function or node_id in getattr(self, 'counting_inputs', {})) and self._is_skip_result(node_id, result):
+            return
 
         # 更新 context 中的所有必要信息
         if isinstance(result, dict):
@@ -3241,6 +3373,12 @@ class WorkflowExecutor:
             # 传递更新后的 context 进行条件判断
             if not self._evaluate_condition(condition, context):
                 logger.debug(f"[Workflow-{self.workflow_id}] {node_id} -> {next_id} 条件不满足: {condition}")
+                continue
+
+            if isinstance(self.nodes.get(next_id), FunctionNodeData):
+                # 记录已通过的入边，函数等到拓扑层再汇合各分支的当帧结果。
+                with self._state_lock:
+                    context['_routed_function_nodes'].add(next_id)
                 continue
 
             logger.debug(f"[Workflow-{self.workflow_id}] {node_id} -> {next_id} 条件满足，继续执行")
@@ -3294,12 +3432,7 @@ class WorkflowExecutor:
                 close_database_connection(db)
 
     def _execute_level_node(self, node_id, context):
-        """
-        执行层级中的一个节点
-        - 对于函数节点：检查上游是否完成，执行函数，不继续执行下游
-        - 对于算法节点：执行算法，然后继续执行下游（形成分支）
-        - 对于其他节点：直接执行
-        """
+        """执行拓扑层中的一个节点，并从产生检测结果的节点路由下游。"""
         node = self.nodes.get(node_id)
         if not node:
             return
@@ -3314,61 +3447,19 @@ class WorkflowExecutor:
             with self._state_lock:
                 already_executed = node_id in self.executed_nodes
                 already_skipped = node_id in self.skipped_nodes
+                function_routed = node_id in context.get('_routed_function_nodes', ())
             if already_skipped:
                 return
-            if not already_executed:
+            if not (already_executed or function_routed):
                 if isinstance(node, (AlgorithmNodeData, FunctionNodeData, DetectionFilterNodeData, ExternalApiNodeData, HttpRequestNodeData)):
                     self._write_gate_skip_sentinel(node_id, context)
                     return
                 if isinstance(node, ConditionNodeData):
                     return
 
-        # 对于结果转换节点，等待上游完成后执行并继续下游分支
-        if isinstance(node, (FunctionNodeData, DetectionFilterNodeData)):
-            ready = (
-                self._check_function_node_ready(node_id)
-                if isinstance(node, FunctionNodeData)
-                else self._check_detection_filter_node_ready(node_id)
-            )
-            if not ready:
-                # 上游节点未完成（可能因为执行间隔跳过），静默跳过
-                return
-
-            # 执行函数节点
-            result = self._execute_single_node(node_id, context)
-            if result is None:
-                logger.debug(f"[Workflow-{self.workflow_id}] 结果转换节点 {node_id} 返回None")
-                return
-
-            # 函数节点执行完后，继续执行下游节点（通常是 alert）
-            # 是否触发告警由 Alert 节点的条件判断决定，而不是在这里拦截
-            # 更新 context 以便条件判断和可视化使用
-            if isinstance(result, dict):
-                has_detection = result.get('has_detection', False)
-                result_data = result.get('result', {})
-                context['has_detection'] = has_detection
-                context['result'] = result_data
-
-                # 更新可视化所需的重要字段
-                if 'upstream_node_id' in result:
-                    context['upstream_node_id'] = result['upstream_node_id']
-                if 'label_color' in result:
-                    context['label_color'] = result['label_color']
-                if 'roi_mask' in result:
-                    context['roi_mask'] = result['roi_mask']
-
-            next_nodes = self.execution_graph.get(node_id, [])
-            for next_info in next_nodes:
-                next_id = next_info['target']
-                condition = next_info.get('condition')
-                if self._evaluate_condition(condition, context):
-                    logger.debug(f"[Workflow-{self.workflow_id}] 结果转换节点 {node_id} -> {next_id} 条件满足，继续执行")
-                    # 传递原始 context 而不是 result，确保 log_collector 能被传递到 Alert 节点
-                    branch_context = context.copy()
-                    branch_context['_routing_from_node_id'] = node_id
-                    self._execute_branch(next_id, branch_context)
-        elif isinstance(node, (AlgorithmNodeData, ExternalApiNodeData, HttpRequestNodeData)):
-            # 算法型节点：执行并继续执行下游（形成完整分支）
+        if isinstance(node, DetectionFilterNodeData) and not self._check_detection_filter_node_ready(node_id):
+            return
+        if isinstance(node, (AlgorithmNodeData, ExternalApiNodeData, HttpRequestNodeData, FunctionNodeData, DetectionFilterNodeData)):
             self._execute_branch(node_id, context)
         else:
             # 其他节点（roi_draw, condition, output, alert）：直接执行单个节点
@@ -3378,6 +3469,8 @@ class WorkflowExecutor:
         """
         按拓扑层级执行所有节点
         """
+        # 同一帧的浅拷贝共享已到达的函数节点，下一帧重新收集。
+        context['_routed_function_nodes'] = set()
         self._prepare_time_schedule_gates(context)
         levels = self._build_topology_levels()
         logger.debug(f"[Workflow-{self.workflow_id}] 共有 {len(levels)} 个拓扑层级，开始按层级执行...")
@@ -4190,7 +4283,8 @@ class WorkflowExecutor:
         else:
             logger.info(f"[Workflow-{self.workflow_id}] 预警消息已进入异步投递队列: {alert.id}")
 
-    def test_execute(self, test_frame: np.ndarray, test_image_bgr: np.ndarray = None):
+    def test_execute(self, test_frame: np.ndarray, test_image_bgr: np.ndarray = None, *,
+                     replay_timestamp=None, capture_image=True):
         """
         测试模式执行：用单张图片测试工作流
 
@@ -4230,7 +4324,10 @@ class WorkflowExecutor:
             'frame_bgr': test_image_bgr,
             'frame_width': test_frame.shape[1],
             'frame_height': test_frame.shape[0],
-            'frame_timestamp': time.time(),
+            'frame_timestamp': time.time() if replay_timestamp is None else replay_timestamp,
+            'frame_monotonic': time.monotonic() if replay_timestamp is None else replay_timestamp,
+            '_replay_timestamp': replay_timestamp,
+            '_capture_test_image': capture_image,
             'log_collector': log_collector,
             'roi_regions': [],
         })
@@ -4244,10 +4341,11 @@ class WorkflowExecutor:
             self._node_completion_events.clear()
             self.node_results_cache.clear()
             self.condition_diagnostics_cache.clear()
-            # 测试模式每次都应完整执行，避免 interval 导致后续帧被跳过
-            for node_id in self.nodes.keys():
-                self.node_last_exec_time[node_id] = 0
-        self.numeric_window_detector.clear()
+            # 单帧测试完整执行。视频回放使用媒体时间遵循节点采样间隔。
+            if replay_timestamp is None:
+                self.node_last_exec_time.clear()
+        if replay_timestamp is None:
+            self.numeric_window_detector.clear()
 
         # ========== 使用统一的执行逻辑（与运行模式完全相同） ==========
         # 注意：直接调用运行模式的执行方法，不需要任何特殊处理
@@ -4380,6 +4478,7 @@ class WorkflowExecutor:
             'frame_width': frame_width,
             'frame_height': frame_height,
             'frame_timestamp': frame_timestamp,
+            'frame_monotonic': time.monotonic(),
             'log_collector': log_collector,
             'roi_regions': [],
         })
@@ -4841,6 +4940,8 @@ class WorkflowExecutor:
 
                 # 添加 ROI 调试信息
                 algo_metadata = cached.get('result', {}).get('metadata', {})
+                if algo_metadata.get('event') == EVENT_LINE_COUNT:
+                    result_data['debug_info'] = algo_metadata
                 if algo_metadata.get('detections_before_roi') is not None:
                     result_data['debug_info'] = {
                         'roi_configured': roi_applied,
@@ -4919,11 +5020,12 @@ class WorkflowExecutor:
                 function_metadata = cached.get('result', {}).get('metadata', {})
 
                 return {
-                    'message': f"函数处理完成，匹配数: {function_metadata.get('matched_count', 0)}, 剩余 {len(detections)} 个目标",
+                    'message': function_metadata.get('calculation_summary') or '函数处理完成',
                     'detections': detections,
                     'detection_count': len(detections),
                     'function_name': function_metadata.get('function_name', 'unknown'),
-                    'matched_count': function_metadata.get('matched_count', 0)
+                    'matched_count': function_metadata.get('matched_count', 0),
+                    'calculation': function_metadata.get('calculation'),
                 }
             else:
                 return {'message': '函数未产生结果'}
@@ -5217,11 +5319,14 @@ class WorkflowExecutor:
             upstream_node_id=upstream_node_id
         )
 
+        trigger_reason = (
+            '测试模式：按上游条件判断触发' if has_detection else '测试模式：上游条件未通过'
+        )
         self._cache_output_result(
             node_id=node_id,
             alert_triggered=has_detection,
             detection_count=detection_count,
-            trigger_reason='测试模式：按上游条件判断触发',
+            trigger_reason=trigger_reason,
             result_image=result_image,
             upstream_node_id=upstream_node_id
         )
@@ -5320,7 +5425,7 @@ class WorkflowExecutor:
                 node_id=node_id,
                 alert_triggered=True,
                 detection_count=detection_count,
-                trigger_reason='测试模式：按上游条件判断触发',
+                trigger_reason=trigger_reason,
                 result_image=result_image,
                 upstream_node_id=upstream_node_id,
                 alert_event=alert_event,

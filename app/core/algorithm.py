@@ -337,6 +337,14 @@ class BaseAlgorithm(ABC):
         return points
 
     @staticmethod
+    def box_to_frame_pixels(box, width: int, height: int):
+        """Scale relative detection coordinates into the frame's pixel space."""
+        if max(abs(value) for value in box) <= 1.5:
+            x1, y1, x2, y2 = box
+            return [x1 * width, y1 * height, x2 * width, y2 * height]
+        return box
+
+    @staticmethod
     def _normalize_box_for_canvas(box, width: int, height: int):
         """
         将检测框统一转换为画布坐标。
@@ -350,13 +358,7 @@ class BaseAlgorithm(ABC):
         except Exception:
             return None
 
-        if max(abs(v) for v in values) <= 1.5:
-            values[0] *= width
-            values[1] *= height
-            values[2] *= width
-            values[3] *= height
-
-        x1, y1, x2, y2 = values
+        x1, y1, x2, y2 = values = BaseAlgorithm.box_to_frame_pixels(values, width, height)
 
         if x2 <= x1 or y2 <= y1:
             cx, cy, w, h = values
