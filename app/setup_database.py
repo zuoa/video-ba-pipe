@@ -4,6 +4,7 @@ import os
 import time
 
 import peewee as pw
+from playhouse.migrate import SchemaMigrator, migrate
 
 from app.core.database_models import (
     db, Algorithm, VideoSource, Alert, AlertReview, AlertDeliveryTask, AlertExportTask,
@@ -203,6 +204,7 @@ def _apply_schema_changes():
     _ensure_ownership_columns()
     _ensure_video_source_columns()
     _ensure_model_columns()
+    _ensure_reid_model_columns()
     _ensure_workflow_columns()
     _ensure_portability_columns()
     _normalize_existing_records()
@@ -487,6 +489,31 @@ def _ensure_workflow_columns():
             db.execute_sql(
                 f"ALTER TABLE {table_name} ADD COLUMN {column_name} INTEGER NULL"
             )
+
+
+def _ensure_reid_model_columns():
+    bundle_table = ReIdModelBundle._meta.table_name
+    if db.table_exists(bundle_table):
+        if not _column_exists(bundle_table, 'description'):
+            db.execute_sql(f'ALTER TABLE {bundle_table} ADD COLUMN description TEXT NULL')
+    artifact_table = ReIdModelArtifact._meta.table_name
+    if db.table_exists(artifact_table):
+        if not _column_exists(artifact_table, 'validation_status'):
+            db.execute_sql(
+                f"ALTER TABLE {artifact_table} "
+                "ADD COLUMN validation_status VARCHAR(32) NOT NULL DEFAULT 'unvalidated'"
+            )
+        if not _column_exists(artifact_table, 'validated_at'):
+            migrator = SchemaMigrator.from_database(db)
+            migrate(migrator.add_column(artifact_table, 'validated_at', pw.DateTimeField(null=True)))
+        if not _column_exists(artifact_table, 'validation_runtime'):
+            db.execute_sql(
+                f'ALTER TABLE {artifact_table} ADD COLUMN validation_runtime VARCHAR(32) NULL'
+            )
+        if not _column_exists(artifact_table, 'validation_error'):
+            db.execute_sql(f'ALTER TABLE {artifact_table} ADD COLUMN validation_error TEXT NULL')
+        if not _column_exists(artifact_table, 'last_inference_ms'):
+            db.execute_sql(f'ALTER TABLE {artifact_table} ADD COLUMN last_inference_ms REAL NULL')
 
 
 def _ensure_alert_review_columns():
