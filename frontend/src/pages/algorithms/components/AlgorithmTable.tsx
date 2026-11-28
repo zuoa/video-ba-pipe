@@ -13,8 +13,77 @@ import {
   ApartmentOutlined,
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
+import type { ReIdModelBundle } from '@/services/api';
 import AppButton from '@/components/common/AppButton';
 import './AlgorithmTable.css';
+
+const TRACKER_SCRIPT_MARKERS = ['object_tracker.py', 'loiter_analyzer.py'];
+
+function parseTrackerSummary(record: Algorithm, reidBundles: ReIdModelBundle[]) {
+  const scriptPath = String(record.script_path || '');
+  if (!TRACKER_SCRIPT_MARKERS.some((marker) => scriptPath.includes(marker))) {
+    return null;
+  }
+  let cfg: Record<string, any> = {};
+  try {
+    cfg = record.script_config ? JSON.parse(record.script_config) : {};
+  } catch {
+    cfg = {};
+  }
+  const backend = String(cfg.backend || 'bytetrack');
+  const backendLabel =
+    backend === 'botsort_reid'
+      ? 'BoT-SORT ReID'
+      : backend === 'iou'
+        ? 'IoU'
+        : 'ByteTrack';
+  if (backend !== 'botsort_reid') {
+    return { backend, backendLabel, bundleTag: null as React.ReactNode };
+  }
+  const bundleId = cfg.reid_model_bundle_id;
+  if (!bundleId) {
+    return {
+      backend,
+      backendLabel,
+      bundleTag: <Tag color="warning">{tr("未绑 ReID 模型")}</Tag>,
+    };
+  }
+  const bundle = reidBundles.find((item) => String(item.id) === String(bundleId));
+  if (!bundle) {
+    return {
+      backend,
+      backendLabel,
+      bundleTag: <Tag color="error">{trf("ReID #__VAR0__ 已缺失", [bundleId])}</Tag>,
+    };
+  }
+  if (!bundle.enabled || !bundle.artifacts.some((a) => a.enabled)) {
+    return {
+      backend,
+      backendLabel,
+      bundleTag: <Tag color="warning">{trf("ReID：__VAR0__（未启用）", [bundle.name])}</Tag>,
+    };
+  }
+  const color =
+    bundle.validation_status === 'passed'
+      ? 'success'
+      : bundle.validation_status === 'failed'
+        ? 'error'
+        : 'processing';
+  return {
+    backend,
+    backendLabel,
+    bundleTag: (
+      <Tag color={color}>
+        ReID: {bundle.name}
+        {bundle.validation_status === 'passed'
+          ? ''
+          : bundle.validation_status === 'failed'
+            ? ` (${tr("校验失败")})`
+            : ` (${tr("待检查")})`}
+      </Tag>
+    ),
+  };
+}
 
 export interface Algorithm {
   id: number;
@@ -56,6 +125,7 @@ export interface Algorithm {
 
 export interface AlgorithmTableProps {
   algorithms: Algorithm[];
+  reidBundles?: ReIdModelBundle[];
   loading: boolean;
   onEdit: (algorithm: Algorithm) => void;
   onDelete: (id: number) => void;
@@ -64,6 +134,7 @@ export interface AlgorithmTableProps {
 
 const AlgorithmTable: React.FC<AlgorithmTableProps> = ({
   algorithms,
+  reidBundles = [],
   loading,
   onEdit,
   onDelete,
@@ -110,6 +181,18 @@ const AlgorithmTable: React.FC<AlgorithmTableProps> = ({
                   <Tag color="default">{tr("未获运行授权")}</Tag>
                 </Tooltip>
               ) : null}
+              {(() => {
+                const trackerInfo = parseTrackerSummary(record, reidBundles);
+                if (!trackerInfo) return null;
+                return (
+                  <>
+                    <Tag color={trackerInfo.backend === 'botsort_reid' ? 'cyan' : 'default'}>
+                      {trackerInfo.backendLabel}
+                    </Tag>
+                    {trackerInfo.bundleTag}
+                  </>
+                );
+              })()}
             </div>
             {record.description && (
               <div className="algorithm-description">{record.description}</div>

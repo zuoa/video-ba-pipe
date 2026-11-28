@@ -1,24 +1,28 @@
-import { tr, trf } from '@/i18n/tr';
+import { getDateLocale, tr, trf } from '@/i18n/tr';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Alert, Card, Col, Collapse, Descriptions, Empty, Form, Input, InputNumber,
-  List, Modal, Row, Segmented, Select, Space, Switch, Tag, Upload, message,
+  List, Modal, Row, Segmented, Select, Space, Switch, Tag, Tooltip, Upload, message,
 } from 'antd';
 import {
-  CloudDownloadOutlined, IdcardOutlined, InboxOutlined, PlusOutlined,
+  CloudDownloadOutlined, DeleteOutlined, EditOutlined, IdcardOutlined, InboxOutlined, PlusOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
 import Button from '@/components/common/AppButton';
 import { PageHeader, useAppConfirm } from '@/components/common';
 import {
+  ReIdModelArtifact,
   ReIdModelBundle,
   ReIdRuntimeStatus,
   createReIdModelBundle,
+  deleteReIdModelArtifact,
   deleteReIdModelBundle,
   getReIdModelBundles,
   getReIdImportJob,
   getReIdRuntime,
   importReIdModelArtifact,
+  updateReIdModelArtifact,
+  updateReIdModelBundle,
   uploadReIdModelArtifact,
   validateReIdModelBundle,
 } from '@/services/api';
@@ -188,18 +192,19 @@ const ReIdModelsPage: React.FC = () => {
   const [runtime, setRuntime] = useState<ReIdRuntimeStatus | null>(null);
   const [runtimeError, setRuntimeError] = useState('');
   const [validatingId, setValidatingId] = useState<number | null>(null);
-  const [validationErrors, setValidationErrors] = useState<Record<number, string>>({});
-  const [validatedIds, setValidatedIds] = useState<Record<number, boolean>>({});
+  const [mutatingArtifactId, setMutatingArtifactId] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [createSourceMode, setCreateSourceMode] = useState<SourceMode>('upload');
   const [createFile, setCreateFile] = useState<File | null>(null);
   const [createFileError, setCreateFileError] = useState('');
+  const [editingBundle, setEditingBundle] = useState<ReIdModelBundle | null>(null);
   const [artifactBundle, setArtifactBundle] = useState<ReIdModelBundle | null>(null);
   const [artifactSourceMode, setArtifactSourceMode] = useState<SourceMode>('upload');
   const [artifactFile, setArtifactFile] = useState<File | null>(null);
   const [artifactFileError, setArtifactFileError] = useState('');
   const [createForm] = Form.useForm();
+  const [editForm] = Form.useForm();
   const [artifactForm] = Form.useForm();
   const confirmAction = useAppConfirm();
 
@@ -209,6 +214,23 @@ const ReIdModelsPage: React.FC = () => {
     setCreateFileError('');
     setCreateSourceMode('upload');
     createForm.resetFields();
+  };
+
+  const openEdit = (bundle: ReIdModelBundle) => {
+    setEditingBundle(bundle);
+    editForm.setFieldsValue({
+      description: bundle.description || '',
+      default_similarity_threshold: bundle.default_similarity_threshold,
+      enabled: bundle.enabled,
+      license_name: bundle.license_name || '',
+      license_url: bundle.license_url || '',
+      commercial_use_allowed: bundle.commercial_use_allowed,
+    });
+  };
+
+  const closeEdit = () => {
+    setEditingBundle(null);
+    editForm.resetFields();
   };
 
   const openArtifact = (bundle: ReIdModelBundle) => {
@@ -225,6 +247,11 @@ const ReIdModelsPage: React.FC = () => {
     setArtifactFileError('');
     artifactForm.resetFields();
   };
+
+  const replaceBundleInState = useCallback((updated?: ReIdModelBundle | null) => {
+    if (!updated) return;
+    setBundles((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+  }, []);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -270,20 +297,118 @@ const ReIdModelsPage: React.FC = () => {
 
   const validateBundle = async (bundle: ReIdModelBundle) => {
     setValidatingId(bundle.id);
-    setValidationErrors((previous) => ({ ...previous, [bundle.id]: '' }));
     try {
       const result = await validateReIdModelBundle(bundle.id);
       message.success(trf("__VAR0__ 试运行通过：__VAR1__ · __VAR2__D", [bundle.name, result.runtime, result.embedding_dimension]));
-      setValidatedIds((previous) => ({ ...previous, [bundle.id]: true }));
+      if (result.bundle) {
+        replaceBundleInState(result.bundle);
+      } else {
+        await load();
+      }
       void loadRuntime();
     } catch (error: any) {
-      setValidatedIds((previous) => ({ ...previous, [bundle.id]: false }));
-      setValidationErrors((previous) => ({
-        ...previous, [bundle.id]: errorText(error, tr("试运行失败")),
-      }));
+      const updated = error?.response?.data?.bundle || error?.data?.bundle;
+      if (updated) {
+        replaceBundleInState(updated);
+      } else {
+        await load();
+      }
+      message.error(errorText(error, tr("试运行失败")));
     } finally {
       setValidatingId(null);
     }
+  };
+
+  const submitEdit = async () => {
+    if (!editingBundle) return;
+    let values: any;
+    try {
+      values = await editForm.validateFields();
+    } catch { return; }
+    setSaving(true);
+    try {
+      const res = await updateReIdModelBundle(editingBundle.id, {
+        description: values.description ?? '',
+        default_similarity_threshold: values.default_similarity_threshold,
+        enabled: Boolean(values.enabled),
+        license_name: values.license_name || null,
+        license_url: values.license_url || null,
+        commercial_use_allowed: Boolean(values.commercial_use_allowed),
+      });
+      replaceBundleInState(res.bundle);
+      closeEdit();
+      message.success(tr("模型包设置已更新"));
+      void loadRuntime();
+    } catch (error: any) {
+      message.error(errorText(error, tr("更新模型包失败")));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const toggleArtifactEnabled = async (bundle: ReIdModelBundle, artifact: ReIdModelArtifact, enabled: boolean) => {
+    setMutatingArtifactId(artifact.id);
+    try {
+      const res = await updateReIdModelArtifact(bundle.id, artifact.id, { enabled });
+      replaceBundleInState(res.bundle);
+      message.success(enabled ? tr("已启用模型文件") : tr("已停用模型文件"));
+      void loadRuntime();
+    } catch (error: any) {
+      message.error(errorText(error, tr("更新模型文件状态失败")));
+    } finally {
+      setMutatingArtifactId(null);
+    }
+  };
+
+  const removeArtifact = (bundle: ReIdModelBundle, artifact: ReIdModelArtifact) => {
+    confirmAction({
+      title: tr("删除模型文件"),
+      objectName: artifact.filename,
+      description: tr("将删除该平台制品文件；若模型包没有其他可用制品，绑定它的追踪算法将降级运行。"),
+      onConfirm: async () => {
+        setMutatingArtifactId(artifact.id);
+        try {
+          const res = await deleteReIdModelArtifact(bundle.id, artifact.id);
+          replaceBundleInState(res.bundle);
+          message.success(tr("模型文件已删除"));
+          void loadRuntime();
+        } catch (error: any) {
+          message.error(errorText(error, tr("删除模型文件失败")));
+        } finally {
+          setMutatingArtifactId(null);
+        }
+      },
+    });
+  };
+
+  const confirmDeleteBundle = (bundle: ReIdModelBundle) => {
+    const algoRefs = bundle.referenced_by?.algorithms || [];
+    const wfRefs = bundle.referenced_by?.workflows || [];
+    const refCount = bundle.reference_count ?? (algoRefs.length + wfRefs.length);
+    const refParts: string[] = [];
+    if (algoRefs.length) {
+      refParts.push(trf("算法：__VAR0__", [algoRefs.map((item) => item.name).join('、')]));
+    }
+    if (wfRefs.length) {
+      refParts.push(trf("工作流：__VAR0__", [wfRefs.map((item) => item.name).join('、')]));
+    }
+    confirmAction({
+      title: refCount > 0 ? tr("强制删除已引用的行人模型") : tr("删除行人模型"),
+      objectName: bundle.name,
+      description: refCount > 0
+        ? trf("当前模型包正被 __VAR0__ 处引用（__VAR1__）。强制删除后，相关追踪节点将降级为纯运动跟踪。", [refCount, refParts.join('；')])
+        : tr("该模型的全部文件会一并删除，使用它的跟踪算法将降级运行。"),
+      onConfirm: async () => {
+        try {
+          await deleteReIdModelBundle(bundle.id, refCount > 0);
+          message.success(tr("模型包已删除"));
+          await load();
+          void loadRuntime();
+        } catch (error: any) {
+          message.error(errorText(error, tr("删除模型包失败")));
+        }
+      },
+    });
   };
 
   const createBundle = async () => {
@@ -365,7 +490,6 @@ const ReIdModelsPage: React.FC = () => {
     try {
       await attachArtifact(artifactBundle.id, artifactSourceMode, artifactFile, values);
       closeArtifact();
-      setValidatedIds((previous) => ({ ...previous, [artifactBundle.id]: false }));
       await load();
       if (artifactSourceMode === 'upload') {
         message.success(tr("模型文件已上传，正在检查是否可用"));
@@ -417,48 +541,145 @@ const ReIdModelsPage: React.FC = () => {
       <Row gutter={[16, 16]}>
         {bundles.map((bundle) => {
           const readiness = runtime?.bundles.find((item) => item.bundle_id === bundle.id);
+          const validationStatus = bundle.validation_status || 'unvalidated';
+          const refCount = bundle.reference_count ?? 0;
+          const algoRefs = bundle.referenced_by?.algorithms || [];
+          const wfRefs = bundle.referenced_by?.workflows || [];
+          const refTooltip = [
+            algoRefs.length ? trf("算法：__VAR0__", [algoRefs.map((r) => r.name).join('、')]) : '',
+            wfRefs.length ? trf("工作流：__VAR0__", [wfRefs.map((r) => r.name).join('、')]) : '',
+          ].filter(Boolean).join('；');
           return (
             <Col xs={24} xl={12} key={bundle.id}>
             <Card className="reid-model-card"
               loading={loading}
-              title={<Space wrap>{bundle.name}{!bundle.enabled ? <Tag>{tr("已停用")}</Tag> : null}<Tag color={validatedIds[bundle.id] ? 'green' : validationErrors[bundle.id] ? 'red' : 'default'}>
-                {validatedIds[bundle.id] ? tr("检查通过") : validationErrors[bundle.id] ? tr("检查失败") : bundle.artifacts.length ? tr("待检查") : tr("待添加文件")}
-              </Tag></Space>}
-              extra={<Space wrap>
-                <Button size="small" disabled={!bundle.artifacts.length || !bundle.enabled}
+              title={<Space wrap size={6}>
+                <span>{bundle.name}</span>
+                {!bundle.enabled ? <Tag>{tr("已停用")}</Tag> : null}
+                <Tag color={validationStatus === 'passed' ? 'success' : validationStatus === 'failed' ? 'error' : 'default'}>
+                  {validationStatus === 'passed'
+                    ? tr("检查通过")
+                    : validationStatus === 'failed'
+                      ? tr("检查失败")
+                      : bundle.artifacts.length ? tr("待检查") : tr("待添加文件")}
+                </Tag>
+                {refCount > 0 ? (
+                  <Tooltip title={refTooltip}>
+                    <Tag color="processing">{trf("已引用 __VAR0__ 处", [refCount])}</Tag>
+                  </Tooltip>
+                ) : null}
+              </Space>}
+              extra={<Space wrap size={6}>
+                <Button size="small" disabled={!bundle.artifacts.some((a) => a.enabled) || !bundle.enabled}
                   loading={validatingId === bundle.id}
                   onClick={() => validateBundle(bundle)}>{tr("检查模型")}</Button>
+                <Button size="small" tone="info" icon={<EditOutlined />} onClick={() => openEdit(bundle)}>
+                  {tr("编辑")}
+                </Button>
                 <Button size="small" icon={<UploadOutlined />} onClick={() => openArtifact(bundle)}>
                   {bundle.artifacts.length ? tr("添加设备版本") : tr("上传模型文件")}
                 </Button>
-                <Button size="small" danger onClick={() => confirmAction({
-                  title: tr("删除行人模型"), objectName: bundle.name,
-                  description: tr("该模型的全部文件会一并删除，使用它的跟踪算法将降级运行。"),
-                  onConfirm: async () => { await deleteReIdModelBundle(bundle.id); await load(); },
-                })}>{tr("删除")}</Button>
+                <Button size="small" tone="danger" onClick={() => confirmDeleteBundle(bundle)}>{tr("删除")}</Button>
               </Space>}
             >
+              {bundle.description ? (
+                <p className="reid-model-card__desc">{bundle.description}</p>
+              ) : null}
               {readiness && !readiness.runtime && bundle.artifacts.length ? (
                 <Alert style={{ marginBottom: 12 }} showIcon type="warning"
                   message={tr("当前设备还不能使用这个模型")} description={readiness.error} />
               ) : null}
-              {validationErrors[bundle.id] ? <Alert style={{ marginBottom: 12 }} showIcon
-                type="error" message={tr("模型检查未通过")} description={validationErrors[bundle.id]} /> : null}
-              <Descriptions size="small" column={2}>
-                <Descriptions.Item label={tr("模型规格")}>{bundle.input_size} · {bundle.embedding_dimension} {tr("维")}</Descriptions.Item>
-                <Descriptions.Item label={tr("模型文件")}>{bundle.artifacts.length} {tr("个")}</Descriptions.Item>
+              {validationStatus === 'failed' && bundle.validation_error ? (
+                <Alert style={{ marginBottom: 12 }} showIcon type="error"
+                  message={tr("最近一次模型检查未通过")} description={bundle.validation_error} />
+              ) : null}
+              <Descriptions size="small" column={2} className="reid-model-card__meta">
+                <Descriptions.Item label={tr("模型规格")}>
+                  <span className="reid-mono">{bundle.input_size} · {bundle.embedding_dimension}D</span>
+                </Descriptions.Item>
+                <Descriptions.Item label={tr("默认阈值")}>
+                  <span className="reid-mono">{Number(bundle.default_similarity_threshold ?? 0.75).toFixed(2)}</span>
+                </Descriptions.Item>
+                <Descriptions.Item label={tr("模型文件")}>
+                  <span className="reid-mono">{bundle.artifacts.length} {tr("个")}</span>
+                </Descriptions.Item>
+                <Descriptions.Item label={tr("最近验证")}>
+                  {bundle.validated_at ? (
+                    <span className="reid-mono">
+                      {bundle.validation_runtime || '-'}
+                      {bundle.last_inference_ms != null ? ` · ${Number(bundle.last_inference_ms).toFixed(1)}ms` : ''}
+                      {' · '}
+                      {new Date(bundle.validated_at).toLocaleString(getDateLocale())}
+                    </span>
+                  ) : (
+                    <span className="reid-muted">{tr("尚未验证")}</span>
+                  )}
+                </Descriptions.Item>
               </Descriptions>
               <List
-                size="small" locale={{ emptyText: tr("还没有模型文件。点击“上传模型文件”继续。") }}
+                size="small"
+                className="reid-artifact-list"
+                locale={{ emptyText: tr("还没有模型文件。点击“上传模型文件”继续。") }}
                 dataSource={bundle.artifacts}
-                renderItem={(item) => <List.Item>
-                  <Space wrap><Tag color="blue">{RUNTIMES.find((runtimeOption) => runtimeOption.value === item.runtime)?.label || item.runtime}</Tag><span>{item.filename}</span>{item.device !== 'any' ? <span>{item.device}</span> : null}</Space>
-                </List.Item>}
+                renderItem={(item) => (
+                  <List.Item
+                    actions={[
+                      <Tooltip key="toggle" title={item.enabled ? tr("停用此平台制品") : tr("启用此平台制品")}>
+                        <Switch
+                          size="small"
+                          checked={item.enabled}
+                          loading={mutatingArtifactId === item.id}
+                          onChange={(checked) => toggleArtifactEnabled(bundle, item, checked)}
+                        />
+                      </Tooltip>,
+                      <Tooltip key="delete" title={tr("删除此模型文件")}>
+                        <Button
+                          size="small"
+                          variant="text"
+                          tone="danger"
+                          iconOnly
+                          icon={<DeleteOutlined />}
+                          aria-label={tr("删除此模型文件")}
+                          disabled={mutatingArtifactId === item.id}
+                          onClick={() => removeArtifact(bundle, item)}
+                        />
+                      </Tooltip>,
+                    ]}
+                  >
+                    <Space wrap size={6}>
+                      <Tag color={item.enabled ? 'blue' : 'default'}>
+                        {RUNTIMES.find((runtimeOption) => runtimeOption.value === item.runtime)?.label || item.runtime}
+                      </Tag>
+                      <span className="reid-artifact-list__filename">{item.filename}</span>
+                      {item.device !== 'any' ? <Tag>{item.device}</Tag> : null}
+                      {item.validation_status === 'passed' ? (
+                        <Tag color="success">
+                          {item.last_inference_ms != null
+                            ? trf("通过 · __VAR0__ms", [Number(item.last_inference_ms).toFixed(1)])
+                            : tr("通过")}
+                        </Tag>
+                      ) : item.validation_status === 'failed' ? (
+                        <Tooltip title={item.validation_error || tr("校验失败")}>
+                          <Tag color="error">{tr("失败")}</Tag>
+                        </Tooltip>
+                      ) : (
+                        <Tag>{tr("待检查")}</Tag>
+                      )}
+                    </Space>
+                  </List.Item>
+                )}
               />
               {(bundle.import_jobs || []).map((job) => (
                 <Alert key={job.id} style={{ marginTop: 8 }} showIcon
                   type={job.status === 'failed' ? 'error' : job.status === 'completed' ? 'success' : 'info'}
-                  message={trf("下载任务 #__VAR0__ · __VAR1__", [job.id, job.status === 'completed' ? tr("已完成") : job.status === 'failed' ? tr("失败") : `进行中 ${job.progress}%`])}
+                  message={trf("下载任务 #__VAR0__ · __VAR1__", [
+                    job.id,
+                    job.status === 'completed'
+                      ? tr("已完成")
+                      : job.status === 'failed'
+                        ? tr("失败")
+                        : trf("进行中 __VAR0__%", [job.progress]),
+                  ])}
                   description={job.error || undefined} />
               ))}
             </Card>
@@ -585,6 +806,57 @@ const ReIdModelsPage: React.FC = () => {
               </Row>
             </>,
           }]} />
+        </Form>
+      </Modal>
+      <Modal
+        title={trf("编辑模型包：__VAR0__", [editingBundle?.name || ''])}
+        open={!!editingBundle}
+        onCancel={closeEdit}
+        onOk={submitEdit}
+        okText={tr("保存设置")}
+        cancelText={tr("取消")}
+        cancelButtonProps={{ disabled: saving }}
+        confirmLoading={saving}
+        maskClosable={!saving}
+        closable={!saving}
+        destroyOnClose
+        width={540}
+      >
+        <Form form={editForm} layout="vertical">
+          <Form.Item name="description" label={tr("备注说明")}>
+            <Input.TextArea rows={2} maxLength={300} placeholder={tr("记录适用场景、导出精度或训练来源")} />
+          </Form.Item>
+          <Row gutter={12}>
+            <Col xs={24} sm={12}>
+              <Form.Item name="default_similarity_threshold" label={tr("默认相似度阈值")}>
+                <InputNumber min={0} max={1} step={0.01} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item name="enabled" label={tr("启用模型包")} valuePropName="checked">
+                <Switch />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Row gutter={12}>
+            <Col xs={24} sm={12}>
+              <Form.Item name="license_name" label={tr("许可证名称")}>
+                <Input />
+              </Form.Item>
+            </Col>
+            <Col xs={24} sm={12}>
+              <Form.Item
+                name="license_url"
+                label={tr("许可证链接")}
+                rules={[{ type: 'url', message: tr("请输入完整链接") }]}
+              >
+                <Input />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item name="commercial_use_allowed" label={tr("已确认允许商用")} valuePropName="checked">
+            <Switch />
+          </Form.Item>
         </Form>
       </Modal>
     </div>

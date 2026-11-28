@@ -23,15 +23,60 @@
 
 ## 工作流配置
 
-1. 上游检测器输出 `person` 框。
-2. 在目标追踪算法中选择 `BoT-SORT ReID` 和已配置的 ReID 模型包。
-3. `reid_memory_seconds` 默认 300 秒，可在 5–3600 秒内调整；超过窗口后重新分配 `track_id`。
-4. 固定机位保持相机运动补偿关闭。机架抖动或少量转动时可启用；镜头突变会清空运动状态，并保留仍在时间窗内的外观候选。
+1. 上游检测器输出目标框（默认 `person`；非客流模式遵循 `label_filter`，`line_count` 模式遵循 `counting_labels`）。
+2. 在目标追踪算法中选择 `BoT-SORT ReID` 和已配置的 ReID 模型包；算法向导会实时展示各模型包在当前主机的就绪状态（已验证 / 待检查 / 平台不兼容）。
+3. 在工作流属性面板中，所有追踪事件（全部轨迹、徘徊、停留、穿越热区、双向客流计数）均支持查看“追踪与 ReID 状态”，并可按节点覆盖 `reid_model_bundle_id`、`appearance_threshold` 和 `reid_memory_seconds`（留空则继承算法默认）。
+4. `reid_memory_seconds` 默认 300 秒，可在 5–3600 秒内调整；超过窗口后重新分配 `track_id`。
+5. 固定机位保持相机运动补偿关闭。机架抖动或少量转动时可启用（优先使用前景掩码稀疏光流估计 2×3 仿射矩阵，角点不足时自动回退相位相关；连续丢帧期间位移会持久化累积到卡尔曼状态）。镜头突变会清空运动状态，并保留仍在时间窗内的外观候选。
 
-`track_id` 只在 `source_id + tracking_session_id` 内唯一。输出 attributes 包含 `reid_status`、`association_method`、`appearance_score`、`reidentified` 和 `reid_model_contract`，但不包含 embedding。
+### 关键追踪与外观关联参数
 
-## 降级和容量
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `appearance_threshold` | `0.75`（或模型包默认） | 外观余弦相似度匹配阈值（Stage 1 门控与 Stage 4 遮挡恢复/重激活） |
+| `appearance_reject_threshold` | `max(0.35, appearance_threshold - 0.20)` | 高 IoU 交叉拒识门控：双方均有特征但相似度低于该值时直接拒绝运动匹配，防止交叉换 ID |
+| `proximity_threshold` | `0.5` | Stage 1 空间近邻最小 IoU 门控 |
+| `feature_ema_alpha` | `0.9` | 轨迹外观 EMA 原型平滑系数 |
+| `feature_gallery_size` | `8` | 每条轨迹保留的高质量外观特征库容量（自动跳过同伴重叠 `peer_iou > 0.35` 或低分帧，防遮挡串染） |
+| `max_center_dist_ratio` | `1.5` | 低帧率 `IoU=0` 场景下按目标高度倍距的兜底续轨上限（同时受 `appearance_reject_threshold` 约束） |
 
-共享推理队列有界。模型不可用、队列过载或 worker 失败时，节点继续用运动和 IoU 输出本地轨迹，并设置 `reid_status=degraded` 与 `reid_degraded_reason`，不会沿用未经确认的旧身份。
+`track_id` 只在 `source_id + tracking_session_id` 内唯一。输出 attributes 包含 `reid_status`（`active`/`recovered`/`reactivated`/`degraded`）、`association_method`、`appearance_score`、`reidentified`、`continuous_dwell_seconds`、`reentry_count` 和 `reid_model_contract`，但不包含 embedding。离场重激活时会自动重置轨迹历史段，防止在客流计数或停留/徘徊事件中跨画面虚构连线。
 
-容量验收基线为 8 路 1080p、每路 2 FPS、每帧最多 30 人。现场验证应同时报告 HOTA、IDF1、ID switches、重激活准确率和错误合并率；不能只以单张图片的 ReID 排名指标替代视频验收。
+## 降级、运维与可观测性
+
+- **持久化校验与制品运维**：模型包试运行结果（状态、验证时间、运行后端、推理耗时 ms 与错误信息）会持久化到数据库；支持模型包编辑、单平台制品启停/删除；删除仍被算法或工作流引用的模型包时会返回 `409 Conflict` 并在前端列出引用对象（支持确认强制删除）。
+- **自动退避重连与优雅降级**：共享推理队列有界；若推理 Worker 启动晚于工作流或瞬时不可用，节点会先降级为运动/IoU 跟踪并标记 `reid_status=degraded` 与 `reid_degraded_reason`，同时按 `5s → 15s → 30s → 60s` 指数退避自动恢复，不会永久锁死在降级态。
+- **端到端遥测**：每帧 `metadata.reid_telemetry`、工作流视频测试 `video_summary.tracking_summary` 以及告警 `window_stats.reid_summary` 均展示唯一轨迹数、外观/运动匹配、遮挡恢复、离场重激活、交叉拒识、降级占比及平均/P95 ReID 推理耗时。
+
+## 离线评测与跨平台一致性验收
+
+容量验收基线为 8 路 1080p、每路 2 FPS、每帧最多 30 人（`480 crops/s`）。现场验证应同时报告 HOTA、IDF1、ID switches、重激活准确率和错误合并率；不能只以单张图片的 ReID 排名指标替代视频验收。
+
+### 1. 离线视频 / MOT 追踪评测（`scripts/eval_reid_tracking.py`）
+
+```bash
+# 确定性合成基准（覆盖遮挡、交叉与离场再入，对比 ByteTrack / IoU）
+PYTHONPATH=. python3 scripts/eval_reid_tracking.py \
+  --synthetic-reid --compare bytetrack,iou \
+  --output-json /tmp/reid_eval.json --output-md /tmp/reid_eval.md
+
+# MOTChallenge 标注 + 真实视频与 ONNX/RKNN 模型评测，并执行 CI 门禁
+PYTHONPATH=. python3 scripts/eval_reid_tracking.py \
+  --gt /path/to/gt.txt --det /path/to/det.txt \
+  --video /path/to/video.mp4 --reid-model /path/to/osnet_x0_25.onnx \
+  --compare bytetrack --assert-gates /path/to/gates.json
+```
+
+### 2. 跨平台精度一致度与吞吐压测（`scripts/verify_reid_parity.py`）
+
+```bash
+# 对比参考 FP32 ONNX 与 TensorRT / RKNN 制品的余弦一致度、Top-1 排名一致率及吞吐
+PYTHONPATH=. python3 scripts/verify_reid_parity.py \
+  --reference onnxruntime:/path/to/osnet_fp32.onnx \
+  --candidate tensorrt:/path/to/osnet_fp16.onnx \
+  --candidate rknn:/path/to/osnet_int8.rknn \
+  --crops-dir /path/to/golden_person_crops \
+  --batch-sizes 1,4,8,16,30 --target-crops-per-sec 480 \
+  --enforce-throughput --output-md /tmp/reid_parity.md
+```
+

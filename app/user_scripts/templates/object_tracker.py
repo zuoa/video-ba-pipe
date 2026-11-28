@@ -6,7 +6,8 @@ filters by a built-in event (loiter / stay / region cross).
 
 from collections import deque
 import math
-from typing import Any, Dict, List, Optional
+import time
+from typing import Any, Dict, List, Optional, Sequence
 import uuid
 
 import numpy as np
@@ -167,7 +168,7 @@ SCRIPT_METADATA = {
             "min": 0.05,
             "max": 1.0,
             "step": 0.05,
-            "visible_when": {"backend": "bytetrack"},
+            "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
         },
         "track_low_thresh": {
             "type": "float",
@@ -176,7 +177,7 @@ SCRIPT_METADATA = {
             "min": 0.0,
             "max": 0.9,
             "step": 0.05,
-            "visible_when": {"backend": "bytetrack"},
+            "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
             "description": "用低分框救回被遮挡轨迹",
         },
         "new_track_thresh": {
@@ -186,17 +187,66 @@ SCRIPT_METADATA = {
             "min": 0.05,
             "max": 1.0,
             "step": 0.05,
-            "visible_when": {"backend": "bytetrack"},
+            "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
         },
         "match_thresh": {
             "type": "float",
-            "label": "ByteTrack 关联阈值",
+            "label": "关联代价阈值",
             "default": 0.8,
             "min": 0.1,
             "max": 0.95,
             "step": 0.05,
-            "visible_when": {"backend": "bytetrack"},
+            "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
             "description": "原文是 1-IoU 代价上限，0.8 约等于 IoU ≥ 0.2",
+        },
+        "proximity_threshold": {
+            "type": "float",
+            "label": "空间邻近 IoU 门控",
+            "default": 0.2,
+            "min": 0.05,
+            "max": 0.9,
+            "step": 0.05,
+            "visible_when": {"backend": "botsort_reid"},
+            "description": "活跃轨迹第一阶段关联所需的最低 IoU",
+        },
+        "appearance_reject_threshold": {
+            "type": "float",
+            "label": "交叉外观拒识阈值",
+            "min": 0.0,
+            "max": 1.0,
+            "step": 0.01,
+            "visible_when": {"backend": "botsort_reid"},
+            "description": "留空自动取（外观相似度阈值 - 0.20）；高 IoU 重叠且相似度低于该值时拒绝匹配防止换 ID",
+        },
+        "feature_ema_alpha": {
+            "type": "float",
+            "label": "特征平滑系数 (EMA)",
+            "default": 0.9,
+            "min": 0.5,
+            "max": 0.99,
+            "step": 0.01,
+            "visible_when": {"backend": "botsort_reid"},
+            "description": "越大越稳定，越小对姿态/光照变化适应更快",
+        },
+        "feature_gallery_size": {
+            "type": "int",
+            "label": "单轨迹特征库容量",
+            "default": 8,
+            "min": 1,
+            "max": 32,
+            "step": 1,
+            "visible_when": {"backend": "botsort_reid"},
+            "description": "保留高质量多视角外观特征数，用于遮挡恢复与离场再入匹配",
+        },
+        "max_center_dist_ratio": {
+            "type": "float",
+            "label": "低帧率中心距离回退比例",
+            "default": 0.0,
+            "min": 0.0,
+            "max": 5.0,
+            "step": 0.1,
+            "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
+            "description": "0 表示关闭；低帧率零 IoU 步长场景可设为 1.0–2.0（框高倍数）",
         },
         "min_dwell_seconds": {
             "type": "float",
@@ -320,15 +370,50 @@ def _tracker_kwargs(config: dict) -> Dict[str, Any]:
         ("new_track_thresh", float),
         ("match_thresh", float),
         ("appearance_threshold", float),
+        ("appearance_reject_threshold", float),
         ("proximity_threshold", float),
         ("reid_memory_seconds", float),
         ("feature_ema_alpha", float),
+        ("feature_gallery_size", int),
+        ("occlusion_iou_thresh", float),
+        ("feature_update_min_conf", float),
         ("max_center_dist_ratio", float),
     ):
         value = _optional_number(config, key, cast)
         if value is not None:
             kwargs[key] = value
     return kwargs
+
+
+_REID_RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0, 60.0)
+
+
+def _init_reid_backend(config: dict):
+    """Attempt to initialize the ReID backend for a botsort_reid node."""
+    bundle_raw = config.get("reid_model_bundle_id")
+    if bundle_raw in (None, ""):
+        return None, "runtime_unavailable:ValueError:missing_reid_model_bundle_id", None, None
+    try:
+        from app.core.database_models import ReIdModelBundle
+        from app.core.reid_inference import create_reid_backend
+
+        bundle_id = int(bundle_raw)
+        bundle = ReIdModelBundle.get_by_id(bundle_id)
+        if not getattr(bundle, "enabled", True):
+            return None, "runtime_unavailable:ValueError:reid_bundle_disabled", None, None
+        reid_backend = create_reid_backend(
+            bundle,
+            str(config.get("reid_backend") or "auto"),
+            config,
+        )
+        return (
+            reid_backend,
+            None,
+            bundle.contract_id,
+            float(bundle.default_similarity_threshold),
+        )
+    except Exception as exc:
+        return None, f"runtime_unavailable:{type(exc).__name__}:{exc}", None, None
 
 
 def _identity_key(config: dict, frame_width: Optional[int], frame_height: Optional[int]):
@@ -340,9 +425,10 @@ def _identity_key(config: dict, frame_width: Optional[int], frame_height: Option
 
 
 def _estimate_camera_motion(frame_rgb: np.ndarray, state: dict):
-    """Estimate global translation on a small grayscale frame."""
+    """Estimate background camera motion (2x3 affine via masked LK optical flow, fallback phaseCorrelate)."""
     from app.core.cv2_compat import cv2
 
+    foreground_boxes = state.pop("_foreground_boxes", None)
     if frame_rgb is None or getattr(frame_rgb, "ndim", 0) != 3:
         return (0.0, 0.0), False
     height, width = frame_rgb.shape[:2]
@@ -350,12 +436,65 @@ def _estimate_camera_motion(frame_rgb: np.ndarray, state: dict):
     scale = target_width / max(1, width)
     target_height = max(1, int(round(height * scale)))
     small = cv2.resize(frame_rgb, (target_width, target_height), interpolation=cv2.INTER_AREA)
-    gray = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY).astype(np.float32)
-    previous = state.get("camera_motion_frame")
-    state["camera_motion_frame"] = gray
-    if previous is None or previous.shape != gray.shape:
+    gray_u8 = cv2.cvtColor(small, cv2.COLOR_RGB2GRAY)
+    gray_f32 = gray_u8.astype(np.float32)
+    previous_f32 = state.get("camera_motion_frame")
+    previous_u8 = state.get("camera_motion_frame_u8")
+    state["camera_motion_frame"] = gray_f32
+    state["camera_motion_frame_u8"] = gray_u8
+    if previous_f32 is None or previous_f32.shape != gray_f32.shape:
         return (0.0, 0.0), False
-    (dx, dy), response = cv2.phaseCorrelate(previous, gray)
+
+    # Try masked sparse Lucas-Kanade affine estimation first when OpenCV supports it.
+    if (
+        previous_u8 is not None
+        and previous_u8.shape == gray_u8.shape
+        and hasattr(cv2, "goodFeaturesToTrack")
+        and hasattr(cv2, "calcOpticalFlowPyrLK")
+        and hasattr(cv2, "estimateAffinePartial2D")
+    ):
+        try:
+            mask = np.full(gray_u8.shape, 255, dtype=np.uint8)
+            for box in foreground_boxes or ():
+                if not isinstance(box, (list, tuple)) or len(box) < 4:
+                    continue
+                x1 = max(0, int(math.floor(float(box[0]) * scale)))
+                y1 = max(0, int(math.floor(float(box[1]) * scale)))
+                x2 = min(target_width, int(math.ceil(float(box[2]) * scale)))
+                y2 = min(target_height, int(math.ceil(float(box[3]) * scale)))
+                if x2 > x1 and y2 > y1:
+                    mask[y1:y2, x1:x2] = 0
+            pts_prev = cv2.goodFeaturesToTrack(
+                previous_u8, maxCorners=160, qualityLevel=0.01, minDistance=8, mask=mask
+            )
+            if pts_prev is not None and len(pts_prev) >= 12:
+                pts_next, status, _ = cv2.calcOpticalFlowPyrLK(previous_u8, gray_u8, pts_prev, None)
+                if pts_next is not None and status is not None:
+                    valid = status.reshape(-1) == 1
+                    p0 = pts_prev[valid].reshape(-1, 2)
+                    p1 = pts_next[valid].reshape(-1, 2)
+                    if len(p0) >= 12:
+                        affine, inliers = cv2.estimateAffinePartial2D(
+                            p0, p1, method=cv2.RANSAC, ransacReprojThreshold=3.0
+                        )
+                        if affine is not None and inliers is not None and np.all(np.isfinite(affine)):
+                            inlier_ratio = float(np.sum(inliers)) / max(1, len(p0))
+                            dx_small = float(affine[0, 2])
+                            dy_small = float(affine[1, 2])
+                            if (
+                                inlier_ratio < 0.25
+                                or abs(dx_small) > target_width * 0.25
+                                or abs(dy_small) > target_height * 0.25
+                            ):
+                                return (0.0, 0.0), True
+                            full_affine = affine.astype(np.float64, copy=True)
+                            full_affine[0, 2] /= scale
+                            full_affine[1, 2] /= scale
+                            return full_affine, False
+        except Exception:
+            pass
+
+    (dx, dy), response = cv2.phaseCorrelate(previous_f32, gray_f32)
     scene_cut = (
         not np.isfinite(dx) or not np.isfinite(dy) or response < 0.05
         or abs(dx) > target_width * 0.25 or abs(dy) > target_height * 0.25
@@ -376,23 +515,14 @@ def init(config: dict) -> Dict[str, Any]:
     reid_backend = None
     reid_error = None
     reid_contract = None
+    reid_retry_count = 0
+    reid_next_retry_ts = 0.0
     if backend.strip().lower() in {"botsort_reid", "botsort", "reid"}:
-        try:
-            from app.core.database_models import ReIdModelBundle
-            from app.core.reid_inference import create_reid_backend
-
-            bundle_id = int(config.get("reid_model_bundle_id"))
-            bundle = ReIdModelBundle.get_by_id(bundle_id)
-            if "appearance_threshold" not in kwargs:
-                kwargs["appearance_threshold"] = float(bundle.default_similarity_threshold)
-            reid_backend = create_reid_backend(
-                bundle,
-                str(config.get("reid_backend") or "auto"),
-                config,
-            )
-            reid_contract = bundle.contract_id
-        except Exception as exc:
-            reid_error = f"runtime_unavailable:{type(exc).__name__}:{exc}"
+        reid_backend, reid_error, reid_contract, default_thresh = _init_reid_backend(config)
+        if default_thresh is not None and "appearance_threshold" not in kwargs:
+            kwargs["appearance_threshold"] = default_thresh
+        if reid_backend is None and config.get("reid_model_bundle_id") not in (None, ""):
+            reid_next_retry_ts = time.monotonic() + _REID_RETRY_BACKOFF_SECONDS[0]
     tracker = create_tracker(backend, **kwargs)
     return {
         "tracker": tracker,
@@ -402,8 +532,11 @@ def init(config: dict) -> Dict[str, Any]:
         "reid_backend": reid_backend,
         "reid_error": reid_error,
         "reid_contract": reid_contract,
+        "reid_retry_count": reid_retry_count,
+        "reid_next_retry_ts": reid_next_retry_ts,
         "tracking_session_id": uuid.uuid4().hex,
         "camera_motion_frame": None,
+        "camera_motion_frame_u8": None,
         "line_settings": counting_settings,
     }
 
@@ -481,28 +614,82 @@ def process(
     backend = state.get("backend") or getattr(state["tracker"], "backend", "iou")
     degraded_reason = None
     scene_cut = False
+    reid_candidates_count = 0
+    reid_extracted_count = 0
+    reid_crop_rejected = 0
+    reid_crop_rejected_reasons: Dict[str, int] = {}
+    reid_inference_ms: Optional[float] = None
     if backend == "botsort_reid":
         reid_backend = state.get("reid_backend")
         degraded_reason = state.get("reid_error")
-        if counting and settings is not None:
-            candidates = [
-                (index, det) for index, det in enumerate(detections)
-                if matches_counting_label(det, settings.labels)
-                and isinstance(det.get("box") or det.get("bbox"), (list, tuple))
-            ]
-        else:
-            candidates = [
-                (index, det) for index, det in enumerate(detections)
-                if str(det.get("label") or det.get("label_name") or "").lower() == "person"
-                and isinstance(det.get("box") or det.get("bbox"), (list, tuple))
-            ]
+        if (
+            reid_backend is None
+            and config.get("reid_model_bundle_id") not in (None, "")
+            and time.monotonic() >= float(state.get("reid_next_retry_ts") or 0.0)
+        ):
+            new_backend, new_error, new_contract, default_thresh = _init_reid_backend(config)
+            if new_backend is not None:
+                state["reid_backend"] = new_backend
+                state["reid_error"] = None
+                state["reid_contract"] = new_contract
+                state["reid_retry_count"] = 0
+                state["reid_next_retry_ts"] = 0.0
+                if (
+                    default_thresh is not None
+                    and _optional_number(config, "appearance_threshold", float) is None
+                    and hasattr(state["tracker"], "appearance_threshold")
+                ):
+                    state["tracker"].appearance_threshold = float(default_thresh)
+                reid_backend = new_backend
+                degraded_reason = None
+            else:
+                retry_count = int(state.get("reid_retry_count", 0)) + 1
+                backoff_idx = min(retry_count, len(_REID_RETRY_BACKOFF_SECONDS) - 1)
+                state["reid_retry_count"] = retry_count
+                state["reid_next_retry_ts"] = time.monotonic() + _REID_RETRY_BACKOFF_SECONDS[backoff_idx]
+                state["reid_error"] = new_error or degraded_reason
+                degraded_reason = state["reid_error"]
+
+        raw_high = getattr(state["tracker"], "track_high_thresh", 0.5)
+        high_thresh = (
+            float(raw_high)
+            if isinstance(raw_high, (int, float)) and math.isfinite(raw_high)
+            else 0.5
+        )
+        tracker_labels = getattr(state["tracker"], "label_filter", None)
+        allowed_labels = (
+            {str(item).strip().lower() for item in tracker_labels if str(item).strip()}
+            if isinstance(tracker_labels, (list, tuple, set)) and tracker_labels
+            else {"person"}
+        )
+        candidates = []
+        for index, det in enumerate(detections):
+            if not isinstance(det.get("box") or det.get("bbox"), (list, tuple)):
+                continue
+            score = float(det.get("confidence", det.get("score", 1.0)) or 0.0)
+            if score < high_thresh:
+                continue
+            if counting and settings is not None:
+                if not matches_counting_label(det, settings.labels):
+                    continue
+            else:
+                label_val = str(det.get("label") or det.get("label_name") or "").strip().lower()
+                if allowed_labels and label_val not in allowed_labels:
+                    continue
+            candidates.append((index, det))
+        reid_candidates_count = len(candidates)
+
         if reid_backend is not None and candidates:
             try:
                 inference_frame = frame_rgb if frame_rgb is not None else frame
+                t_start = time.monotonic()
                 response = reid_backend.infer(
                     inference_frame,
                     [(det.get("box") or det.get("bbox")) for _, det in candidates],
                 )
+                elapsed_ms = (time.monotonic() - t_start) * 1000.0
+                resp_meta = response.get("metadata") or {}
+                reid_inference_ms = float(resp_meta.get("inference_time_ms") or elapsed_ms)
                 by_candidate = {
                     int(item["index"]): item.get("embedding")
                     for item in response.get("details") or []
@@ -510,18 +697,20 @@ def process(
                 }
                 rejected_by_candidate = {
                     int(item["index"]): item.get("reason") or "crop_not_eligible"
-                    for item in (response.get("metadata") or {}).get("rejected") or []
+                    for item in resp_meta.get("rejected") or []
                     if item.get("index") is not None
                 }
+                reid_extracted_count = len(by_candidate)
+                reid_crop_rejected = len(rejected_by_candidate)
+                for reason_key in rejected_by_candidate.values():
+                    reid_crop_rejected_reasons[reason_key] = reid_crop_rejected_reasons.get(reason_key, 0) + 1
                 for candidate_index, (detection_index, _det) in enumerate(candidates):
                     detections[detection_index] = dict(detections[detection_index])
                     if candidate_index in by_candidate:
                         detections[detection_index]["_reid_embedding"] = by_candidate[candidate_index]
                     elif candidate_index in rejected_by_candidate:
                         detections[detection_index]["_reid_rejected_reason"] = rejected_by_candidate[candidate_index]
-                state["reid_contract"] = (
-                    response.get("metadata") or {}
-                ).get("model_contract") or state.get("reid_contract")
+                state["reid_contract"] = resp_meta.get("model_contract") or state.get("reid_contract")
                 degraded_reason = None
             except Exception as exc:
                 try:
@@ -534,9 +723,15 @@ def process(
             degraded_reason = degraded_reason or "runtime_unavailable"
         camera_motion = (0.0, 0.0)
         if bool(config.get("camera_motion_compensation", False)):
+            state["_foreground_boxes"] = [
+                (det.get("box") or det.get("bbox"))
+                for det in detections
+                if isinstance(det.get("box") or det.get("bbox"), (list, tuple))
+            ]
             camera_motion, scene_cut = _estimate_camera_motion(
                 frame_rgb if frame_rgb is not None else frame, state
             )
+            state.pop("_foreground_boxes", None)
             if scene_cut and hasattr(state["tracker"], "handle_scene_cut"):
                 state["tracker"].handle_scene_cut(clock_ts or 0.0)
                 state["event"]["tracks"].clear()
@@ -547,11 +742,27 @@ def process(
     else:
         tracks = state["tracker"].update(detections, timestamp=clock_ts)
     tracked = [track.to_detection(backend) for track in tracks]
+    reid_telemetry = None
     if backend == "botsort_reid":
         for detection in tracked:
             attributes = dict(detection.get("attributes") or {})
             attributes["reid_model_contract"] = state.get("reid_contract")
             detection["attributes"] = attributes
+        raw_metrics = (
+            state["tracker"].last_frame_metrics()
+            if hasattr(state["tracker"], "last_frame_metrics")
+            else None
+        )
+        tracker_metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
+        reid_telemetry = {
+            **tracker_metrics,
+            "reid_candidates": reid_candidates_count,
+            "reid_extracted": reid_extracted_count,
+            "reid_crop_rejected": reid_crop_rejected,
+            "reid_crop_rejected_reasons": reid_crop_rejected_reasons,
+            "reid_inference_ms": round(reid_inference_ms, 2) if reid_inference_ms is not None else None,
+            "scene_cut": bool(scene_cut),
+        }
     if counting:
         box_histories = {}
         for track in tracks:
@@ -592,18 +803,21 @@ def process(
             tracked, config=config, state=state["event"], timestamp=frame_timestamp,
             roi_regions=roi_regions, frame_width=width, frame_height=height,
         )
+    metadata_payload = {
+        "backend": backend,
+        "tracking_session_id": state.get("tracking_session_id"),
+        "reid_model_contract": state.get("reid_contract"),
+        "reid_degraded_reason": degraded_reason,
+        "camera_motion_compensation": bool(config.get("camera_motion_compensation", False)),
+        "track_count": len(tracks),
+        **event_meta,
+        "upstream_count": len(detections),
+    }
+    if reid_telemetry is not None:
+        metadata_payload["reid_telemetry"] = reid_telemetry
     return build_result(
         emitted,
-        metadata={
-            "backend": backend,
-            "tracking_session_id": state.get("tracking_session_id"),
-            "reid_model_contract": state.get("reid_contract"),
-            "reid_degraded_reason": degraded_reason,
-            "camera_motion_compensation": bool(config.get("camera_motion_compensation", False)),
-            "track_count": len(tracks),
-            **event_meta,
-            "upstream_count": len(detections),
-        },
+        metadata=metadata_payload,
     )
 
 

@@ -1,7 +1,7 @@
 import { getDateLocale } from '@/i18n/tr';
 import { tr, trf } from '@/i18n/tr';
 import React, { useEffect, useState } from 'react';
-import { Image, Space, Typography } from 'antd';
+import { Image, Space, Tag, Typography } from 'antd';
 import Button from '@/components/common/AppButton';
 import {
   LeftOutlined,
@@ -169,9 +169,38 @@ const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
   const task = tasks.find(t => t.id === alert.task_id);
   const taskName = task?.name || trf("任务 #__VAR0__", [alert.task_id]);
   const alertTypeConfig = getAlertTypeConfig(alert.alert_type);
-  const windowStats = safeParseJson<Partial<WindowStats>>(alert.window_stats, {});
+  const windowStats = safeParseJson<Partial<WindowStats> & {
+    reid_summary?: {
+      backend?: string;
+      reid_status?: string;
+      degraded_reason?: string | null;
+      model_contract?: string | null;
+      reactivated_count?: number;
+      recovered_count?: number;
+      track_ids?: number[];
+    };
+    tracking_summary?: Array<{
+      node_id: string;
+      node_name: string;
+      backend?: string;
+      unique_track_ids?: number;
+      appearance_matches?: number;
+      motion_matches?: number;
+      occlusion_recoveries?: number;
+      reactivations?: number;
+      rejected_overlaps?: number;
+      degraded_frames?: number;
+      degraded_ratio?: number;
+      avg_reid_inference_ms?: number | null;
+    }>;
+  }>(alert.window_stats, {});
   const detectionImages = safeParseJson<DetectionImage[]>(alert.detection_images, []);
-  const hasWindowStats = Object.keys(windowStats).length > 0;
+  const hasWindowStats =
+    typeof windowStats.detection_count === 'number'
+    || typeof windowStats.total_count === 'number'
+    || typeof windowStats.max_consecutive === 'number';
+  const reidSummary = windowStats.reid_summary;
+  const trackingSummaryList = Array.isArray(windowStats.tracking_summary) ? windowStats.tracking_summary : [];
 
   const computedRatio = typeof windowStats.detection_ratio === 'number'
     ? windowStats.detection_ratio * 100
@@ -412,6 +441,95 @@ const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
                 <strong className="alertDetail__statValue">{windowStats.max_consecutive || 0}</strong>
               </div>
             </div>
+          </section>
+        )}
+
+        {(reidSummary || trackingSummaryList.length > 0) && (
+          <section className="alertDetail__panel">
+            <div className="alertDetail__panelHeader">
+              <div className="alertDetail__panelTitle">
+                <BarChartOutlined />
+                <span>{tr("追踪与 ReID 状态")}</span>
+              </div>
+              <Text type="secondary">{tr("记录告警或测试期间的外观重识别、重激活与降级遥测")}</Text>
+            </div>
+
+            {reidSummary && (
+              <div style={{ marginBottom: trackingSummaryList.length > 0 ? 12 : 0 }}>
+                <Space wrap size={6} style={{ marginBottom: 10 }}>
+                  <Tag color="cyan">{reidSummary.backend || 'botsort_reid'}</Tag>
+                  <Tag
+                    color={
+                      reidSummary.reid_status === 'degraded'
+                        ? 'warning'
+                        : reidSummary.reid_status === 'reactivated' || reidSummary.reid_status === 'recovered'
+                          ? 'success'
+                          : 'processing'
+                    }
+                  >
+                    {reidSummary.reid_status === 'degraded'
+                      ? tr("ReID 已降级")
+                      : reidSummary.reid_status === 'reactivated'
+                        ? tr("含离场重激活")
+                        : reidSummary.reid_status === 'recovered'
+                          ? tr("含遮挡恢复")
+                          : tr("ReID 正常")}
+                  </Tag>
+                  {reidSummary.model_contract && <Tag>{reidSummary.model_contract}</Tag>}
+                  {reidSummary.degraded_reason && (
+                    <Tag color="warning">{trf("原因：__VAR0__", [reidSummary.degraded_reason])}</Tag>
+                  )}
+                </Space>
+                <div className="alertDetail__statsGrid">
+                  <div className="alertDetail__statCard">
+                    <span className="alertDetail__statLabel">{tr("离场重激活")}</span>
+                    <strong className="alertDetail__statValue">{reidSummary.reactivated_count || 0}</strong>
+                  </div>
+                  <div className="alertDetail__statCard">
+                    <span className="alertDetail__statLabel">{tr("遮挡恢复")}</span>
+                    <strong className="alertDetail__statValue">{reidSummary.recovered_count || 0}</strong>
+                  </div>
+                  <div className="alertDetail__statCard">
+                    <span className="alertDetail__statLabel">{tr("涉及轨迹 ID")}</span>
+                    <strong className="alertDetail__statValue">
+                      {reidSummary.track_ids?.length ? reidSummary.track_ids.map((id) => `#${id}`).join(', ') : '-'}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {trackingSummaryList.map((item) => (
+              <div key={item.node_id} style={{ marginTop: 8 }}>
+                <Space wrap size={6} style={{ marginBottom: 8 }}>
+                  <strong>{item.node_name}</strong>
+                  {item.backend && <Tag color={item.backend === 'botsort_reid' ? 'cyan' : 'default'}>{item.backend}</Tag>}
+                  {(item.degraded_frames || 0) > 0 && (
+                    <Tag color="warning">
+                      {trf("降级 __VAR0__% (__VAR1__ 帧)", [Math.round((item.degraded_ratio || 0) * 100), item.degraded_frames || 0])}
+                    </Tag>
+                  )}
+                </Space>
+                <div className="alertDetail__statsGrid">
+                  <div className="alertDetail__statCard">
+                    <span className="alertDetail__statLabel">{tr("唯一轨迹")}</span>
+                    <strong className="alertDetail__statValue">{item.unique_track_ids || 0}</strong>
+                  </div>
+                  <div className="alertDetail__statCard">
+                    <span className="alertDetail__statLabel">{tr("外观 / 运动匹配")}</span>
+                    <strong className="alertDetail__statValue">
+                      {item.appearance_matches || 0} / {item.motion_matches || 0}
+                    </strong>
+                  </div>
+                  <div className="alertDetail__statCard">
+                    <span className="alertDetail__statLabel">{tr("恢复 / 重激活 / 拒识")}</span>
+                    <strong className="alertDetail__statValue">
+                      {item.occlusion_recoveries || 0} / {item.reactivations || 0} / {item.rejected_overlaps || 0}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+            ))}
           </section>
         )}
 

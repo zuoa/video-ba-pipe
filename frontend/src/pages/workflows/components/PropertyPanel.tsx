@@ -1,6 +1,6 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useState, useEffect, useRef } from 'react';
-import { useParams } from 'umi';
+import { useNavigate, useParams } from 'umi';
 import { Alert, Form, Input, Select, Tabs, Space, Tag, Switch, InputNumber, Typography, List, message } from 'antd';
 import Button from '@/components/common/AppButton';
 import AppEmptyState from '@/components/common/AppEmptyState';
@@ -23,7 +23,13 @@ import ROIDrawer, { getROIAnchorLabel, ROIRegion } from './ROIDrawer';
 import PeopleCountingControls from './PeopleCountingControls';
 import TimeScheduleEditor from './TimeScheduleEditor';
 import HttpConditionBuilder from './HttpConditionBuilder';
-import { testHttpRequest } from '@/services/api';
+import {
+  getReIdModelBundles,
+  getReIdRuntime,
+  testHttpRequest,
+  type ReIdModelBundle,
+  type ReIdRuntimeStatus,
+} from '@/services/api';
 import {
   createDefaultWeeklySchedule,
   normalizeWeeklySchedule,
@@ -251,6 +257,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
   onUpdate,
   onDelete,
 }) => {
+  const navigate = useNavigate();
   const { id: workflowIdParam } = useParams<{ id?: string }>();
   const [form] = Form.useForm();
   const [activeTab, setActiveTab] = useState('basic');
@@ -258,6 +265,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
   const [roiDrawerVisible, setRoiDrawerVisible] = useState(false);
   const [httpTesting, setHttpTesting] = useState(false);
   const [httpTestResult, setHttpTestResult] = useState<any>(null);
+  const [reidBundles, setReIdBundles] = useState<ReIdModelBundle[]>([]);
+  const [reidRuntime, setReIdRuntime] = useState<ReIdRuntimeStatus | null>(null);
+  const reidLoadedRef = useRef(false);
   const vlConfigReady = Boolean(vlConfig?.has_required_fields);
   const selectedAlgorithm = algorithms.find((item) => String(item.id) === String(node?.data?.dataId ?? node?.data?.algorithmId));
   const selectedAlgorithmType = node?.data?.algorithmType || selectedAlgorithm?.algorithm_type || 'script';
@@ -278,6 +288,18 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
     setHttpTesting(false);
     setHttpTestResult(null);
   }, [node?.id]);
+
+  useEffect(() => {
+    if (!isTrackerEventAlgorithm || reidLoadedRef.current) return;
+    reidLoadedRef.current = true;
+    Promise.all([
+      getReIdModelBundles().catch(() => ({ bundles: [] })),
+      getReIdRuntime().catch(() => null),
+    ]).then(([bundlesRes, runtimeRes]) => {
+      setReIdBundles(bundlesRes?.bundles || []);
+      setReIdRuntime(runtimeRes);
+    });
+  }, [isTrackerEventAlgorithm]);
 
   console.log('Available videoSources:', videoSources);
   console.log('onUpdate 函数:', onUpdate);
@@ -600,7 +622,13 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
           config.upstream_class_filter = values.upstreamClassFilter || [];
         }
         if (isTrackerEventAlgorithm) {
-          Object.assign(config, trackerEventConfigFromForm(values));
+          const trackerPatch = trackerEventConfigFromForm(values);
+          Object.assign(config, trackerPatch);
+          for (const optionalKey of ['reid_model_bundle_id', 'appearance_threshold', 'reid_memory_seconds'] as const) {
+            if (config[optionalKey] === undefined || config[optionalKey] === null || config[optionalKey] === '') {
+              delete config[optionalKey];
+            }
+          }
         }
 
         updatedData.algorithmType = selectedAlgorithmType;
@@ -634,6 +662,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         delete updatedData.reentryCooldownSeconds;
         delete updatedData.maxStepHeightRatio;
         delete updatedData.maxCenterDistRatio;
+        delete updatedData.reidModelBundleId;
+        delete updatedData.reidAppearanceThreshold;
+        delete updatedData.reidMemorySeconds;
       } else if (nodeType === 'externalApi' || nodeType === 'external_api') {
         const selectedApi = externalApis.find(item => String(item.id) === String(values.externalApiId));
         const config = { ...(node.data?.config || {}) };
@@ -1308,7 +1339,6 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                           ?? getAlgorithmDefaultConfidence(detectorAlgorithm);
                         const trackerConfig = parseAlgorithmScriptConfig(selectedAlgorithm);
                         const low = node.data?.config?.track_low_thresh ?? trackerConfig.track_low_thresh ?? 0.1;
-                        const reidBundle = node.data?.config?.reid_model_bundle_id ?? trackerConfig.reid_model_bundle_id;
                         const source = nodes.find(item => ['source', 'videoSource'].includes(item.data?.type || item.type));
                         const sourceId = Number(source?.data?.videoSourceId ?? source?.data?.dataId) || undefined;
                         const regions = findDetectionRegions(detector, nodes, edges);
@@ -1338,8 +1368,6 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                                 <>
                                   {getValue('countingBackend') !== 'iou' && Number(threshold) > Number(low)
                                     && <Alert type="warning" showIcon message={tr("检测置信度高于低分续轨阈值，部分低分行人框无法用于续轨")} />}
-                                  {getValue('countingBackend') === 'botsort_reid' && !reidBundle
-                                    && <Alert type="warning" showIcon message={tr("请在追踪算法配置中选择 ReID 模型包")} />}
                                 </>
                               )}
                             </Form.Item>
@@ -1432,6 +1460,172 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                         );
                       }
                       return null;
+                    }}
+                  </Form.Item>
+
+                  <Form.Item
+                    noStyle
+                    shouldUpdate={(previous, current) =>
+                      previous.trackEvent !== current.trackEvent
+                      || previous.countingBackend !== current.countingBackend
+                      || previous.reidModelBundleId !== current.reidModelBundleId
+                    }
+                  >
+                    {({ getFieldValue: getValue }) => {
+                      const algoScriptConfig = parseAlgorithmScriptConfig(selectedAlgorithm);
+                      const activeEvent = getValue('trackEvent') || 'none';
+                      const effectiveBackend =
+                        activeEvent === 'line_count'
+                          ? (getValue('countingBackend') || algoScriptConfig.backend || 'bytetrack')
+                          : (node.data?.config?.backend || algoScriptConfig.backend || 'bytetrack');
+                      const nodeOverrideBundleId = getValue('reidModelBundleId');
+                      const algoDefaultBundleId = algoScriptConfig.reid_model_bundle_id;
+                      const effectiveBundleId = nodeOverrideBundleId ?? algoDefaultBundleId;
+                      const effectiveBundle = effectiveBundleId
+                        ? reidBundles.find((b) => String(b.id) === String(effectiveBundleId))
+                        : undefined;
+                      const algoDefaultBundle = algoDefaultBundleId
+                        ? reidBundles.find((b) => String(b.id) === String(algoDefaultBundleId))
+                        : undefined;
+                      const readiness = effectiveBundle
+                        ? reidRuntime?.bundles.find((item) => item.bundle_id === effectiveBundle.id)
+                        : undefined;
+                      const selectableBundles = reidBundles.filter(
+                        (b) => b.enabled && b.artifacts.some((a) => a.enabled),
+                      );
+                      const backendLabel =
+                        effectiveBackend === 'botsort_reid'
+                          ? 'BoT-SORT ReID'
+                          : effectiveBackend === 'iou'
+                            ? 'IoU'
+                            : 'ByteTrack';
+                      const isReidBackend = effectiveBackend === 'botsort_reid';
+                      return (
+                        <div className="reid-node-status-box" style={{
+                          marginTop: 12,
+                          padding: 12,
+                          borderRadius: 10,
+                          border: '1px solid var(--app-line-soft)',
+                          background: 'var(--app-surface-muted)',
+                        }}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                            <span className="config-section-title" style={{ fontSize: 12 }}>
+                              {tr("追踪与 ReID 状态")}
+                            </span>
+                            <Space size={4} wrap>
+                              <Tag color={isReidBackend ? 'cyan' : 'default'}>{backendLabel}</Tag>
+                              {isReidBackend && effectiveBundle ? (
+                                readiness && !readiness.runtime ? (
+                                  <Tag color="warning">{tr("平台不兼容")}</Tag>
+                                ) : effectiveBundle.validation_status === 'passed' ? (
+                                  <Tag color="success">{tr("ReID 已验证")}</Tag>
+                                ) : effectiveBundle.validation_status === 'failed' ? (
+                                  <Tag color="error">{tr("ReID 验证失败")}</Tag>
+                                ) : (
+                                  <Tag>{tr("ReID 待检查")}</Tag>
+                                )
+                              ) : null}
+                            </Space>
+                          </div>
+
+                          {isReidBackend ? (
+                            <>
+                              {!effectiveBundleId ? (
+                                <Alert
+                                  type="warning"
+                                  showIcon
+                                  style={{ marginBottom: 10 }}
+                                  message={tr("未绑定 ReID 模型包")}
+                                  description={tr("可在下方直接为此节点选择模型包，或前往算法向导 / 行人 ReID 页面配置。")}
+                                />
+                              ) : !effectiveBundle ? (
+                                <Alert
+                                  type="error"
+                                  showIcon
+                                  style={{ marginBottom: 10 }}
+                                  message={trf("绑定的模型包 #__VAR0__ 不存在，运行时将降级", [effectiveBundleId])}
+                                />
+                              ) : readiness && !readiness.runtime ? (
+                                <Alert
+                                  type="warning"
+                                  showIcon
+                                  style={{ marginBottom: 10 }}
+                                  message={tr("当前主机暂不支持该模型包")}
+                                  description={readiness.error}
+                                />
+                              ) : null}
+
+                              <Form.Item
+                                label={tr("节点 ReID 模型包覆盖")}
+                                name="reidModelBundleId"
+                                extra={
+                                  algoDefaultBundle
+                                    ? trf("留空则继承算法默认：__VAR0__", [algoDefaultBundle.name])
+                                    : tr("留空则继承算法默认配置")
+                                }
+                                style={{ marginBottom: 10 }}
+                              >
+                                <Select
+                                  allowClear
+                                  placeholder={
+                                    algoDefaultBundle
+                                      ? trf("继承默认（__VAR0__）", [algoDefaultBundle.name])
+                                      : tr("选择 ReID 模型包...")
+                                  }
+                                >
+                                  {selectableBundles.map((bundle) => (
+                                    <Option key={bundle.id} value={bundle.id}>
+                                      {bundle.name}（{bundle.embedding_dimension}D）
+                                    </Option>
+                                  ))}
+                                </Select>
+                              </Form.Item>
+
+                              <Form.Item
+                                label={tr("外观相似度阈值覆盖")}
+                                name="reidAppearanceThreshold"
+                                extra={tr("留空继承模型/算法默认（推荐 0.70～0.82）")}
+                                style={{ marginBottom: 10 }}
+                              >
+                                <InputNumber min={0} max={1} step={0.01} style={{ width: '100%' }} placeholder={tr("继承默认")} />
+                              </Form.Item>
+
+                              <Form.Item
+                                label={tr("离场记忆时长覆盖（秒）")}
+                                name="reidMemorySeconds"
+                                extra={tr("留空继承算法默认（推荐 15～60 秒）")}
+                                style={{ marginBottom: 10 }}
+                              >
+                                <InputNumber min={1} max={300} step={1} style={{ width: '100%' }} placeholder={tr("继承默认")} />
+                              </Form.Item>
+                            </>
+                          ) : (
+                            <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
+                              {tr("当前使用纯运动跟踪；如需遮挡/跨帧防换 ID，可在算法配置中切换为 BoT-SORT ReID。")}
+                            </Text>
+                          )}
+
+                          <Space size={8} wrap>
+                            {selectedAlgorithm?.id ? (
+                              <Button
+                                size="small"
+                                variant="outline"
+                                tone="info"
+                                onClick={() => navigate(`/algorithms/wizard?edit=${selectedAlgorithm.id}`)}
+                              >
+                                {tr("编辑算法配置")}
+                              </Button>
+                            ) : null}
+                            <Button
+                              size="small"
+                              variant="outline"
+                              onClick={() => navigate('/reid-models')}
+                            >
+                              {tr("管理 ReID 模型")}
+                            </Button>
+                          </Space>
+                        </div>
+                      );
                     }}
                   </Form.Item>
                 </div>

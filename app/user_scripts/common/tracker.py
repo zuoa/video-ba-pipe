@@ -55,9 +55,13 @@ DEFAULTS = {
         "new_track_thresh": 0.6,
         "match_thresh": 0.8,
         "appearance_threshold": 0.75,
+        "appearance_reject_threshold": None,
         "proximity_threshold": 0.2,
         "reid_memory_seconds": 300.0,
         "feature_ema_alpha": 0.9,
+        "feature_gallery_size": 8,
+        "occlusion_iou_thresh": 0.35,
+        "feature_update_min_conf": 0.55,
         "max_center_dist_ratio": 0.0,
     },
 }
@@ -74,12 +78,19 @@ class Track:
     age: int = 1
     last_seen_ts: float = 0.0
     first_seen_ts: float = 0.0
+    segment_start_ts: float = 0.0
+    reentry_count: int = 0
+    last_reactivated_ts: Optional[float] = None
     history: Deque[Tuple[float, float, float]] = field(default_factory=deque)
     box_history: Deque[Tuple[float, List[float]]] = field(default_factory=deque)
     payload: Dict[str, Any] = field(default_factory=dict)
 
     def dwell_seconds(self) -> float:
         return max(0.0, float(self.last_seen_ts) - float(self.first_seen_ts))
+
+    def continuous_dwell_seconds(self) -> float:
+        start_ts = self.segment_start_ts if self.segment_start_ts > 0.0 else self.first_seen_ts
+        return max(0.0, float(self.last_seen_ts) - float(start_ts))
 
     def to_detection(self, backend: str) -> Dict[str, Any]:
         detection = dict(self.payload)
@@ -92,6 +103,8 @@ class Track:
             "first_seen_ts": float(self.first_seen_ts),
             "last_seen_ts": float(self.last_seen_ts),
             "dwell_seconds": self.dwell_seconds(),
+            "continuous_dwell_seconds": self.continuous_dwell_seconds(),
+            "reentry_count": int(self.reentry_count),
         })
         attributes["history"] = [
             {"ts": float(ts), "cx": float(cx), "cy": float(cy)}
@@ -364,6 +377,7 @@ def new_track(
         age=1,
         last_seen_ts=float(timestamp),
         first_seen_ts=float(timestamp),
+        segment_start_ts=float(timestamp),
         history=deque(maxlen=int(history_size)),
         box_history=deque(maxlen=int(history_size)),
         payload=dict(det.payload),
@@ -541,9 +555,15 @@ def create_tracker(backend: str = BACKEND_IOU, **kwargs) -> BaseTracker:
             new_track_thresh=kwargs.get("new_track_thresh", defaults["new_track_thresh"]),
             match_thresh=kwargs.get("match_thresh", defaults["match_thresh"]),
             appearance_threshold=kwargs.get("appearance_threshold", defaults["appearance_threshold"]),
+            appearance_reject_threshold=kwargs.get(
+                "appearance_reject_threshold", defaults["appearance_reject_threshold"]
+            ),
             proximity_threshold=kwargs.get("proximity_threshold", defaults["proximity_threshold"]),
             reid_memory_seconds=kwargs.get("reid_memory_seconds", defaults["reid_memory_seconds"]),
             feature_ema_alpha=kwargs.get("feature_ema_alpha", defaults["feature_ema_alpha"]),
+            feature_gallery_size=kwargs.get("feature_gallery_size", defaults["feature_gallery_size"]),
+            occlusion_iou_thresh=kwargs.get("occlusion_iou_thresh", defaults["occlusion_iou_thresh"]),
+            feature_update_min_conf=kwargs.get("feature_update_min_conf", defaults["feature_update_min_conf"]),
             max_center_dist_ratio=kwargs.get("max_center_dist_ratio", defaults["max_center_dist_ratio"]),
         )
     raise ValueError(f"未知跟踪后端: {backend}，可选 {SUPPORTED_BACKENDS}")

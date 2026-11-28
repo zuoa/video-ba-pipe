@@ -7,10 +7,13 @@ import pytest
 from flask import Flask
 
 from app.core.database_models import (
+    Algorithm,
     ReIdModelArtifact,
     ReIdModelBundle,
     ReIdModelImportJob,
     User,
+    VideoSource,
+    Workflow,
 )
 from app.core.algorithm_test_execution import (
     AlgorithmTestInputError,
@@ -23,7 +26,7 @@ from app.web.api.auth import generate_token
 @pytest.fixture()
 def reid_api(monkeypatch, tmp_path):
     database = pw.SqliteDatabase(tmp_path / 'reid-api.db', pragmas={'foreign_keys': 1})
-    models = [User, ReIdModelBundle, ReIdModelArtifact, ReIdModelImportJob]
+    models = [User, VideoSource, Algorithm, Workflow, ReIdModelBundle, ReIdModelArtifact, ReIdModelImportJob]
     originals = {model: model._meta.database for model in models}
     database.bind(models, bind_refs=False, bind_backrefs=False)
     database.create_tables(models)
@@ -307,3 +310,101 @@ def test_runtime_explains_unavailable_worker(reid_api, monkeypatch):
     response = client.get('/api/reid/runtime', headers=headers)
     assert response.status_code == 503
     assert response.get_json()['error'] == '推理 Worker 不可用'
+
+
+def test_validate_persists_artifact_status_and_artifact_crud(reid_api, monkeypatch):
+    client, headers = reid_api
+    bundle = _create_bundle(client, headers)
+    upload = client.post(
+        f"/api/reid/model-bundles/{bundle['id']}/artifacts",
+        headers=headers,
+        data={'runtime': 'onnxruntime', 'device': 'cpu',
+              'file': (io.BytesIO(b'fake-onnx-model'), 'osnet.onnx')},
+        content_type='multipart/form-data',
+    )
+    assert upload.status_code == 201
+    artifact_id = upload.get_json()['artifact_id']
+
+    monkeypatch.setattr(
+        reid, 'submit_algorithm_test',
+        lambda payload: ({
+            'success': True,
+            'ready': True,
+            'runtime': 'onnxruntime',
+            'artifact_id': artifact_id,
+            'inference_time_ms': 4.2,
+        }, 200),
+    )
+    val_resp = client.post(f"/api/reid/model-bundles/{bundle['id']}/validate", headers=headers, json={})
+    assert val_resp.status_code == 200
+    val_bundle = val_resp.get_json()['bundle']
+    assert val_bundle['validation_status'] == 'passed'
+    assert val_bundle['artifacts'][0]['validation_status'] == 'passed'
+    assert val_bundle['artifacts'][0]['last_inference_ms'] == 4.2
+
+    # Persists on subsequent GET reload.
+    listed = client.get('/api/reid/model-bundles', headers=headers).get_json()['bundles'][0]
+    assert listed['validation_status'] == 'passed'
+    assert listed['artifacts'][0]['validation_runtime'] == 'onnxruntime'
+
+    # Edit bundle description and toggle artifact enabled.
+    patched = client.patch(
+        f"/api/reid/model-bundles/{bundle['id']}",
+        headers=headers,
+        json={'description': '入口行人 ReID 生产包', 'default_similarity_threshold': 0.78},
+    )
+    assert patched.status_code == 200
+    assert patched.get_json()['bundle']['description'] == '入口行人 ReID 生产包'
+
+    toggled = client.patch(
+        f"/api/reid/model-bundles/{bundle['id']}/artifacts/{artifact_id}",
+        headers=headers,
+        json={'enabled': False},
+    )
+    assert toggled.status_code == 200
+    assert toggled.get_json()['artifact']['enabled'] is False
+
+    deleted = client.delete(
+        f"/api/reid/model-bundles/{bundle['id']}/artifacts/{artifact_id}",
+        headers=headers,
+    )
+    assert deleted.status_code == 200
+    assert deleted.get_json()['bundle']['artifacts'] == []
+
+
+def test_delete_bundle_blocks_when_referenced_unless_forced(reid_api):
+    import json
+
+    client, headers = reid_api
+    bundle = _create_bundle(client, headers)
+    Algorithm.create(
+        name='tracker-reid-ref',
+        script_path='templates/object_tracker.py',
+        script_config=json.dumps({'backend': 'botsort_reid', 'reid_model_bundle_id': bundle['id']}),
+        label_name='person',
+        label_color='#00ff00',
+        interval_seconds=0.1,
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+    )
+    Workflow.create(
+        name='wf-reid-ref',
+        workflow_data=json.dumps({
+            'nodes': [
+                {'id': 'tracker-1', 'type': 'algorithm', 'data': {'config': {'reid_model_bundle_id': bundle['id']}}}
+            ],
+            'connections': [],
+        }),
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+    )
+    blocked = client.delete(f"/api/reid/model-bundles/{bundle['id']}", headers=headers)
+    assert blocked.status_code == 409
+    body = blocked.get_json()
+    assert body['reference_count'] == 2
+    assert body['referenced_by']['algorithms'][0]['name'] == 'tracker-reid-ref'
+    assert body['referenced_by']['workflows'][0]['name'] == 'wf-reid-ref'
+
+    forced = client.delete(f"/api/reid/model-bundles/{bundle['id']}?force=true", headers=headers)
+    assert forced.status_code == 200
+

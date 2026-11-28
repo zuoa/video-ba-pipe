@@ -270,8 +270,20 @@ def apply_event(
             continue
 
         record = state["tracks"].get(track_id)
+        det_attrs = det.get("attributes") or {}
+        reactivated = bool(
+            det_attrs.get("reidentified") or det_attrs.get("reid_status") == "reactivated"
+        )
         if event == EVENT_REGION_CROSS and record is not None and now - record["last_seen_ts"] > disappear_seconds:
             record = None
+        if record is not None and reactivated:
+            lost_seconds = float(det_attrs.get("lost_seconds") or 0.0)
+            if event == EVENT_REGION_CROSS or lost_seconds > disappear_seconds:
+                record = None
+            else:
+                record["points"].clear()
+                record["inside"] = None
+                record["last_center"] = None
         if record is None:
             record = {
                 "first_seen_ts": now,

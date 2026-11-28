@@ -26,9 +26,11 @@ from app.config import (
     REID_MODEL_PATH,
 )
 from app.core.database_models import (
+    Algorithm,
     ReIdModelArtifact,
     ReIdModelBundle,
     ReIdModelImportJob,
+    Workflow,
     close_database_connection,
     db,
 )
@@ -74,7 +76,96 @@ def _json_object(value, name='metadata'):
     return result
 
 
+def _parse_bundle_ref_id(value):
+    if value in (None, ''):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _bundle_references(bundle_id: int) -> dict:
+    algorithms = []
+    workflows = []
+    target_id = int(bundle_id)
+    if db.table_exists(Algorithm._meta.table_name):
+        for algo in Algorithm.select(Algorithm.id, Algorithm.name, Algorithm.script_config):
+            raw = algo.script_config
+            if not raw:
+                continue
+            try:
+                cfg = json.loads(raw) if isinstance(raw, str) else raw
+            except Exception:
+                continue
+            if isinstance(cfg, dict) and _parse_bundle_ref_id(cfg.get('reid_model_bundle_id')) == target_id:
+                algorithms.append({'id': algo.id, 'name': algo.name})
+    if db.table_exists(Workflow._meta.table_name):
+        for wf in Workflow.select(Workflow.id, Workflow.name, Workflow.workflow_data):
+            raw = wf.workflow_data
+            if not raw:
+                continue
+            try:
+                graph = json.loads(raw) if isinstance(raw, str) else raw
+            except Exception:
+                continue
+            nodes = graph.get('nodes') if isinstance(graph, dict) else None
+            if not isinstance(nodes, list):
+                continue
+            matched = False
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                node_cfg = (node.get('data') or {}).get('config') or node.get('config') or {}
+                if isinstance(node_cfg, dict) and _parse_bundle_ref_id(node_cfg.get('reid_model_bundle_id')) == target_id:
+                    matched = True
+                    break
+            if matched:
+                workflows.append({'id': wf.id, 'name': wf.name})
+    return {'algorithms': algorithms, 'workflows': workflows}
+
+
+def _serialize_artifact(artifact):
+    return {
+        'id': artifact.id,
+        'runtime': artifact.runtime,
+        'architecture': artifact.architecture,
+        'device': artifact.device,
+        'filename': artifact.filename,
+        'file_size': artifact.file_size,
+        'artifact_sha256': artifact.artifact_sha256,
+        'metadata': artifact.metadata,
+        'validation_status': artifact.validation_status or 'unvalidated',
+        'validated_at': artifact.validated_at.isoformat() if artifact.validated_at else None,
+        'validation_runtime': artifact.validation_runtime,
+        'validation_error': artifact.validation_error,
+        'last_inference_ms': artifact.last_inference_ms,
+        'enabled': artifact.enabled,
+    }
+
+
+def _bundle_validation_summary(artifacts_data):
+    enabled = [item for item in artifacts_data if item.get('enabled')]
+    pool = enabled or artifacts_data
+    passed = [item for item in pool if item.get('validation_status') == 'passed']
+    if passed:
+        latest = max(passed, key=lambda item: item.get('validated_at') or '')
+        return 'passed', latest.get('validated_at'), latest.get('validation_runtime'), None, latest.get('last_inference_ms')
+    failed = [item for item in pool if item.get('validation_status') == 'failed']
+    if failed:
+        latest = max(failed, key=lambda item: item.get('validated_at') or '')
+        return 'failed', latest.get('validated_at'), latest.get('validation_runtime'), latest.get('validation_error'), latest.get('last_inference_ms')
+    return 'unvalidated', None, None, None, None
+
+
 def _serialize_bundle(bundle):
+    artifacts_data = [
+        _serialize_artifact(artifact)
+        for artifact in bundle.artifacts.order_by(ReIdModelArtifact.runtime)
+    ]
+    val_status, val_at, val_runtime, val_error, last_ms = _bundle_validation_summary(artifacts_data)
+    refs = _bundle_references(bundle.id)
+    ref_count = len(refs['algorithms']) + len(refs['workflows'])
     return {
         'id': bundle.id,
         'portable_id': bundle.portable_id,
@@ -90,21 +181,16 @@ def _serialize_bundle(bundle):
         'license_name': bundle.license_name,
         'license_url': bundle.license_url,
         'commercial_use_allowed': bundle.commercial_use_allowed,
+        'description': bundle.description,
         'enabled': bundle.enabled,
-        'artifacts': [
-            {
-                'id': artifact.id,
-                'runtime': artifact.runtime,
-                'architecture': artifact.architecture,
-                'device': artifact.device,
-                'filename': artifact.filename,
-                'file_size': artifact.file_size,
-                'artifact_sha256': artifact.artifact_sha256,
-                'metadata': artifact.metadata,
-                'enabled': artifact.enabled,
-            }
-            for artifact in bundle.artifacts.order_by(ReIdModelArtifact.runtime)
-        ],
+        'validation_status': val_status,
+        'validated_at': val_at,
+        'validation_runtime': val_runtime,
+        'validation_error': val_error,
+        'last_inference_ms': last_ms,
+        'reference_count': ref_count,
+        'referenced_by': refs,
+        'artifacts': artifacts_data,
         'import_jobs': [
             _serialize_job(job)
             for job in bundle.import_jobs.order_by(
@@ -197,6 +283,11 @@ def _publish_file(bundle, source_path, *, filename, runtime, architecture, devic
                 artifact.file_size = size
                 artifact.artifact_sha256 = actual_sha256
                 artifact.metadata_json = json.dumps(metadata, ensure_ascii=False)
+                artifact.validation_status = 'unvalidated'
+                artifact.validated_at = None
+                artifact.validation_runtime = None
+                artifact.validation_error = None
+                artifact.last_inference_ms = None
                 artifact.enabled = True
                 artifact.save()
     except Exception:
@@ -391,6 +482,7 @@ def model_bundles():
             license_name=str(data.get('license_name') or '').strip() or None,
             license_url=str(data.get('license_url') or '').strip() or None,
             commercial_use_allowed=bool(data.get('commercial_use_allowed', False)),
+            description=str(data.get('description') or '').strip() or None,
             enabled=bool(data.get('enabled', True)), created_at=datetime.now(),
             updated_at=datetime.now(), created_by=current_username('admin'),
         )
@@ -408,6 +500,16 @@ def mutate_bundle(bundle_id):
     if bundle is None:
         return jsonify({'success': False, 'error': 'ReID 模型包不存在'}), 404
     if request.method == 'DELETE':
+        force = str(request.args.get('force') or '').strip().lower() in {'1', 'true', 'yes'}
+        refs = _bundle_references(bundle.id)
+        ref_count = len(refs['algorithms']) + len(refs['workflows'])
+        if ref_count > 0 and not force:
+            return jsonify({
+                'success': False,
+                'error': f'该 ReID 模型包正被 {ref_count} 个算法或工作流引用，无法直接删除',
+                'reference_count': ref_count,
+                'referenced_by': refs,
+            }), 409
         paths = [item.file_path for item in bundle.artifacts]
         bundle.delete_instance(recursive=True)
         for path in paths:
@@ -417,7 +519,7 @@ def mutate_bundle(bundle_id):
                 pass
         return jsonify({'success': True})
     data = request.get_json(silent=True) or {}
-    for key in ('name', 'version', 'license_name', 'license_url'):
+    for key in ('name', 'version', 'license_name', 'license_url', 'description'):
         if key in data:
             setattr(bundle, key, str(data[key]).strip() or None)
     if 'enabled' in data:
@@ -493,6 +595,34 @@ def create_import(bundle_id):
     return jsonify({'success': True, 'job': _serialize_job(job)}), 202
 
 
+@reid_bp.route('/model-bundles/<int:bundle_id>/artifacts/<int:artifact_id>', methods=['PATCH', 'DELETE'])
+def mutate_artifact(bundle_id, artifact_id):
+    guard = _admin_guard()
+    if guard is not None:
+        return guard
+    bundle = ReIdModelBundle.get_or_none(ReIdModelBundle.id == bundle_id)
+    if bundle is None:
+        return jsonify({'success': False, 'error': 'ReID 模型包不存在'}), 404
+    artifact = ReIdModelArtifact.get_or_none(
+        (ReIdModelArtifact.id == artifact_id) & (ReIdModelArtifact.bundle == bundle.id)
+    )
+    if artifact is None:
+        return jsonify({'success': False, 'error': 'ReID 模型制品不存在'}), 404
+    if request.method == 'DELETE':
+        file_path = artifact.file_path
+        artifact.delete_instance()
+        try:
+            Path(file_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        return jsonify({'success': True, 'bundle': _serialize_bundle(bundle)})
+    data = request.get_json(silent=True) or {}
+    if 'enabled' in data:
+        artifact.enabled = bool(data['enabled'])
+        artifact.save(only=[ReIdModelArtifact.enabled])
+    return jsonify({'success': True, 'artifact': _serialize_artifact(artifact), 'bundle': _serialize_bundle(bundle)})
+
+
 @reid_bp.post('/model-bundles/<int:bundle_id>/validate')
 def validate_bundle(bundle_id):
     """Validate the embedding contract in the inference worker container."""
@@ -503,11 +633,52 @@ def validate_bundle(bundle_id):
     if bundle is None:
         return jsonify({'success': False, 'error': 'ReID 模型包不存在'}), 404
     data = request.get_json(silent=True) or {}
+    requested_runtime = str(data.get('runtime') or 'auto')
     body, status = submit_algorithm_test({
         'kind': 'reid_model_validate',
         'bundle_id': bundle.id,
-        'runtime': str(data.get('runtime') or 'auto'),
+        'runtime': requested_runtime,
     })
+    now = datetime.now()
+    target_artifact = None
+    artifact_id = body.get('artifact_id') if isinstance(body, dict) else None
+    artifact_hash = body.get('artifact_hash') if isinstance(body, dict) else None
+    if artifact_id is not None:
+        target_artifact = ReIdModelArtifact.get_or_none(
+            (ReIdModelArtifact.id == artifact_id) & (ReIdModelArtifact.bundle == bundle.id)
+        )
+    if target_artifact is None and artifact_hash:
+        target_artifact = ReIdModelArtifact.get_or_none(
+            (ReIdModelArtifact.bundle == bundle.id)
+            & (ReIdModelArtifact.artifact_sha256 == str(artifact_hash))
+        )
+    if target_artifact is None:
+        target_artifact = (
+            ReIdModelArtifact.select()
+            .where((ReIdModelArtifact.bundle == bundle.id) & (ReIdModelArtifact.enabled == True))
+            .order_by(ReIdModelArtifact.id.asc())
+            .first()
+        )
+    if target_artifact is not None:
+        if status == 200 and isinstance(body, dict) and body.get('ready'):
+            target_artifact.validation_status = 'passed'
+            target_artifact.validated_at = now
+            target_artifact.validation_runtime = str(body.get('runtime') or requested_runtime)
+            target_artifact.validation_error = None
+            raw_ms = body.get('inference_time_ms')
+            target_artifact.last_inference_ms = float(raw_ms) if raw_ms is not None else None
+        else:
+            target_artifact.validation_status = 'failed'
+            target_artifact.validated_at = now
+            target_artifact.validation_runtime = str(
+                (body.get('runtime') if isinstance(body, dict) else None) or requested_runtime
+            )
+            target_artifact.validation_error = str(
+                (body.get('error') if isinstance(body, dict) else None) or f'HTTP {status}'
+            )
+        target_artifact.save()
+    if isinstance(body, dict):
+        body = {**body, 'bundle': _serialize_bundle(bundle)}
     return jsonify(body), status
 
 

@@ -12,6 +12,8 @@ import {
   getAlgorithms,
   getPluginModules,
   deleteAlgorithm,
+  getReIdModelBundles,
+  type ReIdModelBundle,
 } from '@/services/api';
 import { PageHeader, useAppConfirm } from '@/components/common';
 import AlgorithmTable from './components/AlgorithmTable';
@@ -22,6 +24,7 @@ import './index.css';
 export default function Algorithms() {
   const navigate = useNavigate();
   const [algorithms, setAlgorithms] = useState<Algorithm[]>([]);
+  const [reidBundles, setReIdBundles] = useState<ReIdModelBundle[]>([]);
   const [pluginModules, setPluginModules] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [testModalVisible, setTestModalVisible] = useState(false);
@@ -50,10 +53,20 @@ export default function Algorithms() {
     }
   }, []);
 
+  const loadReIdBundles = useCallback(async () => {
+    try {
+      const data = await getReIdModelBundles();
+      setReIdBundles(data?.bundles || []);
+    } catch {
+      setReIdBundles([]);
+    }
+  }, []);
+
   useEffect(() => {
     loadAlgorithms();
     loadPluginModules();
-  }, [loadAlgorithms, loadPluginModules]);
+    loadReIdBundles();
+  }, [loadAlgorithms, loadPluginModules, loadReIdBundles]);
 
   const handleCreate = () => {
     navigate('/algorithms/wizard');
@@ -116,6 +129,7 @@ export default function Algorithms() {
 
       <AlgorithmTable
         algorithms={algorithms}
+        reidBundles={reidBundles}
         loading={loading}
         onEdit={handleEdit}
         onDelete={handleDelete}

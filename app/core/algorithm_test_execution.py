@@ -430,6 +430,7 @@ def execute_algorithm_test_job(job: Dict[str, Any]) -> Dict[str, Any]:
                 'runtime': metadata.get('backend'),
                 'model_contract': metadata.get('model_contract'),
                 'embedding_dimension': dimension,
+                'artifact_id': getattr(backend, 'artifact_id', None),
                 'artifact_hash': metadata.get('artifact_hash'),
                 'startup_time_ms': backend.startup_time_ms,
                 'inference_time_ms': metadata.get('inference_time_ms'),

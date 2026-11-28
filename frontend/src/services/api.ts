@@ -103,6 +103,11 @@ export interface ReIdModelArtifact {
   file_size: number;
   artifact_sha256: string;
   metadata: Record<string, any>;
+  validation_status?: 'unvalidated' | 'passed' | 'failed';
+  validated_at?: string | null;
+  validation_runtime?: string | null;
+  validation_error?: string | null;
+  last_inference_ms?: number | null;
   enabled: boolean;
 }
 
@@ -112,6 +117,11 @@ export interface ReIdImportJob {
   status: 'pending' | 'running' | 'completed' | 'failed';
   progress: number;
   error?: string | null;
+}
+
+export interface ReIdBundleReference {
+  id: number;
+  name: string;
 }
 
 export interface ReIdModelBundle {
@@ -127,7 +137,18 @@ export interface ReIdModelBundle {
   license_name?: string | null;
   license_url?: string | null;
   commercial_use_allowed: boolean;
+  description?: string | null;
   enabled: boolean;
+  validation_status?: 'unvalidated' | 'passed' | 'failed';
+  validated_at?: string | null;
+  validation_runtime?: string | null;
+  validation_error?: string | null;
+  last_inference_ms?: number | null;
+  reference_count?: number;
+  referenced_by?: {
+    algorithms: ReIdBundleReference[];
+    workflows: ReIdBundleReference[];
+  };
   artifacts: ReIdModelArtifact[];
   import_jobs: ReIdImportJob[];
 }
@@ -145,9 +166,11 @@ export interface ReIdValidationResult {
   success: boolean;
   ready: boolean;
   runtime: string;
+  artifact_id?: number | null;
   embedding_dimension: number;
   startup_time_ms: number;
   inference_time_ms: number;
+  bundle?: ReIdModelBundle;
 }
 
 export async function getReIdModelBundles() {
@@ -160,14 +183,39 @@ export async function createReIdModelBundle(data: Record<string, any>) {
   });
 }
 
-export async function deleteReIdModelBundle(id: number) {
-  return request<{ success: boolean }>(`/api/reid/model-bundles/${id}`, { method: 'DELETE' });
+export async function updateReIdModelBundle(id: number, data: Record<string, any>) {
+  return request<{ success: boolean; bundle: ReIdModelBundle }>(`/api/reid/model-bundles/${id}`, {
+    method: 'PATCH', data,
+  });
+}
+
+export async function deleteReIdModelBundle(id: number, force = false) {
+  const query = force ? '?force=true' : '';
+  return request<{ success: boolean }>(`/api/reid/model-bundles/${id}${query}`, { method: 'DELETE' });
 }
 
 export async function uploadReIdModelArtifact(bundleId: number, data: FormData) {
   return request(`/api/reid/model-bundles/${bundleId}/artifacts`, {
     method: 'POST', data, timeout: 600000,
   });
+}
+
+export async function updateReIdModelArtifact(
+  bundleId: number,
+  artifactId: number,
+  data: { enabled: boolean },
+) {
+  return request<{ success: boolean; artifact: ReIdModelArtifact; bundle: ReIdModelBundle }>(
+    `/api/reid/model-bundles/${bundleId}/artifacts/${artifactId}`,
+    { method: 'PATCH', data },
+  );
+}
+
+export async function deleteReIdModelArtifact(bundleId: number, artifactId: number) {
+  return request<{ success: boolean; bundle: ReIdModelBundle }>(
+    `/api/reid/model-bundles/${bundleId}/artifacts/${artifactId}`,
+    { method: 'DELETE' },
+  );
 }
 
 export async function importReIdModelArtifact(bundleId: number, data: Record<string, any>) {

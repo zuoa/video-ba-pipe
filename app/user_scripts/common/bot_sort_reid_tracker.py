@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from collections import deque
+from dataclasses import dataclass, field
+import math
+from typing import Any, Deque, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -35,10 +37,22 @@ BACKEND_BOTSORT_REID = 'botsort_reid'
 
 
 @dataclass
+class TrackAppearance:
+    ema: np.ndarray
+    gallery: Deque[np.ndarray] = field(default_factory=deque)
+    update_count: int = 1
+    provisional: bool = False
+
+
+@dataclass
 class LostTrack:
     track: Track
-    feature: np.ndarray
+    appearance: TrackAppearance
     lost_at: float
+
+    @property
+    def feature(self) -> np.ndarray:
+        return self.appearance.ema
 
 
 def _feature(det: ParsedDetection) -> Optional[np.ndarray]:
@@ -81,6 +95,28 @@ def _assign_cost(cost: np.ndarray, invalid_cost: float = 1e5):
     return matches, sorted(unmatched_rows), sorted(unmatched_cols)
 
 
+def _peer_max_ious(detections: Sequence[ParsedDetection]) -> List[float]:
+    count = len(detections)
+    if count <= 1:
+        return [0.0] * count
+    max_ious = [0.0] * count
+    for i in range(count):
+        for j in range(i + 1, count):
+            overlap = box_iou(detections[i].box, detections[j].box)
+            if overlap > max_ious[i]:
+                max_ious[i] = overlap
+            if overlap > max_ious[j]:
+                max_ious[j] = overlap
+    return max_ious
+
+
+def _aspect_ratio_ok(box: Sequence[float]) -> bool:
+    width = max(1.0, float(box[2]) - float(box[0]))
+    height = max(0.0, float(box[3]) - float(box[1]))
+    ratio = height / width
+    return 0.8 <= ratio <= 5.5
+
+
 class BoTSortReIdTracker(BaseTracker):
     backend = BACKEND_BOTSORT_REID
 
@@ -96,9 +132,13 @@ class BoTSortReIdTracker(BaseTracker):
         new_track_thresh: float = 0.6,
         match_thresh: float = 0.8,
         appearance_threshold: float = 0.75,
+        appearance_reject_threshold: Optional[float] = None,
         proximity_threshold: float = 0.2,
         reid_memory_seconds: float = 300.0,
         feature_ema_alpha: float = 0.9,
+        feature_gallery_size: int = 8,
+        occlusion_iou_thresh: float = 0.35,
+        feature_update_min_conf: float = 0.55,
         max_center_dist_ratio: float = 0.0,
     ) -> None:
         self.max_misses = max(1, int(max_misses))
@@ -112,28 +152,112 @@ class BoTSortReIdTracker(BaseTracker):
         self.match_thresh = float(match_thresh)
         self.proximity_threshold = float(proximity_threshold)
         self.appearance_threshold = float(appearance_threshold)
+        if appearance_reject_threshold is None or appearance_reject_threshold == '':
+            self.appearance_reject_threshold = max(0.35, self.appearance_threshold - 0.20)
+        else:
+            self.appearance_reject_threshold = min(
+                self.appearance_threshold, max(0.0, float(appearance_reject_threshold))
+            )
         self.reid_memory_seconds = max(0.0, float(reid_memory_seconds))
         self.feature_ema_alpha = min(0.999, max(0.0, float(feature_ema_alpha)))
+        self.feature_gallery_size = max(1, int(feature_gallery_size))
+        self.occlusion_iou_thresh = min(1.0, max(0.0, float(occlusion_iou_thresh)))
+        self.feature_update_min_conf = min(1.0, max(0.0, float(feature_update_min_conf)))
         self.max_center_dist_ratio = max(0.0, float(max_center_dist_ratio or 0.0))
+
         self.tracks: List[Track] = []
         self.lost: Dict[int, LostTrack] = {}
-        self.features: Dict[int, np.ndarray] = {}
+        self._appearances: Dict[int, TrackAppearance] = {}
         self._kf = KalmanFilterXYAH()
         self._kf_state: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
         self._step_estimator = AdaptiveStepEstimator()
         self._ids = IdAllocator()
         self._frame_index = 0
-        self._camera_shift = (0.0, 0.0)
+        self._seen_track_ids: set[int] = set()
+        self._session_degraded_frames = 0
+        self._session_reactivations = 0
+        self._session_occlusion_recoveries = 0
+        self._last_metrics: Dict[str, Any] = {}
+
+    @property
+    def features(self) -> Dict[int, np.ndarray]:
+        """Backward-compatible mapping of track_id -> L2-normalized EMA vector."""
+        return {tid: app.ema for tid, app in self._appearances.items()}
+
+    def last_frame_metrics(self) -> Dict[str, Any]:
+        return dict(self._last_metrics)
 
     def reset(self) -> None:
         self.tracks = []
         self.lost = {}
-        self.features = {}
+        self._appearances = {}
         self._kf_state = {}
         self._step_estimator.reset()
         self._ids.reset()
         self._frame_index = 0
-        self._camera_shift = (0.0, 0.0)
+        self._seen_track_ids.clear()
+        self._session_degraded_frames = 0
+        self._session_reactivations = 0
+        self._session_occlusion_recoveries = 0
+        self._last_metrics = {}
+
+    def _apply_camera_motion(self, camera_motion: Optional[Any]) -> None:
+        """Persistently warp Kalman state and track boxes so multi-frame motion accumulates."""
+        if camera_motion is None:
+            return
+        matrix: Optional[np.ndarray] = None
+        dx = 0.0
+        dy = 0.0
+        if isinstance(camera_motion, np.ndarray) and camera_motion.shape == (2, 3):
+            matrix = camera_motion.astype(np.float64, copy=False)
+            if not np.all(np.isfinite(matrix)):
+                return
+        elif isinstance(camera_motion, (list, tuple)) and len(camera_motion) == 2 and isinstance(camera_motion[0], (list, tuple, np.ndarray)):
+            candidate = np.asarray(camera_motion, dtype=np.float64)
+            if candidate.shape == (2, 3) and np.all(np.isfinite(candidate)):
+                matrix = candidate
+            else:
+                return
+        elif isinstance(camera_motion, (list, tuple, np.ndarray)) and len(camera_motion) >= 2:
+            dx = float(camera_motion[0])
+            dy = float(camera_motion[1])
+            if not (math.isfinite(dx) and math.isfinite(dy)):
+                return
+            if dx == 0.0 and dy == 0.0:
+                return
+        else:
+            return
+
+        for track in self.tracks:
+            state = self._kf_state.get(track.track_id)
+            if state is None:
+                state = self._kf.initiate(xyxy_to_xyah(track.box))
+            mean = state[0].copy()
+            cov = state[1]
+            if matrix is not None:
+                linear = matrix[:, :2]
+                trans = matrix[:, 2]
+                scale = math.hypot(float(matrix[0, 0]), float(matrix[1, 0]))
+                scale = min(2.0, max(0.5, scale))
+                new_xy = linear @ mean[:2] + trans
+                new_vel = linear @ mean[4:6]
+                mean[0] = float(new_xy[0])
+                mean[1] = float(new_xy[1])
+                mean[3] = max(1.0, float(mean[3]) * scale)
+                mean[4] = float(new_vel[0])
+                mean[5] = float(new_vel[1])
+                mean[7] = float(mean[7]) * scale
+                track.box = xyah_to_xyxy(mean)
+            else:
+                mean[0] += dx
+                mean[1] += dy
+                track.box = [
+                    track.box[0] + dx,
+                    track.box[1] + dy,
+                    track.box[2] + dx,
+                    track.box[3] + dy,
+                ]
+            self._kf_state[track.track_id] = (mean, cov)
 
     def _predict(self, dt: float = 1.0) -> None:
         for track in self.tracks:
@@ -144,22 +268,72 @@ class BoTSortReIdTracker(BaseTracker):
 
     def _predicted_box(self, track: Track) -> List[float]:
         state = self._kf_state.get(track.track_id)
-        box = xyah_to_xyxy(state[0]) if state is not None else list(track.box)
-        dx, dy = self._camera_shift
-        return [box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy]
+        return xyah_to_xyxy(state[0]) if state is not None else list(track.box)
 
-    def _update_feature(self, track_id: int, value: Optional[np.ndarray]) -> None:
+    def _is_clean_for_feature_update(self, det: ParsedDetection, peer_max_iou: float) -> bool:
+        min_conf = max(self.track_high_thresh, self.feature_update_min_conf)
+        if det.score < min_conf:
+            return False
+        if peer_max_iou > self.occlusion_iou_thresh:
+            return False
+        return _aspect_ratio_ok(det.box)
+
+    def _update_feature(
+        self,
+        track_id: int,
+        value: Optional[np.ndarray],
+        *,
+        is_clean: bool = True,
+    ) -> None:
         if value is None:
             return
-        current = self.features.get(track_id)
-        if current is None or current.shape != value.shape:
-            updated = value
-        else:
-            updated = self.feature_ema_alpha * current + (1.0 - self.feature_ema_alpha) * value
-            norm = float(np.linalg.norm(updated))
-            if norm > 1e-12:
-                updated = updated / norm
-        self.features[track_id] = np.asarray(updated, dtype=np.float32)
+        feat = np.asarray(value, dtype=np.float32)
+        current = self._appearances.get(track_id)
+        if current is None or current.ema.shape != feat.shape:
+            gallery: Deque[np.ndarray] = deque([feat], maxlen=self.feature_gallery_size)
+            self._appearances[track_id] = TrackAppearance(
+                ema=feat,
+                gallery=gallery,
+                update_count=1,
+                provisional=not is_clean,
+            )
+            return
+        if not is_clean:
+            return
+        if current.provisional:
+            current.ema = feat
+            current.gallery.clear()
+            current.gallery.append(feat)
+            current.update_count = 1
+            current.provisional = False
+            return
+        alpha = min(self.feature_ema_alpha, 0.7) if current.update_count < 3 else self.feature_ema_alpha
+        blended = alpha * current.ema + (1.0 - alpha) * feat
+        norm = float(np.linalg.norm(blended))
+        if norm > 1e-12 and np.isfinite(norm):
+            current.ema = np.asarray(blended / norm, dtype=np.float32)
+        current.update_count += 1
+        if (
+            len(current.gallery) == 0
+            or float(np.dot(feat, current.gallery[-1])) < 0.96
+            or current.update_count % 2 == 0
+        ):
+            current.gallery.append(feat)
+
+    @staticmethod
+    def _appearance_similarity(
+        appearance: Optional[TrackAppearance],
+        feature: Optional[np.ndarray],
+        *,
+        mode: str = 'active',
+    ) -> Tuple[Optional[float], Optional[float]]:
+        if appearance is None or feature is None or appearance.ema.shape != feature.shape:
+            return None, None
+        ema_sim = float(np.dot(appearance.ema, feature))
+        gallery_max = max((float(np.dot(item, feature)) for item in appearance.gallery), default=ema_sim)
+        if mode == 'lost':
+            return 0.4 * ema_sim + 0.6 * gallery_max, ema_sim
+        return max(ema_sim, gallery_max), ema_sim
 
     @staticmethod
     def _annotate(track: Track, status: str, method: str, score: Optional[float] = None, **extra):
@@ -183,6 +357,10 @@ class BoTSortReIdTracker(BaseTracker):
         method: str,
         score: Optional[float] = None,
         status: str = 'matched',
+        *,
+        is_clean: bool = True,
+        reset_kf: bool = False,
+        extra_attrs: Optional[Dict[str, Any]] = None,
     ) -> None:
         ineligible_reason = det.payload.pop('_reid_rejected_reason', None)
         track.box = list(det.box)
@@ -194,97 +372,165 @@ class BoTSortReIdTracker(BaseTracker):
         track.age += 1
         track.last_seen_ts = float(timestamp)
         append_history(track, timestamp, self.history_size)
-        state = self._kf_state.get(track.track_id)
+        state = None if reset_kf else self._kf_state.get(track.track_id)
         measurement = xyxy_to_xyah(det.box)
         self._kf_state[track.track_id] = (
             self._kf.update(state[0], state[1], measurement)
             if state is not None else self._kf.initiate(measurement)
         )
-        self._update_feature(track.track_id, feature)
-        if ineligible_reason and status != 'reactivated':
+        self._update_feature(track.track_id, feature, is_clean=is_clean)
+        extras = dict(extra_attrs or {})
+        if ineligible_reason and status not in ('reactivated', 'recovered'):
             self._annotate(
                 track, 'not_eligible', method, score,
                 reid_ineligible_reason=str(ineligible_reason),
+                **extras,
             )
         else:
-            self._annotate(track, status, method, score)
-
-    def _active_cost(
-        self,
-        tracks: Sequence[Track],
-        detections: Sequence[ParsedDetection],
-        det_features: Sequence[Optional[np.ndarray]],
-    ) -> np.ndarray:
-        invalid = 1e5
-        cost = np.full((len(tracks), len(detections)), invalid, dtype=np.float64)
-        min_iou = max(self.proximity_threshold, 1.0 - self.match_thresh)
-        for row, track in enumerate(tracks):
-            track_feature = self.features.get(track.track_id)
-            pred_box = self._predicted_box(track)
-            for col, det in enumerate(detections):
-                if track.label != det.label:
-                    continue
-                iou = box_iou(pred_box, det.box)
-                similarity = None
-                if track_feature is not None and det_features[col] is not None:
-                    similarity = float(np.dot(track_feature, det_features[col]))
-                if iou >= min_iou:
-                    if similarity is None:
-                        cost[row, col] = 1.0 - iou
-                    else:
-                        cost[row, col] = 0.55 * (1.0 - iou) + 0.45 * (1.0 - similarity)
-                elif self.max_center_dist_ratio > 0.0:
-                    norm_dist = box_normalized_distance(pred_box, det.box)
-                    if norm_dist is None or norm_dist > self.max_center_dist_ratio:
-                        continue
-                    if similarity is not None and similarity < 0.5 * self.appearance_threshold:
-                        continue
-                    dist_cost = norm_dist / self.max_center_dist_ratio
-                    if similarity is None:
-                        cost[row, col] = 1.0 + dist_cost
-                    else:
-                        cost[row, col] = 1.0 + 0.55 * dist_cost + 0.45 * (1.0 - similarity)
-        return cost
+            self._annotate(track, status, method, score, **extras)
 
     def _match_active(
         self,
         tracks: Sequence[Track],
         detections: Sequence[ParsedDetection],
         det_features: Sequence[Optional[np.ndarray]],
+        det_clean: Sequence[bool],
         timestamp: float,
+        metrics: Dict[str, Any],
     ):
-        matches, unmatched_tracks, unmatched_dets = _assign_cost(
-            self._active_cost(tracks, detections, det_features)
-        )
-        for track_idx, det_idx in matches:
-            track_feature = self.features.get(tracks[track_idx].track_id)
-            feature = det_features[det_idx]
-            similarity = (
-                float(np.dot(track_feature, feature))
-                if track_feature is not None and feature is not None else None
-            )
-            method = 'appearance_iou' if similarity is not None else 'motion_iou'
-            self._commit(
-                tracks[track_idx], detections[det_idx], timestamp,
-                feature, method, similarity,
-            )
-        return unmatched_tracks, unmatched_dets
-
-    def _match_low(self, tracks, detections, timestamp):
         invalid = 1e5
         cost = np.full((len(tracks), len(detections)), invalid, dtype=np.float64)
+        sim_cache: Dict[Tuple[int, int], float] = {}
+        min_iou = max(self.proximity_threshold, 1.0 - self.match_thresh)
         for row, track in enumerate(tracks):
+            appearance = self._appearances.get(track.track_id)
+            pred_box = self._predicted_box(track)
             for col, det in enumerate(detections):
                 if track.label != det.label:
                     continue
-                iou = box_iou(self._predicted_box(track), det.box)
+                iou = box_iou(pred_box, det.box)
+                similarity, _ = self._appearance_similarity(appearance, det_features[col], mode='active')
+                if similarity is not None:
+                    sim_cache[(row, col)] = similarity
+                if iou >= min_iou:
+                    if similarity is not None and similarity < self.appearance_reject_threshold:
+                        metrics['rejected_overlaps'] += 1
+                        continue
+                    iou_dist = 1.0 - iou
+                    if similarity is None:
+                        cost[row, col] = iou_dist
+                    else:
+                        emb_dist = 1.0 - similarity
+                        emb_dist_gated = 0.5 * emb_dist if similarity >= self.appearance_threshold else 1.0
+                        cost[row, col] = min(iou_dist, emb_dist_gated)
+                elif self.max_center_dist_ratio > 0.0:
+                    norm_dist = box_normalized_distance(pred_box, det.box)
+                    if norm_dist is None or norm_dist > self.max_center_dist_ratio:
+                        continue
+                    if similarity is not None and similarity < self.appearance_reject_threshold:
+                        continue
+                    dist_cost = norm_dist / self.max_center_dist_ratio
+                    if similarity is None:
+                        cost[row, col] = 1.0 + dist_cost
+                    else:
+                        cost[row, col] = 1.0 + 0.5 * dist_cost + 0.5 * (1.0 - similarity)
+
+        matches, unmatched_tracks, unmatched_dets = _assign_cost(cost)
+        for track_idx, det_idx in matches:
+            feature = det_features[det_idx]
+            similarity = sim_cache.get((track_idx, det_idx))
+            method = 'appearance_iou' if similarity is not None else 'motion_iou'
+            if similarity is not None:
+                metrics['appearance_matches'] += 1
+            else:
+                metrics['motion_matches'] += 1
+            self._commit(
+                tracks[track_idx],
+                detections[det_idx],
+                timestamp,
+                feature,
+                method,
+                similarity,
+                is_clean=det_clean[det_idx],
+            )
+        return unmatched_tracks, unmatched_dets
+
+    def _match_low(
+        self,
+        tracks: Sequence[Track],
+        detections: Sequence[ParsedDetection],
+        timestamp: float,
+        metrics: Dict[str, Any],
+    ):
+        invalid = 1e5
+        cost = np.full((len(tracks), len(detections)), invalid, dtype=np.float64)
+        for row, track in enumerate(tracks):
+            pred_box = self._predicted_box(track)
+            for col, det in enumerate(detections):
+                if track.label != det.label:
+                    continue
+                iou = box_iou(pred_box, det.box)
                 if iou >= 0.5:
                     cost[row, col] = 1.0 - iou
         matches, unmatched_tracks, unmatched_dets = _assign_cost(cost)
         for track_idx, det_idx in matches:
+            metrics['low_score_matches'] += 1
             self._commit(
-                tracks[track_idx], detections[det_idx], timestamp,
-                None, 'low_score_iou', None,
+                tracks[track_idx],
+                detections[det_idx],
+                timestamp,
+                None,
+                'low_score_iou',
+                None,
+                is_clean=False,
+            )
+        return unmatched_tracks, unmatched_dets
+
+    def _match_unconfirmed(
+        self,
+        tracks: Sequence[Track],
+        detections: Sequence[ParsedDetection],
+        det_features: Sequence[Optional[np.ndarray]],
+        det_clean: Sequence[bool],
+        timestamp: float,
+        metrics: Dict[str, Any],
+    ):
+        invalid = 1e5
+        cost = np.full((len(tracks), len(detections)), invalid, dtype=np.float64)
+        sim_cache: Dict[Tuple[int, int], float] = {}
+        for row, track in enumerate(tracks):
+            appearance = self._appearances.get(track.track_id)
+            pred_box = self._predicted_box(track)
+            for col, det in enumerate(detections):
+                if track.label != det.label:
+                    continue
+                iou = box_iou(pred_box, det.box)
+                if iou < 0.3:
+                    continue
+                similarity, _ = self._appearance_similarity(appearance, det_features[col], mode='active')
+                if similarity is not None:
+                    if similarity < self.appearance_reject_threshold:
+                        metrics['rejected_overlaps'] += 1
+                        continue
+                    sim_cache[(row, col)] = similarity
+                cost[row, col] = 1.0 - iou
+        matches, unmatched_tracks, unmatched_dets = _assign_cost(cost)
+        for track_idx, det_idx in matches:
+            feature = det_features[det_idx]
+            similarity = sim_cache.get((track_idx, det_idx))
+            method = 'appearance_iou' if similarity is not None else 'motion_iou'
+            if similarity is not None:
+                metrics['appearance_matches'] += 1
+            else:
+                metrics['motion_matches'] += 1
+            self._commit(
+                tracks[track_idx],
+                detections[det_idx],
+                timestamp,
+                feature,
+                method,
+                similarity,
+                is_clean=det_clean[det_idx],
             )
         return unmatched_tracks, unmatched_dets
 
@@ -295,57 +541,162 @@ class BoTSortReIdTracker(BaseTracker):
         ]
         for track_id in expired:
             self.lost.pop(track_id, None)
-            self.features.pop(track_id, None)
+            self._appearances.pop(track_id, None)
         if len(self.lost) > self.max_tracks:
             oldest = sorted(self.lost.values(), key=lambda item: item.lost_at)
             for item in oldest[:len(self.lost) - self.max_tracks]:
                 self.lost.pop(item.track.track_id, None)
-                self.features.pop(item.track.track_id, None)
+                self._appearances.pop(item.track.track_id, None)
 
-    def _reactivate(
+    def _reassociate(
         self,
+        candidate_tracks: Sequence[Track],
         detections: Sequence[ParsedDetection],
         det_features: Sequence[Optional[np.ndarray]],
+        det_clean: Sequence[bool],
         timestamp: float,
+        metrics: Dict[str, Any],
     ):
-        candidates = list(self.lost.values())
-        invalid = 1e5
-        cost = np.full((len(candidates), len(detections)), invalid, dtype=np.float64)
-        for row, lost in enumerate(candidates):
-            for col, det in enumerate(detections):
-                feature = det_features[col]
-                if lost.track.label != det.label or feature is None:
-                    continue
-                similarity = float(np.dot(lost.feature, feature))
-                if similarity >= self.appearance_threshold:
-                    cost[row, col] = 1.0 - similarity
-        matches, _, unmatched_dets = _assign_cost(cost)
-        for lost_idx, det_idx in matches:
-            item = candidates[lost_idx]
-            track = item.track
-            self.lost.pop(track.track_id, None)
-            self.tracks.append(track)
-            self._kf_state[track.track_id] = self._kf.initiate(xyxy_to_xyah(detections[det_idx].box))
-            score = float(np.dot(item.feature, det_features[det_idx]))
-            self._commit(
-                track, detections[det_idx], timestamp, det_features[det_idx],
-                'appearance_reactivation', score, status='reactivated',
-            )
-            self._annotate(
-                track, 'reactivated', 'appearance_reactivation', score,
-                lost_seconds=max(0.0, timestamp - item.lost_at),
-            )
-        return unmatched_dets
+        """Unified Stage 4: recover occluded/jumped confirmed tracks and reactivate lost gallery."""
+        lost_items = list(self.lost.values())
+        num_live = len(candidate_tracks)
+        num_rows = num_live + len(lost_items)
+        if num_rows == 0 or not detections:
+            return set(), list(range(len(detections)))
 
-    def _start(self, det, timestamp, feature, degraded_reason=None):
+        invalid = 1e5
+        min_iou = max(self.proximity_threshold, 1.0 - self.match_thresh)
+        cost = np.full((num_rows, len(detections)), invalid, dtype=np.float64)
+        match_kind: Dict[Tuple[int, int], Tuple[str, Optional[float]]] = {}
+
+        for row, track in enumerate(candidate_tracks):
+            appearance = self._appearances.get(track.track_id)
+            pred_box = self._predicted_box(track)
+            for col, det in enumerate(detections):
+                if track.label != det.label:
+                    continue
+                feat = det_features[col]
+                similarity, ema_sim = self._appearance_similarity(appearance, feat, mode='active')
+                if (
+                    similarity is not None
+                    and similarity >= self.appearance_threshold
+                    and (track.misses < 3 or (ema_sim is not None and ema_sim >= self.appearance_reject_threshold))
+                ):
+                    # Slight tie-break preference over lost gallery when similarity is identical.
+                    cost[row, col] = max(0.0, (1.0 - similarity) - 1e-4)
+                    match_kind[(row, col)] = ('occlusion_recovery', similarity)
+                    continue
+                if track.misses > 0:
+                    iou = box_iou(pred_box, det.box)
+                    if iou >= min_iou:
+                        if similarity is not None and similarity < self.appearance_reject_threshold:
+                            metrics['rejected_overlaps'] += 1
+                            continue
+                        cost[row, col] = 1.0 + (1.0 - iou)
+                        match_kind[(row, col)] = ('motion_recovery', similarity)
+
+        for offset, lost in enumerate(lost_items):
+            row = num_live + offset
+            for col, det in enumerate(detections):
+                feat = det_features[col]
+                if lost.track.label != det.label or feat is None:
+                    continue
+                similarity, ema_sim = self._appearance_similarity(lost.appearance, feat, mode='lost')
+                if (
+                    similarity is not None
+                    and similarity >= self.appearance_threshold
+                    and ema_sim is not None
+                    and ema_sim >= self.appearance_reject_threshold
+                ):
+                    cost[row, col] = 1.0 - similarity
+                    match_kind[(row, col)] = ('reactivation', similarity)
+
+        matches, _, unmatched_dets = _assign_cost(cost)
+        recovered_track_ids = set()
+        for row, det_idx in matches:
+            kind, score = match_kind[(row, det_idx)]
+            det = detections[det_idx]
+            feat = det_features[det_idx]
+            if row < num_live:
+                track = candidate_tracks[row]
+                prev_misses = track.misses
+                recovered_track_ids.add(track.track_id)
+                if kind == 'occlusion_recovery':
+                    metrics['occlusion_recoveries'] += 1
+                    self._session_occlusion_recoveries += 1
+                    self._commit(
+                        track,
+                        det,
+                        timestamp,
+                        feat,
+                        'appearance_occlusion_recovery',
+                        score,
+                        status='recovered',
+                        is_clean=det_clean[det_idx],
+                        reset_kf=(prev_misses >= 3 or prev_misses == 0),
+                        extra_attrs={'occluded_misses': int(prev_misses)},
+                    )
+                else:
+                    if score is not None:
+                        metrics['appearance_matches'] += 1
+                    else:
+                        metrics['motion_matches'] += 1
+                    self._commit(
+                        track,
+                        det,
+                        timestamp,
+                        feat,
+                        'appearance_iou' if score is not None else 'motion_iou',
+                        score,
+                        status='matched',
+                        is_clean=det_clean[det_idx],
+                    )
+            else:
+                item = lost_items[row - num_live]
+                track = item.track
+                self.lost.pop(track.track_id, None)
+                self._appearances[track.track_id] = item.appearance
+                self.tracks.append(track)
+                # Reset discontinuous pre-absence trajectory segment before committing re-entry.
+                track.history.clear()
+                track.box_history.clear()
+                track.segment_start_ts = float(timestamp)
+                track.reentry_count += 1
+                track.last_reactivated_ts = float(timestamp)
+                metrics['reactivations'] += 1
+                self._session_reactivations += 1
+                self._commit(
+                    track,
+                    det,
+                    timestamp,
+                    feat,
+                    'appearance_reactivation',
+                    score,
+                    status='reactivated',
+                    is_clean=det_clean[det_idx],
+                    reset_kf=True,
+                    extra_attrs={'lost_seconds': max(0.0, float(timestamp) - item.lost_at)},
+                )
+        return recovered_track_ids, unmatched_dets
+
+    def _start(
+        self,
+        det: ParsedDetection,
+        timestamp: float,
+        feature: Optional[np.ndarray],
+        degraded_reason: Optional[str] = None,
+        *,
+        is_clean: bool = True,
+    ) -> None:
         ineligible_reason = det.payload.pop('_reid_rejected_reason', None)
         live_ids = {item.track_id for item in self.tracks} | set(self.lost)
         track = new_track(
             self._ids.allocate(live_ids=live_ids), det, timestamp, self.history_size
         )
         self.tracks.append(track)
+        self._seen_track_ids.add(track.track_id)
         self._kf_state[track.track_id] = self._kf.initiate(xyxy_to_xyah(det.box))
-        self._update_feature(track.track_id, feature)
+        self._update_feature(track.track_id, feature, is_clean=is_clean)
         if degraded_reason:
             self._annotate(track, 'degraded', 'new', degradation_reason=degraded_reason)
         elif ineligible_reason:
@@ -361,17 +712,34 @@ class BoTSortReIdTracker(BaseTracker):
         detections: Optional[Iterable[Dict[str, Any]]] = None,
         timestamp: Optional[float] = None,
         degraded_reason: Optional[str] = None,
-        camera_motion: Optional[Sequence[float]] = None,
+        camera_motion: Optional[Any] = None,
     ) -> List[Track]:
         self._frame_index += 1
         ts = resolve_timestamp(timestamp, self._frame_index)
-        if camera_motion is not None and len(camera_motion) >= 2:
-            self._camera_shift = (float(camera_motion[0]), float(camera_motion[1]))
-        else:
-            self._camera_shift = (0.0, 0.0)
+        if degraded_reason:
+            self._session_degraded_frames += 1
+
+        metrics: Dict[str, Any] = {
+            'active_tracks': 0,
+            'confirmed_tracks': 0,
+            'occluded_tracks': 0,
+            'lost_gallery_size': 0,
+            'appearance_matches': 0,
+            'motion_matches': 0,
+            'low_score_matches': 0,
+            'occlusion_recoveries': 0,
+            'reactivations': 0,
+            'rejected_overlaps': 0,
+            'new_tracks': 0,
+            'degraded': bool(degraded_reason),
+            'degraded_reason': degraded_reason,
+        }
+
         self._expire_lost(ts)
+        self._apply_camera_motion(camera_motion)
         step_dt = self._step_estimator.step(ts)
         self._predict(step_dt)
+
         raw = []
         for detection in detections or []:
             item = dict(detection)
@@ -379,6 +747,7 @@ class BoTSortReIdTracker(BaseTracker):
             raw.append(item)
         parsed = parse_detections(raw, self.label_filter)
         parsed_features = [_feature(det) for det in parsed]
+
         high_indexes = [idx for idx, det in enumerate(parsed) if det.score >= self.track_high_thresh]
         low_indexes = [
             idx for idx, det in enumerate(parsed)
@@ -386,34 +755,77 @@ class BoTSortReIdTracker(BaseTracker):
         ]
         high = [parsed[idx] for idx in high_indexes]
         high_features = [parsed_features[idx] for idx in high_indexes]
+        high_peer_ious = _peer_max_ious(high)
+        high_clean = [
+            self._is_clean_for_feature_update(det, high_peer_ious[i])
+            for i, det in enumerate(high)
+        ]
         low = [parsed[idx] for idx in low_indexes]
 
-        active_before = list(self.tracks)
-        unmatched_track_idx, unmatched_high_idx = self._match_active(
-            active_before, high, high_features, ts
+        confirmed_active = [t for t in self.tracks if t.hits >= self.min_hits and t.misses == 0]
+        confirmed_occluded = [t for t in self.tracks if t.hits >= self.min_hits and t.misses > 0]
+        unconfirmed = [t for t in self.tracks if t.hits < self.min_hits]
+
+        # Stage 1: Confirmed active tracks vs high-score detections.
+        unmatched_active_idx, unmatched_high_idx = self._match_active(
+            confirmed_active, high, high_features, high_clean, ts, metrics
         )
-        remaining_tracks = [active_before[idx] for idx in unmatched_track_idx]
-        unmatched_low_track_idx, _ = self._match_low(remaining_tracks, low, ts)
-        still_unmatched = [remaining_tracks[idx] for idx in unmatched_low_track_idx]
-        for track in still_unmatched:
+
+        # Stage 2: Remaining confirmed active tracks vs low-score detections (motion only).
+        remaining_active = [confirmed_active[idx] for idx in unmatched_active_idx]
+        unmatched_low_track_idx, _ = self._match_low(remaining_active, low, ts, metrics)
+        still_unmatched_active = [remaining_active[idx] for idx in unmatched_low_track_idx]
+
+        # Stage 3: Unconfirmed tracks vs remaining high-score detections.
+        rem_high = [high[idx] for idx in unmatched_high_idx]
+        rem_high_features = [high_features[idx] for idx in unmatched_high_idx]
+        rem_high_clean = [high_clean[idx] for idx in unmatched_high_idx]
+        unmatched_unconf_idx, rem_high_idx_after_s3 = self._match_unconfirmed(
+            unconfirmed, rem_high, rem_high_features, rem_high_clean, ts, metrics
+        )
+        for idx in unmatched_unconf_idx:
+            track = unconfirmed[idx]
+            mark_missed(track)
+            if track.misses >= 2:
+                if track in self.tracks:
+                    self.tracks.remove(track)
+                self._kf_state.pop(track.track_id, None)
+                self._appearances.pop(track.track_id, None)
+
+        # Stage 4: Unified occlusion recovery (confirmed_occluded + unmatched active) & lost reactivation.
+        s4_dets = [rem_high[idx] for idx in rem_high_idx_after_s3]
+        s4_features = [rem_high_features[idx] for idx in rem_high_idx_after_s3]
+        s4_clean = [rem_high_clean[idx] for idx in rem_high_idx_after_s3]
+        s4_candidates = list(confirmed_occluded) + list(still_unmatched_active)
+        recovered_ids, remaining_s4_det_idx = self._reassociate(
+            s4_candidates, s4_dets, s4_features, s4_clean, ts, metrics
+        )
+
+        # Stage 5: Age unmatched confirmed tracks, promote expired tracks to lost, spawn new tracks.
+        for track in s4_candidates:
+            if track.track_id in recovered_ids:
+                continue
             mark_missed(track)
             if track.misses >= self.max_misses:
-                self.tracks.remove(track)
+                if track in self.tracks:
+                    self.tracks.remove(track)
                 self._kf_state.pop(track.track_id, None)
-                feature = self.features.get(track.track_id)
-                if feature is not None and self.reid_memory_seconds > 0:
-                    self.lost[track.track_id] = LostTrack(track, feature, ts)
+                appearance = self._appearances.get(track.track_id)
+                if appearance is not None and self.reid_memory_seconds > 0:
+                    self.lost[track.track_id] = LostTrack(track, appearance, ts)
                 else:
-                    self.features.pop(track.track_id, None)
+                    self._appearances.pop(track.track_id, None)
 
-        unmatched_high = [high[idx] for idx in unmatched_high_idx]
-        unmatched_features = [high_features[idx] for idx in unmatched_high_idx]
-        remaining_det_idx = self._reactivate(unmatched_high, unmatched_features, ts)
-        for index in remaining_det_idx:
-            if unmatched_high[index].score >= self.new_track_thresh:
+        for idx in remaining_s4_det_idx:
+            if s4_dets[idx].score >= self.new_track_thresh:
                 self._start(
-                    unmatched_high[index], ts, unmatched_features[index], degraded_reason
+                    s4_dets[idx],
+                    ts,
+                    s4_features[idx],
+                    degraded_reason,
+                    is_clean=s4_clean[idx],
                 )
+                metrics['new_tracks'] += 1
 
         if degraded_reason:
             for track in self.tracks:
@@ -423,24 +835,38 @@ class BoTSortReIdTracker(BaseTracker):
                         (track.payload.get('attributes') or {}).get('association_method', 'motion_iou'),
                         degradation_reason=degraded_reason,
                     )
+
         if len(self.tracks) > self.max_tracks:
             keep = sorted(self.tracks, key=lambda item: (item.misses, -item.last_seen_ts))[:self.max_tracks]
             keep_ids = {item.track_id for item in keep}
             for track in self.tracks:
                 if track.track_id not in keep_ids:
                     self._kf_state.pop(track.track_id, None)
-                    self.features.pop(track.track_id, None)
+                    self._appearances.pop(track.track_id, None)
             self.tracks = keep
-        return confirmed_tracks(self.tracks, self.min_hits)
+
+        visible = confirmed_tracks(self.tracks, self.min_hits)
+        metrics['active_tracks'] = len(self.tracks)
+        metrics['confirmed_tracks'] = len(visible)
+        metrics['occluded_tracks'] = sum(
+            1 for item in self.tracks if item.hits >= self.min_hits and item.misses > 0
+        )
+        metrics['lost_gallery_size'] = len(self.lost)
+        metrics['session_frames'] = self._frame_index
+        metrics['session_degraded_frames'] = self._session_degraded_frames
+        metrics['session_reactivations'] = self._session_reactivations
+        metrics['session_occlusion_recoveries'] = self._session_occlusion_recoveries
+        metrics['session_unique_tracks'] = len(self._seen_track_ids)
+        self._last_metrics = metrics
+        return visible
 
     def handle_scene_cut(self, timestamp: float) -> None:
         """Discard motion state while preserving appearance identities."""
         ts = float(timestamp)
         for track in list(self.tracks):
-            feature = self.features.get(track.track_id)
-            if feature is not None and self.reid_memory_seconds > 0:
-                self.lost[track.track_id] = LostTrack(track, feature, ts)
+            appearance = self._appearances.get(track.track_id)
+            if appearance is not None and self.reid_memory_seconds > 0:
+                self.lost[track.track_id] = LostTrack(track, appearance, ts)
         self.tracks = []
         self._kf_state = {}
         self._step_estimator.reset()
-        self._camera_shift = (0.0, 0.0)

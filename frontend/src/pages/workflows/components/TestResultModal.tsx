@@ -1,4 +1,4 @@
-import { tr } from '@/i18n/tr';
+import { tr, trf } from '@/i18n/tr';
 import React, { useMemo } from 'react';
 import { Badge, Tag, Space, Descriptions, Image } from 'antd';
 import Button from '@/components/common/AppButton';
@@ -157,8 +157,29 @@ const TestResultNode = ({ data, selected }: { data: any; selected?: boolean }) =
 
           {/* ROI 过滤提示 */}
           {testResult.data?.debug_info?.roi_filter_enabled && (
-            <div className="node-metric" style={{ color: '#faad14', fontSize: '11px' }}>
+            <div className="node-metric" style={{ color: 'var(--app-warning)', fontSize: '11px' }}>
               <span>ROI: {testResult.data.debug_info.detections_before_roi} → {testResult.data.detection_count}</span>
+            </div>
+          )}
+
+          {/* 追踪与 ReID 状态徽标 */}
+          {testResult.data?.debug_info?.backend && (
+            <div className="node-metric" style={{ fontSize: '11px', gap: 4, flexWrap: 'wrap' }}>
+              <Tag
+                color={testResult.data.debug_info.backend === 'botsort_reid' ? 'cyan' : 'default'}
+                style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}
+              >
+                {testResult.data.debug_info.backend === 'botsort_reid' ? 'ReID' : testResult.data.debug_info.backend}
+              </Tag>
+              {testResult.data.debug_info.reid_degraded_reason ? (
+                <Tag color="warning" style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>
+                  {tr("已降级")}
+                </Tag>
+              ) : testResult.data.debug_info.backend === 'botsort_reid' ? (
+                <Tag color="success" style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>
+                  {tr("正常")}
+                </Tag>
+              ) : null}
             </div>
           )}
 
@@ -558,17 +579,99 @@ const TestResultModal: React.FC<TestResultModalProps> = ({
                           </Descriptions.Item>
                         )}
 
+                        {selectedNode.data.testResult.data?.debug_info?.backend && (
+                          <Descriptions.Item label={tr("追踪与 ReID 调试")}>
+                            <Space direction="vertical" size={6} style={{ width: '100%' }}>
+                              <Space wrap size={6}>
+                                <Tag color={selectedNode.data.testResult.data.debug_info.backend === 'botsort_reid' ? 'cyan' : 'default'}>
+                                  {selectedNode.data.testResult.data.debug_info.backend}
+                                </Tag>
+                                {selectedNode.data.testResult.data.debug_info.reid_model_contract && (
+                                  <Tag>{selectedNode.data.testResult.data.debug_info.reid_model_contract}</Tag>
+                                )}
+                                {selectedNode.data.testResult.data.debug_info.reid_degraded_reason ? (
+                                  <Tag color="warning">
+                                    {trf("降级：__VAR0__", [selectedNode.data.testResult.data.debug_info.reid_degraded_reason])}
+                                  </Tag>
+                                ) : selectedNode.data.testResult.data.debug_info.backend === 'botsort_reid' ? (
+                                  <Tag color="success">{tr("外观特征正常")}</Tag>
+                                ) : null}
+                              </Space>
+                              {selectedNode.data.testResult.data.debug_info.reid_telemetry && (
+                                <div style={{
+                                  display: 'grid',
+                                  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                                  gap: '4px 12px',
+                                  fontSize: 12,
+                                  fontFamily: 'var(--app-font-mono)',
+                                  fontVariantNumeric: 'tabular-nums',
+                                  color: 'var(--app-text-secondary)',
+                                }}>
+                                  <span>{tr("外观匹配")}: {selectedNode.data.testResult.data.debug_info.reid_telemetry.appearance_matches ?? 0}</span>
+                                  <span>{tr("运动匹配")}: {selectedNode.data.testResult.data.debug_info.reid_telemetry.motion_matches ?? 0}</span>
+                                  <span>{tr("遮挡恢复")}: {selectedNode.data.testResult.data.debug_info.reid_telemetry.occlusion_recoveries ?? 0}</span>
+                                  <span>{tr("离场重激活")}: {selectedNode.data.testResult.data.debug_info.reid_telemetry.reactivations ?? 0}</span>
+                                  <span>{tr("交叉拒识")}: {selectedNode.data.testResult.data.debug_info.reid_telemetry.rejected_overlaps ?? 0}</span>
+                                  <span>{tr("丢失库容量")}: {selectedNode.data.testResult.data.debug_info.reid_telemetry.lost_gallery_size ?? 0}</span>
+                                  {selectedNode.data.testResult.data.debug_info.reid_telemetry.reid_inference_ms != null && (
+                                    <span>{tr("ReID 推理")}: {Number(selectedNode.data.testResult.data.debug_info.reid_telemetry.reid_inference_ms).toFixed(1)}ms</span>
+                                  )}
+                                  {selectedNode.data.testResult.data.debug_info.reid_telemetry.reid_crop_rejected > 0 && (
+                                    <span>{tr("裁剪过滤")}: {selectedNode.data.testResult.data.debug_info.reid_telemetry.reid_crop_rejected}</span>
+                                  )}
+                                </div>
+                              )}
+                            </Space>
+                          </Descriptions.Item>
+                        )}
+
                         {selectedNode.data.testResult.data?.detections && (
                           <Descriptions.Item label={tr("检测结果")}>
                             <Space direction="vertical" size="small" style={{ width: '100%' }}>
-                              {selectedNode.data.testResult.data.detections.map((det: any, i: number) => (
-                                <div key={i} className="detection-item">
-                                  <Tag color="blue">{det.label}</Tag>
-                                  <span className="confidence">
-                                    {tr("置信度:")} {(det.confidence * 100).toFixed(1)}%
-                                  </span>
-                                </div>
-                              ))}
+                              {selectedNode.data.testResult.data.detections.map((det: any, i: number) => {
+                                const attrs = det?.attributes || {};
+                                const reidStatus = attrs.reid_status;
+                                const assocMethod = attrs.association_method;
+                                const appScore = attrs.appearance_score;
+                                const ineligibleReason = attrs.reid_ineligible_reason;
+                                return (
+                                  <div key={i} className="detection-item" style={{ flexWrap: 'wrap', gap: 6 }}>
+                                    <Space wrap size={4}>
+                                      {det.track_id !== undefined && det.track_id !== null && (
+                                        <Tag color="geekblue" style={{ fontFamily: 'var(--app-font-mono)' }}>
+                                          #{det.track_id}
+                                        </Tag>
+                                      )}
+                                      <Tag color="blue">{det.label}</Tag>
+                                      {reidStatus && (
+                                        <Tag
+                                          color={
+                                            reidStatus === 'degraded'
+                                              ? 'warning'
+                                              : reidStatus === 'reactivated' || reidStatus === 'recovered'
+                                                ? 'success'
+                                                : 'cyan'
+                                          }
+                                        >
+                                          {reidStatus}
+                                        </Tag>
+                                      )}
+                                      {assocMethod && <Tag>{assocMethod}</Tag>}
+                                      {typeof appScore === 'number' && (
+                                        <span style={{ fontSize: 11, fontFamily: 'var(--app-font-mono)', color: 'var(--app-text-secondary)' }}>
+                                          sim={appScore.toFixed(2)}
+                                        </span>
+                                      )}
+                                      {ineligibleReason && (
+                                        <Tag color="default">{trf("跳过特征：__VAR0__", [ineligibleReason])}</Tag>
+                                      )}
+                                    </Space>
+                                    <span className="confidence">
+                                      {tr("置信度:")} {(det.confidence * 100).toFixed(1)}%
+                                    </span>
+                                  </div>
+                                );
+                              })}
                             </Space>
                           </Descriptions.Item>
                         )}

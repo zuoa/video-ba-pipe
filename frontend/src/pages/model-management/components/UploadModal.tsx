@@ -1,7 +1,8 @@
 import { tr } from '@/i18n/tr';
 import React, { useState } from 'react';
-import { Form, Input, Select, Row, Col, message, Upload, Radio, Switch } from 'antd';
+import { Alert, Button as AntButton, Form, Input, Select, Row, Col, message, Upload, Radio, Switch } from 'antd';
 import { InboxOutlined } from '@ant-design/icons';
+import { useNavigate } from '@umijs/max';
 import { uploadModel, importModelFromSource } from '@/services/api';
 import type { RcFile, UploadFile } from 'antd/es/upload/interface';
 import AppModal from '@/components/common/AppModal';
@@ -29,6 +30,7 @@ const extensionModelHints: Record<string, { model_type: string; framework: strin
 };
 
 const UploadModal: React.FC<UploadModalProps> = ({ visible, onCancel, onSuccess }) => {
+  const navigate = useNavigate();
   const [form] = Form.useForm();
   const [fileList, setFileList] = useState<UploadFile[]>([]);
   const [uploading, setUploading] = useState(false);
@@ -179,6 +181,24 @@ const UploadModal: React.FC<UploadModalProps> = ({ visible, onCancel, onSuccess 
       okText={sourceType === 'local' ? tr("上传模型") : tr("拉取模型")}
       cancelText={tr("取消")}
     >
+      <Alert
+        type="info"
+        showIcon
+        style={{ marginTop: 12 }}
+        message={tr("行人 ReID 特征模型请在“行人 ReID”页面单独上传并校验，以便按平台自动选择 ONNX / TensorRT / RKNN 制品。")}
+        action={
+          <AntButton
+            size="small"
+            type="link"
+            onClick={() => {
+              handleCancel();
+              navigate('/reid-models');
+            }}
+          >
+            {tr("前往行人 ReID")}
+          </AntButton>
+        }
+      />
       <Form
         form={form}
         layout="vertical"

@@ -368,8 +368,17 @@ def apply_line_count(
         if anchor_point(box, resolved.anchor_y_ratio) is None:
             continue
         seen.add(track_id)
+        det_attrs = det.get("attributes") or {}
+        reactivated = bool(
+            det_attrs.get("reidentified") or det_attrs.get("reid_status") == "reactivated"
+        )
         is_new_track = track_id not in records
         record = records.setdefault(track_id, {"lines": {}})
+        if reactivated:
+            # Re-entering tracks must re-anchor without synthesizing a crossing segment
+            # across the pre-absence location.
+            record["lines"].clear()
+            is_new_track = False
         record["last_seen_ts"] = clock_ts
         samples = _sample_sequence_for_track(
             is_new_track,

@@ -288,3 +288,99 @@ def test_old_script_signature_ignores_frame_timestamp():
     result = algo.process(frame, frame_timestamp=99)
     assert result["detections"] == []
     assert "frame_timestamp" not in captured["kwargs"]
+
+
+def test_script_reid_skips_low_score_and_respects_label_filter_and_emits_telemetry():
+    script = _load_script()
+    seen_boxes = []
+
+    class FakeReIdBackend:
+        def infer(self, _frame, boxes):
+            seen_boxes.append(list(boxes))
+            return {
+                "details": [{"index": 0, "embedding": [1.0, 0.0]}],
+                "metadata": {"model_contract": "osnet-v2", "inference_time_ms": 6.5},
+            }
+
+        def cleanup(self):
+            return None
+
+    state = {
+        "tracker": script.create_tracker(
+            "botsort_reid", min_hits=1, track_high_thresh=0.5, label_filter=["pedestrian"],
+        ),
+        "backend": "botsort_reid",
+        "identity_key": None,
+        "event": script.init_event_state({}),
+        "reid_backend": FakeReIdBackend(),
+        "reid_error": None,
+        "reid_contract": None,
+        "tracking_session_id": "session-telemetry",
+        "camera_motion_frame": None,
+    }
+    upstream = {
+        "detector": {"detections": [
+            {"box": [0, 0, 20, 60], "confidence": 0.9, "label": "pedestrian"},
+            {"box": [30, 0, 50, 60], "confidence": 0.25, "label": "pedestrian"},
+            {"box": [60, 0, 80, 60], "confidence": 0.95, "label": "car"},
+        ]}
+    }
+    result = script.process(
+        _frame(),
+        {"backend": "botsort_reid", "label_filter": "pedestrian", "track_high_thresh": 0.5},
+        state=state,
+        upstream_results=upstream,
+        frame_rgb=_frame(),
+        frame_timestamp=1.0,
+    )
+    # Only the high-score pedestrian box should be sent to ReID inference.
+    assert seen_boxes == [[[0, 0, 20, 60]]]
+    telemetry = result["metadata"]["reid_telemetry"]
+    assert telemetry["reid_candidates"] == 1
+    assert telemetry["reid_extracted"] == 1
+    assert telemetry["reid_inference_ms"] == 6.5
+    assert telemetry["degraded"] is False
+    assert telemetry["new_tracks"] == 1
+    assert "_reid_embedding" not in result["detections"][0]
+
+
+def test_script_reid_retries_transient_init_failure_with_backoff(monkeypatch):
+    script = _load_script()
+    attempts = {"count": 0}
+
+    class FakeReIdBackend:
+        def infer(self, _frame, boxes):
+            return {
+                "details": [{"index": i, "embedding": [1.0, 0.0]} for i in range(len(boxes))],
+                "metadata": {"model_contract": "osnet-recovered"},
+            }
+
+        def cleanup(self):
+            return None
+
+    def fake_init_reid(_config):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return None, "runtime_unavailable:ConnectionRefusedError:starting", None, None
+        return FakeReIdBackend(), None, "osnet-recovered", 0.78
+
+    monkeypatch.setattr(script, "_init_reid_backend", fake_init_reid)
+    config = {"backend": "botsort_reid", "reid_model_bundle_id": 7, "min_hits": 1}
+    state = script.init(config)
+    assert state["reid_backend"] is None
+    assert attempts["count"] == 1
+
+    upstream = {"det": {"detections": [{"box": [0, 0, 20, 60], "confidence": 0.9, "label": "person"}]}}
+    # Before backoff expires, stays degraded without retrying.
+    first = script.process(_frame(), config, state=state, upstream_results=upstream, frame_rgb=_frame(), frame_timestamp=1.0)
+    assert first["metadata"]["reid_degraded_reason"] is not None
+    assert attempts["count"] == 1
+
+    # Simulate backoff elapsed -> retries and recovers automatically.
+    state["reid_next_retry_ts"] = 0.0
+    second = script.process(_frame(), config, state=state, upstream_results=upstream, frame_rgb=_frame(), frame_timestamp=2.0)
+    assert attempts["count"] == 2
+    assert second["metadata"]["reid_degraded_reason"] is None
+    assert second["metadata"]["reid_model_contract"] == "osnet-recovered"
+    assert state["tracker"].appearance_threshold == 0.78
+

@@ -67,13 +67,16 @@ export const getTrackerEventFormValues = (algorithm?: any, nodeConfig: Record<st
     lineBufferPx: firstFiniteNumber(nodeConfig.line_buffer_px, 8),
     lineBufferMode: nodeConfig.line_buffer_mode || 'pixels',
     lineBufferRatio: firstFiniteNumber(nodeConfig.line_buffer_ratio, 0.15),
-    countingBackend: nodeConfig.backend || 'bytetrack',
+    countingBackend: nodeConfig.backend || scriptConfig.backend || 'bytetrack',
     countingLabels: formatLabelFilter(nodeConfig.counting_labels, 'person'),
     countingAnchor: nodeConfig.anchor || 'bottom_center',
     anchorYRatio: firstFiniteNumber(nodeConfig.anchor_y_ratio, 0.85),
     reentryCooldownSeconds: firstFiniteNumber(nodeConfig.reentry_cooldown_seconds, 0),
     maxStepHeightRatio: firstFiniteNumber(nodeConfig.max_step_height_ratio, 5),
     maxCenterDistRatio: firstFiniteNumber(nodeConfig.max_center_dist_ratio, 1.5),
+    reidModelBundleId: nodeConfig.reid_model_bundle_id ?? undefined,
+    reidAppearanceThreshold: firstFiniteNumber(nodeConfig.appearance_threshold),
+    reidMemorySeconds: firstFiniteNumber(nodeConfig.reid_memory_seconds),
   };
 };
 
@@ -111,6 +114,12 @@ export const trackerEventConfigFromForm = (values: Record<string, any>) => {
     config.max_step_height_ratio = values.maxStepHeightRatio ?? 5;
     config.max_center_dist_ratio = values.maxCenterDistRatio ?? 1.5;
   }
+  config.reid_model_bundle_id =
+    values.reidModelBundleId !== undefined && values.reidModelBundleId !== null && values.reidModelBundleId !== ''
+      ? Number(values.reidModelBundleId)
+      : undefined;
+  config.appearance_threshold = firstFiniteNumber(values.reidAppearanceThreshold);
+  config.reid_memory_seconds = firstFiniteNumber(values.reidMemorySeconds);
   return config;
 };
 

@@ -16,6 +16,7 @@ import {
   Divider,
   Row,
   Col,
+  Tag,
 } from 'antd';
 import Button from '@/components/common/AppButton';
 import {
@@ -46,8 +47,10 @@ import {
   getPluginModules,
   getFaceGalleries,
   getReIdModelBundles,
+  getReIdRuntime,
   type FaceGallery,
   type ReIdModelBundle,
+  type ReIdRuntimeStatus,
 } from '@/services/api';
 import type { Script } from '@/services/api';
 import CascadeEditor, {
@@ -210,6 +213,7 @@ export default function AlgorithmWizard() {
   const [models, setModels] = useState<any[]>([]);
   const [faceGalleries, setFaceGalleries] = useState<FaceGallery[]>([]);
   const [reidModelBundles, setReIdModelBundles] = useState<ReIdModelBundle[]>([]);
+  const [reidRuntime, setReIdRuntime] = useState<ReIdRuntimeStatus | null>(null);
   const [selectedDetector, setSelectedDetector] = useState<SelectedDetector | null>(null);
   const [configSchema, setConfigSchema] = useState<ConfigSchema>({});
   const [modelItems, setModelItems] = useState<{ [key: string]: string[] }>({});
@@ -230,13 +234,14 @@ export default function AlgorithmWizard() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [scriptsData, modelsData, algorithmsData, pluginData, faceGalleryData, reidData] = await Promise.all([
+      const [scriptsData, modelsData, algorithmsData, pluginData, faceGalleryData, reidData, reidRuntimeData] = await Promise.all([
         getScripts().catch(() => ({ scripts: [] })),
         getModels().catch(() => ({ models: [] })),
         editId ? getAlgorithms() : Promise.resolve([]),
         getPluginModules().catch(() => ({ modules: [], capabilities: {} })),
         getFaceGalleries().catch(() => ({ galleries: [] })),
         getReIdModelBundles().catch(() => ({ bundles: [] })),
+        getReIdRuntime().catch(() => null),
       ]);
       const availableScripts = getAvailableDetectorPresets(scriptsData?.scripts || []);
       setScripts(availableScripts);
@@ -244,6 +249,7 @@ export default function AlgorithmWizard() {
       const availableFaceGalleries = faceGalleryData?.galleries || [];
       setFaceGalleries(availableFaceGalleries);
       setReIdModelBundles(reidData?.bundles || []);
+      setReIdRuntime(reidRuntimeData);
       setOcrRuntimeAvailable(pluginData?.capabilities?.ocr?.available === true);
       setOcrRuntimeError(pluginData?.capabilities?.ocr?.error || '');
       setOcrBackends(Array.isArray(pluginData?.capabilities?.ocr?.backends)
@@ -786,8 +792,12 @@ export default function AlgorithmWizard() {
 
   const collectConfigData = () => {
     const config: any = {};
+    const currentValues = form.getFieldsValue(true) as Record<string, any>;
 
     for (const [key, field] of Object.entries(configSchema)) {
+      if (!isConfigFieldVisible(field, configSchema, currentValues)) {
+        continue;
+      }
       if (field.type === 'model_list') {
         const items = [];
         const itemIds = modelItems[key] || [];
@@ -1357,26 +1367,102 @@ export default function AlgorithmWizard() {
               {Object.entries(configSchema)
                 .filter(([, field]) => isConfigFieldVisible(field, configSchema, configFormValues))
                 .map(([key, field]) => (
+                <React.Fragment key={key}>
                 <Form.Item
-                  key={key}
                   name={field.type === 'model_list' ? undefined : `config_${key}`}
                   label={
                     <Space>
-                      {field.label || key}
+                      {field.label ? tr(field.label) : key}
                       {field.required && <span className="required">*</span>}
                     </Space>
                   }
-                  extra={field.description}
-                  rules={field.required && field.type !== 'model_list' ? [{ required: true, message: trf("请填写__VAR0__", [field.label || key]) }] : []}
+                  extra={field.description ? tr(field.description) : undefined}
+                  rules={field.required && field.type !== 'model_list' ? [{ required: true, message: trf("请填写__VAR0__", [field.label ? tr(field.label) : key]) }] : []}
                   initialValue={field.type !== 'model_list' ? field.default : undefined}
                 >
                   {renderConfigField(key, field)}
                 </Form.Item>
+                {field.type === 'reid_model_select' ? renderReIdSelectionAlerts(key) : null}
+                </React.Fragment>
               ))}
             </Form>
           )}
         </div>
       </>
+    );
+  };
+
+  const renderReIdSelectionAlerts = (key: string) => {
+    const selectableBundles = reidModelBundles.filter(
+      (bundle) => bundle.enabled && bundle.artifacts.some((artifact) => artifact.enabled),
+    );
+    const currentSelectedId = configFormValues?.[`config_${key}`];
+    const selectedBundle = currentSelectedId
+      ? reidModelBundles.find((b) => String(b.id) === String(currentSelectedId))
+      : undefined;
+    const selectedReadiness = selectedBundle
+      ? reidRuntime?.bundles.find((item) => item.bundle_id === selectedBundle.id)
+      : undefined;
+    const missingSelectedBundle = Boolean(currentSelectedId && !selectedBundle);
+    const disabledOrEmptySelected = Boolean(
+      selectedBundle && (!selectedBundle.enabled || !selectedBundle.artifacts.some((a) => a.enabled)),
+    );
+    const incompatibleSelected = Boolean(
+      selectedBundle && selectedReadiness && !selectedReadiness.runtime,
+    );
+
+    if (!missingSelectedBundle && !disabledOrEmptySelected && !incompatibleSelected && selectableBundles.length > 0) {
+      return null;
+    }
+
+    return (
+      <Space direction="vertical" size={8} style={{ width: '100%', marginTop: -12, marginBottom: 16 }}>
+        {selectableBundles.length === 0 ? (
+          <Alert
+            type="warning"
+            showIcon
+            message={tr("当前没有可用的行人 ReID 模型包")}
+            description={tr("请先在“行人 ReID”页面上传并检查模型文件，否则运行时会自动降级为纯运动跟踪。")}
+            action={
+              <Button size="small" onClick={() => navigate('/reid-models')}>
+                {tr("前往配置")}
+              </Button>
+            }
+          />
+        ) : null}
+        {missingSelectedBundle ? (
+          <Alert
+            type="error"
+            showIcon
+            message={trf("原绑定的 ReID 模型包（#__VAR0__）已被删除，请重新选择可用模型包。", [currentSelectedId])}
+          />
+        ) : null}
+        {disabledOrEmptySelected ? (
+          <Alert
+            type="warning"
+            showIcon
+            message={trf("当前选中的模型包“__VAR0__”已停用或没有启用中的平台制品，运行时将降级。", [selectedBundle?.name || ''])}
+            action={
+              <Button size="small" onClick={() => navigate('/reid-models')}>
+                {tr("检查模型")}
+              </Button>
+            }
+          />
+        ) : null}
+        {incompatibleSelected ? (
+          <Alert
+            type="warning"
+            showIcon
+            message={trf("当前主机无法直接运行“__VAR0__”", [selectedBundle?.name || ''])}
+            description={selectedReadiness?.error || tr("请为当前硬件架构补充对应的 ONNX / TensorRT / RKNN 制品。")}
+            action={
+              <Button size="small" onClick={() => navigate('/reid-models')}>
+                {tr("补充制品")}
+              </Button>
+            }
+          />
+        ) : null}
+      </Space>
     );
   };
 
@@ -1448,16 +1534,44 @@ export default function AlgorithmWizard() {
           </Select>
         );
 
-      case 'reid_model_select':
+      case 'reid_model_select': {
+        const selectableBundles = reidModelBundles.filter(
+          (bundle) => bundle.enabled && bundle.artifacts.some((artifact) => artifact.enabled),
+        );
+        const renderReadinessTag = (bundle: ReIdModelBundle) => {
+          const readiness = reidRuntime?.bundles.find((item) => item.bundle_id === bundle.id);
+          if (readiness && !readiness.runtime) {
+            return <Tag color="warning">{tr("平台不兼容")}</Tag>;
+          }
+          if (bundle.validation_status === 'passed') {
+            return (
+              <Tag color="success">
+                {tr("已验证")}
+                {bundle.validation_runtime ? ` · ${bundle.validation_runtime}` : ''}
+              </Tag>
+            );
+          }
+          if (bundle.validation_status === 'failed') {
+            return <Tag color="error">{tr("验证失败")}</Tag>;
+          }
+          return <Tag>{tr("待检查")}</Tag>;
+        };
+
         return (
           <Select placeholder={tr("选择已启用且含平台制品的 ReID 模型包...")} allowClear>
-            {reidModelBundles.filter(bundle => bundle.enabled && bundle.artifacts.length > 0).map(bundle => (
+            {selectableBundles.map((bundle) => (
               <Option key={bundle.id} value={bundle.id}>
-                {bundle.name}（{bundle.embedding_dimension}D / {bundle.artifacts.length} {tr("个制品）")}
+                <Space size={6}>
+                  <span>
+                    {bundle.name}（{bundle.embedding_dimension}D / {bundle.artifacts.filter((a) => a.enabled).length} {tr("个制品）")}
+                  </span>
+                  {renderReadinessTag(bundle)}
+                </Space>
               </Option>
             ))}
           </Select>
         );
+      }
 
       case 'float':
       case 'int':

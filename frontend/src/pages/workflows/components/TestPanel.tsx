@@ -32,6 +32,29 @@ export interface TestPanelProps {
 
 type InputMode = 'upload-image' | 'upload-video' | 'video-source';
 type ReplayGateCount = { node_id: string; gate_id: string; gate_name: string; in_count: number; out_count: number };
+type TrackingNodeSummary = {
+  node_id: string;
+  node_name: string;
+  backend?: string;
+  model_contract?: string;
+  total_frames: number;
+  unique_track_ids: number;
+  max_active_tracks: number;
+  appearance_matches: number;
+  motion_matches: number;
+  low_score_matches: number;
+  occlusion_recoveries: number;
+  reactivations: number;
+  rejected_overlaps: number;
+  crop_rejected_total: number;
+  degraded_frames: number;
+  degraded_ratio: number;
+  degraded_reasons?: Record<string, number>;
+  scene_cuts: number;
+  gap_resets: number;
+  avg_reid_inference_ms?: number | null;
+  p95_reid_inference_ms?: number | null;
+};
 
 const TestPanel: React.FC<TestPanelProps> = ({ workflow, nodes = [], edges = [], videoSources = [], onBeforeTest }) => {
   const navigate = useNavigate();
@@ -443,6 +466,73 @@ const TestPanel: React.FC<TestPanelProps> = ({ workflow, nodes = [], edges = [],
                       { title: tr("离开"), dataIndex: 'out_count', align: 'right' },
                     ]}
                   />
+                )}
+                {Array.isArray(testResult.video_summary?.tracking_summary) && testResult.video_summary.tracking_summary.length > 0 && (
+                  <div style={{ marginTop: 12 }}>
+                    {(testResult.video_summary.tracking_summary as TrackingNodeSummary[]).map((summary) => {
+                      const degradedPct = Math.round((summary.degraded_ratio || 0) * 100);
+                      const degradedReasons = Object.entries(summary.degraded_reasons || {})
+                        .map(([reason, cnt]) => `${reason} (${cnt})`)
+                        .join(' / ');
+                      return (
+                        <div
+                          key={summary.node_id}
+                          style={{
+                            padding: 10,
+                            marginBottom: 8,
+                            borderRadius: 10,
+                            border: '1px solid var(--app-line-soft)',
+                            background: 'var(--app-surface-strong)',
+                          }}
+                        >
+                          <Space wrap size={6} style={{ marginBottom: 8 }}>
+                            <strong style={{ fontSize: 12, color: 'var(--app-text)' }}>{summary.node_name}</strong>
+                            {summary.backend ? (
+                              <Tag color={summary.backend === 'botsort_reid' ? 'cyan' : 'default'}>
+                                {summary.backend === 'botsort_reid' ? 'BoT-SORT ReID' : summary.backend}
+                              </Tag>
+                            ) : null}
+                            {summary.model_contract ? <Tag>{summary.model_contract}</Tag> : null}
+                            {summary.degraded_frames > 0 ? (
+                              <Tag color="warning">{trf("降级 __VAR0__% (__VAR1__ 帧)", [degradedPct, summary.degraded_frames])}</Tag>
+                            ) : summary.backend === 'botsort_reid' ? (
+                              <Tag color="success">{tr("ReID 正常")}</Tag>
+                            ) : null}
+                          </Space>
+                          <div style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))',
+                            gap: 8,
+                            fontSize: 12,
+                            fontFamily: 'var(--app-font-mono)',
+                            fontVariantNumeric: 'tabular-nums',
+                          }}>
+                            <div><span style={{ color: 'var(--app-text-muted)' }}>{tr("唯一轨迹")}: </span><strong>{summary.unique_track_ids}</strong></div>
+                            <div><span style={{ color: 'var(--app-text-muted)' }}>{tr("外观匹配")}: </span><strong>{summary.appearance_matches}</strong></div>
+                            <div><span style={{ color: 'var(--app-text-muted)' }}>{tr("运动匹配")}: </span><strong>{summary.motion_matches}</strong></div>
+                            <div><span style={{ color: 'var(--app-text-muted)' }}>{tr("遮挡恢复")}: </span><strong>{summary.occlusion_recoveries}</strong></div>
+                            <div><span style={{ color: 'var(--app-text-muted)' }}>{tr("离场重激活")}: </span><strong>{summary.reactivations}</strong></div>
+                            <div><span style={{ color: 'var(--app-text-muted)' }}>{tr("交叉拒识")}: </span><strong>{summary.rejected_overlaps}</strong></div>
+                            {summary.avg_reid_inference_ms != null ? (
+                              <div>
+                                <span style={{ color: 'var(--app-text-muted)' }}>{tr("ReID 耗时")}: </span>
+                                <strong>{summary.avg_reid_inference_ms}ms</strong>
+                                {summary.p95_reid_inference_ms != null ? ` (P95 ${summary.p95_reid_inference_ms}ms)` : ''}
+                              </div>
+                            ) : null}
+                          </div>
+                          {degradedReasons ? (
+                            <Alert
+                              type="warning"
+                              showIcon
+                              style={{ marginTop: 8 }}
+                              message={trf("降级原因：__VAR0__", [degradedReasons])}
+                            />
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </>
             ) : (

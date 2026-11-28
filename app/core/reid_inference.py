@@ -266,6 +266,7 @@ class ReIdWorkerBackend:
         self.model = self.embedder
         self.config = dict(config or {})
         self.contract_id = bundle.contract_id
+        self.artifact_id = getattr(artifact, 'id', None)
         self.artifact_hash = artifact.artifact_sha256
         self.startup_time_ms = (time.monotonic() - started) * 1000.0
 

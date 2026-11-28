@@ -676,7 +676,11 @@ class WorkflowExecutor:
                             counting_source = counting_input_node(
                                 node_id, {key: value.node_type for key, value in self.nodes.items()}, self.connections,
                             )
-                            full_config['backend'] = node_config.get('backend') or 'bytetrack'
+                            full_config['backend'] = (
+                                node_config.get('backend')
+                                or full_config.get('backend')
+                                or 'bytetrack'
+                            )
 
                         logger.info(f"[Workflow-{self.workflow_id}] 节点 {node_id} 合并后的完整配置 models: {full_config.get('models', 'NOT_FOUND')}")
 
@@ -2078,6 +2082,19 @@ class WorkflowExecutor:
                     else:
                         detections = result.get('result', {}).get('detections', [])
                         algorithm_name = self.algorithm_datamap.get(node_id, {}).get('name')
+                        tracker_meta = {}
+                        if isinstance(result_metadata, dict):
+                            if counting_source is not None:
+                                tracker_meta = dict(result_metadata)
+                            elif 'reid_telemetry' in result_metadata or result_metadata.get('backend') in ('iou', 'bytetrack', 'botsort_reid'):
+                                for key in (
+                                    'backend', 'tracking_session_id', 'reid_model_contract',
+                                    'reid_degraded_reason', 'camera_motion_compensation',
+                                    'track_count', 'scene_cut', 'reid_telemetry', 'event',
+                                    'event_count', 'upstream_count',
+                                ):
+                                    if key in result_metadata:
+                                        tracker_meta[key] = result_metadata[key]
                         log_collector.add_detection_result(
                             node_id,
                             detections,
@@ -2086,7 +2103,7 @@ class WorkflowExecutor:
                             metadata={
                                 'detection_count': detection_count,
                                 'algorithm_name': algorithm_name,
-                                **(result_metadata if counting_source is not None else {}),
+                                **tracker_meta,
                             },
                         )
                         logger.debug(f"[Workflow-{self.workflow_id}] 算法节点 {node_id} 已记录检测摘要，命中 {detection_count} 个目标")
@@ -4204,6 +4221,55 @@ class WorkflowExecutor:
         # 创建记录前必须重新构建，才能保存完整的实际触发链路。
         alert_message = self._compose_alert_message(alert_node, log_collector, alert_log_scope)
 
+        # 透传精简的 ReID 运行态摘要到 window_stats（严禁写入 embedding）
+        reid_detections = [
+            det for det in (result.get("detections") or [])
+            if isinstance(det, dict)
+            and isinstance(det.get("attributes"), dict)
+            and (
+                det["attributes"].get("backend") == "botsort_reid"
+                or det["attributes"].get("reid_status")
+            )
+        ]
+        if reid_detections:
+            statuses = [
+                str(det["attributes"].get("reid_status") or "matched")
+                for det in reid_detections
+            ]
+            degraded_reasons = sorted({
+                str(det["attributes"].get("degradation_reason"))
+                for det in reid_detections
+                if det["attributes"].get("degradation_reason")
+            })
+            contracts = sorted({
+                str(det["attributes"].get("reid_model_contract"))
+                for det in reid_detections
+                if det["attributes"].get("reid_model_contract")
+            })
+            if "degraded" in statuses:
+                overall_status = "degraded"
+            elif "reactivated" in statuses:
+                overall_status = "reactivated"
+            elif "recovered" in statuses:
+                overall_status = "recovered"
+            else:
+                overall_status = statuses[0]
+            reid_summary = {
+                "backend": "botsort_reid",
+                "reid_status": overall_status,
+                "degraded_reason": degraded_reasons[0] if degraded_reasons else None,
+                "model_contract": contracts[0] if contracts else None,
+                "reactivated_count": sum(1 for item in statuses if item == "reactivated"),
+                "recovered_count": sum(1 for item in statuses if item == "recovered"),
+                "track_ids": sorted({
+                    int(det["track_id"])
+                    for det in reid_detections
+                    if det.get("track_id") is not None
+                })[:20],
+            }
+            trigger_stats = dict(trigger_stats or {})
+            trigger_stats["reid_summary"] = reid_summary
+
         # 创建告警记录
         logger.info(f"[Workflow-{self.workflow_id}] 准备创建 Alert，alert_message: {alert_message[:200] if alert_message else 'None'}...")
         with db.atomic():
@@ -4938,19 +5004,32 @@ class WorkflowExecutor:
                     'result_image': cached.get('result_image'),
                 }
 
-                # 添加 ROI 调试信息
+                # 添加 ROI / 追踪与 ReID 调试信息
                 algo_metadata = cached.get('result', {}).get('metadata', {})
-                if algo_metadata.get('event') == EVENT_LINE_COUNT:
-                    result_data['debug_info'] = algo_metadata
-                if algo_metadata.get('detections_before_roi') is not None:
-                    result_data['debug_info'] = {
-                        'roi_configured': roi_applied,
-                        'roi_regions_count': len(effective_roi),
-                        'detections_before_roi': algo_metadata.get('detections_before_roi', len(detections)),
-                        'roi_filtered_count': algo_metadata.get('roi_filtered_count', 0),
-                        'detection_count': len(detections),
-                        'roi_filter_enabled': roi_applied
-                    }
+                if isinstance(algo_metadata, dict):
+                    debug_info = {}
+                    if algo_metadata.get('event') == EVENT_LINE_COUNT:
+                        debug_info.update(algo_metadata)
+                    elif 'reid_telemetry' in algo_metadata or algo_metadata.get('backend') in ('iou', 'bytetrack', 'botsort_reid'):
+                        for key in (
+                            'backend', 'tracking_session_id', 'reid_model_contract',
+                            'reid_degraded_reason', 'camera_motion_compensation',
+                            'track_count', 'scene_cut', 'reid_telemetry', 'event',
+                            'event_count', 'upstream_count',
+                        ):
+                            if key in algo_metadata:
+                                debug_info[key] = algo_metadata[key]
+                    if algo_metadata.get('detections_before_roi') is not None:
+                        debug_info.update({
+                            'roi_configured': roi_applied,
+                            'roi_regions_count': len(effective_roi),
+                            'detections_before_roi': algo_metadata.get('detections_before_roi', len(detections)),
+                            'roi_filtered_count': algo_metadata.get('roi_filtered_count', 0),
+                            'detection_count': len(detections),
+                            'roi_filter_enabled': roi_applied,
+                        })
+                    if debug_info:
+                        result_data['debug_info'] = debug_info
 
                 return result_data
             else:
