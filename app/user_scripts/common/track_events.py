@@ -274,6 +274,8 @@ def apply_event(
         reactivated = bool(
             det_attrs.get("reidentified") or det_attrs.get("reid_status") == "reactivated"
         )
+        if det_attrs.get("trajectory_discontinuity"):
+            record = None
         if event == EVENT_REGION_CROSS and record is not None and now - record["last_seen_ts"] > disappear_seconds:
             record = None
         if record is not None and reactivated:

@@ -48,6 +48,8 @@ RUN set -eux; \
 COPY requirements.control.txt requirements.worker.txt ./
 RUN python3 -m pip install --upgrade pip setuptools wheel \
     && python3 -m pip install --no-cache-dir -r requirements.worker.txt \
+    && python3 -m pip install --no-cache-dir --only-binary=:all: 'onnxruntime==1.23.2' \
+    && python3 -c "import onnxruntime as ort; assert 'CPUExecutionProvider' in ort.get_available_providers()" \
     && python3 -c "from importlib.metadata import version; print('torch=' + version('torch')); print('ultralytics=' + version('ultralytics'))"
 
 FROM runtime-base AS worker

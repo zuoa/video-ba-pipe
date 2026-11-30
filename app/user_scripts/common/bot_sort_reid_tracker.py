@@ -34,6 +34,7 @@ from app.user_scripts.common.tracker import (
 
 
 BACKEND_BOTSORT_REID = 'botsort_reid'
+_DEFAULT_RECOVERY_CONTINUITY_RATIO = 1.5
 
 
 @dataclass
@@ -360,9 +361,14 @@ class BoTSortReIdTracker(BaseTracker):
         *,
         is_clean: bool = True,
         reset_kf: bool = False,
+        reset_segment: bool = False,
         extra_attrs: Optional[Dict[str, Any]] = None,
     ) -> None:
         ineligible_reason = det.payload.pop('_reid_rejected_reason', None)
+        if reset_segment:
+            track.history.clear()
+            track.box_history.clear()
+            track.segment_start_ts = float(timestamp)
         track.box = list(det.box)
         track.label = det.label
         track.confidence = det.score
@@ -372,7 +378,7 @@ class BoTSortReIdTracker(BaseTracker):
         track.age += 1
         track.last_seen_ts = float(timestamp)
         append_history(track, timestamp, self.history_size)
-        state = None if reset_kf else self._kf_state.get(track.track_id)
+        state = None if reset_kf or reset_segment else self._kf_state.get(track.track_id)
         measurement = xyxy_to_xyah(det.box)
         self._kf_state[track.track_id] = (
             self._kf.update(state[0], state[1], measurement)
@@ -380,6 +386,8 @@ class BoTSortReIdTracker(BaseTracker):
         )
         self._update_feature(track.track_id, feature, is_clean=is_clean)
         extras = dict(extra_attrs or {})
+        if reset_segment:
+            extras['trajectory_discontinuity'] = True
         if ineligible_reason and status not in ('reactivated', 'recovered'):
             self._annotate(
                 track, 'not_eligible', method, score,
@@ -388,6 +396,12 @@ class BoTSortReIdTracker(BaseTracker):
             )
         else:
             self._annotate(track, status, method, score, **extras)
+
+    def _recovery_is_continuous(self, track: Track, box: Sequence[float]) -> bool:
+        # Use the last observed box because a drifted prediction can overlap a distant detection.
+        limit = max(_DEFAULT_RECOVERY_CONTINUITY_RATIO, self.max_center_dist_ratio)
+        distance = box_normalized_distance(track.box, box)
+        return distance is not None and distance <= limit
 
     def _match_active(
         self,
@@ -581,6 +595,7 @@ class BoTSortReIdTracker(BaseTracker):
                     similarity is not None
                     and similarity >= self.appearance_threshold
                     and (track.misses < 3 or (ema_sim is not None and ema_sim >= self.appearance_reject_threshold))
+                    and (track.misses > 0 or self._recovery_is_continuous(track, det.box))
                 ):
                     # Slight tie-break preference over lost gallery when similarity is identical.
                     cost[row, col] = max(0.0, (1.0 - similarity) - 1e-4)
@@ -620,6 +635,7 @@ class BoTSortReIdTracker(BaseTracker):
             if row < num_live:
                 track = candidate_tracks[row]
                 prev_misses = track.misses
+                reset_segment = not self._recovery_is_continuous(track, det.box)
                 recovered_track_ids.add(track.track_id)
                 if kind == 'occlusion_recovery':
                     metrics['occlusion_recoveries'] += 1
@@ -634,6 +650,7 @@ class BoTSortReIdTracker(BaseTracker):
                         status='recovered',
                         is_clean=det_clean[det_idx],
                         reset_kf=(prev_misses >= 3 or prev_misses == 0),
+                        reset_segment=reset_segment,
                         extra_attrs={'occluded_misses': int(prev_misses)},
                     )
                 else:
@@ -650,6 +667,7 @@ class BoTSortReIdTracker(BaseTracker):
                         score,
                         status='matched',
                         is_clean=det_clean[det_idx],
+                        reset_segment=reset_segment,
                     )
             else:
                 item = lost_items[row - num_live]

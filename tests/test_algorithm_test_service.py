@@ -276,6 +276,34 @@ def test_worker_client_maps_unavailable_service_to_503(monkeypatch):
     assert body == {"success": False, "error": "推理 Worker 不可用"}
 
 
+def test_worker_client_bypasses_environment_proxy_for_internal_requests(monkeypatch):
+    class Runner:
+        def run(self, job):
+            return {"success": True, "kind": job["kind"]}, 200
+
+    server = service._AlgorithmTestHttpServer(("127.0.0.1", 0), Runner())
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(service, "ALGORITHM_TEST_WORKER_URL", url)
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:1")
+    monkeypatch.setenv("no_proxy", "example.com")
+    monkeypatch.setenv("NO_PROXY", "example.com")
+    try:
+        assert requests.utils.get_environ_proxies(url).get("http") == "http://127.0.0.1:1"
+        health, status = service.fetch_worker_health()
+        assert status == 200 and health["status"] == "ready"
+        result, status = service.submit_algorithm_test({"kind": "saved_algorithm"})
+        assert status == 200 and result["kind"] == "saved_algorithm"
+        assert service._worker_proxies("http://worker:5010/v1/tests") == {"no_proxy": "worker"}
+        assert service._worker_proxies("https://inference.example.com/v1/tests") is None
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
 def test_internal_http_service_health_reports_worker_version(monkeypatch):
     monkeypatch.setenv("APP_VERSION", "20260907-de19d3d")
     server = service._AlgorithmTestHttpServer(("127.0.0.1", 0), object())

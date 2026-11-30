@@ -374,9 +374,8 @@ def apply_line_count(
         )
         is_new_track = track_id not in records
         record = records.setdefault(track_id, {"lines": {}})
-        if reactivated:
-            # Re-entering tracks must re-anchor without synthesizing a crossing segment
-            # across the pre-absence location.
+        if reactivated or det_attrs.get("trajectory_discontinuity"):
+            # Re-anchor when the last observed position belongs to an earlier segment.
             record["lines"].clear()
             is_new_track = False
         record["last_seen_ts"] = clock_ts

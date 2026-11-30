@@ -48,7 +48,7 @@
 | `feature_gallery_size` | `8` | 每条轨迹保留的高质量外观特征库容量（自动跳过同伴重叠 `peer_iou > 0.35` 或低分帧，防遮挡串染） |
 | `max_center_dist_ratio` | `1.5` | 低帧率 `IoU=0` 场景下按目标高度倍距的兜底续轨上限（同时受 `appearance_reject_threshold` 约束） |
 
-`track_id` 只在 `source_id + tracking_session_id` 内唯一。输出 attributes 包含 `reid_status`（`active`/`recovered`/`reactivated`/`degraded`）、`association_method`、`appearance_score`、`reidentified`、`continuous_dwell_seconds`、`reentry_count` 和 `reid_model_contract`，但不包含 embedding。离场重激活时会自动重置轨迹历史段，防止在客流计数或停留/徘徊事件中跨画面虚构连线。
+`track_id` 只在 `source_id + tracking_session_id` 内唯一。输出 attributes 包含 `reid_status`（`active`/`recovered`/`reactivated`/`degraded`）、`association_method`、`appearance_score`、`reidentified`、`continuous_dwell_seconds`、`reentry_count` 和 `reid_model_contract`，但不包含 embedding。离场重激活会重置轨迹历史段。遮挡恢复时，若新检测中心离上次观测位置超过连续性范围（默认 1.5 倍目标框平均高度），系统保留恢复的 ID，开始新的轨迹段和徘徊计时，并重新确定计数线所在侧。
 
 ## 降级、运维与可观测性
 

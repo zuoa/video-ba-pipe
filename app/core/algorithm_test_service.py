@@ -15,6 +15,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, Tuple
+from urllib.parse import urlsplit
 
 import requests
 
@@ -459,13 +460,23 @@ def run_algorithm_test_server() -> None:
         server.server_close()
 
 
+def _worker_proxies(url: str) -> Dict[str, str] | None:
+    host = urlsplit(url).hostname
+    if host in {"worker", "localhost", "127.0.0.1", "::1"}:
+        # Requests uses this entry when deciding whether to apply environment proxies.
+        return {"no_proxy": host}
+    return None
+
+
 def submit_algorithm_test(job: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+    url = f"{ALGORITHM_TEST_WORKER_URL}/v1/tests"
     try:
         response = requests.post(
-            f"{ALGORITHM_TEST_WORKER_URL}/v1/tests",
+            url,
             json=job,
             headers={"X-Algorithm-Test-Token": ALGORITHM_TEST_WORKER_TOKEN},
             timeout=ALGORITHM_TEST_TIMEOUT_SECONDS + 5,
+            proxies=_worker_proxies(url),
         )
     except requests.Timeout:
         return {"success": False, "error": "推理 Worker 响应超时"}, 504
@@ -486,11 +497,13 @@ _runtime_capability_cache: Tuple[float, Dict[str, Any], int] | None = None
 
 
 def _fetch_worker_json(path: str, timeout: float) -> Tuple[Dict[str, Any], int]:
+    url = f"{ALGORITHM_TEST_WORKER_URL}{path}"
     try:
         response = requests.get(
-            f"{ALGORITHM_TEST_WORKER_URL}{path}",
+            url,
             headers={"X-Algorithm-Test-Token": ALGORITHM_TEST_WORKER_TOKEN},
             timeout=timeout,
+            proxies=_worker_proxies(url),
         )
     except requests.Timeout:
         return {"success": False, "error": "推理 Worker 响应超时"}, 504
@@ -594,6 +607,7 @@ class AlgorithmTestServiceController:
                     health_url,
                     headers={"X-Algorithm-Test-Token": ALGORITHM_TEST_WORKER_TOKEN},
                     timeout=1,
+                    proxies=_worker_proxies(health_url),
                 )
                 if response.status_code == 200:
                     self._next_restart_at = 0.0
