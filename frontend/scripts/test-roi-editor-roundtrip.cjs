@@ -123,4 +123,15 @@ const savedRatio = save(load({
 }));
 assert.deepEqual(plain(savedRatio.config), ratioConfig);
 assert.deepEqual(plain(load(savedRatio).data.config), ratioConfig);
-console.log('Function denominator and explicit A/B bindings survived the workflow round trip');
+for (const referenceInput of ['input_a', 'input_b']) {
+  const config = {
+    ...ratioConfig,
+    input_a: referenceInput === 'input_a' ? ratioConfig.input_a : ratioConfig.input_b,
+    input_b: referenceInput === 'input_a' ? ratioConfig.input_b : ratioConfig.input_a,
+    coverage_pairing: { reference_input: referenceInput, min_coverage: 0.85 },
+  };
+  const saved = save(load({ ...savedRatio, config }));
+  assert.deepEqual(plain(saved.config), config);
+  assert.deepEqual(plain(load(saved).data.config), config);
+}
+console.log('Function denominator, A/B bindings and optional coverage pairing survived the workflow round trip');

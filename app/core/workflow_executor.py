@@ -2739,6 +2739,9 @@ class WorkflowExecutor:
             detections_by_input.append([])
         if is_dual_ratio:
             function_config['denominator_input'] = config.get('denominator_input', 'input_b')
+        coverage_pairing = config.get('coverage_pairing') if function_name == 'height_ratio' else None
+        if coverage_pairing is not None:
+            function_config['coverage_pairing'] = coverage_pairing
 
         detections_a, detections_b = detections_by_input
         measurements = FunctionMeasurements()
@@ -2790,6 +2793,14 @@ class WorkflowExecutor:
             if measurements.maximum != measurements.minimum:
                 summary += f"～{format(measurements.maximum, value_format)}{unit}"
         summary += f"，计算 {measurements.count} 次，匹配 {len(results)} 次"
+        if coverage_pairing is not None:
+            summary += "，按覆盖率配对"
+            if results:
+                coverages = [match['coverage'] for match in results]
+                minimum, maximum = min(coverages), max(coverages)
+                summary += f"，匹配框覆盖率 {minimum:.2%}"
+                if maximum != minimum:
+                    summary += f"～{maximum:.2%}"
         metadata['calculation_summary'] = summary
         if WORKFLOW_FRAME_LOGS_ENABLED:
             logger.info("[Workflow-%s] [%s] %s", self.workflow_id, node_id, summary)

@@ -1,5 +1,6 @@
 import math
 from dataclasses import dataclass
+from itertools import product
 from typing import Dict, List, Optional, Tuple
 
 from app.core.algorithm import BaseAlgorithm
@@ -46,20 +47,19 @@ def get_box_center(box: Tuple[float, float, float, float]) -> Tuple[float, float
     return ((x1 + x2) / 2, (y1 + y2) / 2)
 
 
-def calculate_iou(box1: Tuple[float, float, float, float], 
-                  box2: Tuple[float, float, float, float]) -> float:
+def _intersection_area(box1, box2):
     x1_1, y1_1, x2_1, y2_1 = box1
     x1_2, y1_2, x2_2, y2_2 = box2
-    
-    inter_x1 = max(x1_1, x1_2)
-    inter_y1 = max(y1_1, y1_2)
-    inter_x2 = min(x2_1, x2_2)
-    inter_y2 = min(y2_1, y2_2)
-    
-    if inter_x2 < inter_x1 or inter_y2 < inter_y1:
+    width = min(x2_1, x2_2) - max(x1_1, x1_2)
+    height = min(y2_1, y2_2) - max(y1_1, y1_2)
+    return width * height if width > 0 and height > 0 else 0.0
+
+
+def calculate_iou(box1: Tuple[float, float, float, float],
+                  box2: Tuple[float, float, float, float]) -> float:
+    inter_area = _intersection_area(box1, box2)
+    if inter_area == 0:
         return 0.0
-    
-    inter_area = (inter_x2 - inter_x1) * (inter_y2 - inter_y1)
     area1 = get_box_area(box1)
     area2 = get_box_area(box2)
     union_area = area1 + area2 - inter_area
@@ -83,9 +83,47 @@ def _box_in_frame_pixels(detection, config):
     return box
 
 
+def _measured_boxes(detections, config, measure):
+    for detection in detections:
+        box = _box_in_frame_pixels(detection, config)
+        yield detection, box, measure(box)
+
+
+def _unique_coverage_pairs(input_a, input_b, pairing):
+    if not isinstance(pairing, dict):
+        raise ValueError("覆盖率配对配置必须为对象")
+    reference_input = pairing.get('reference_input', 'input_b')
+    if reference_input not in ('input_a', 'input_b'):
+        raise ValueError("参考框必须选择输入 A 或输入 B")
+    min_coverage = pairing.get('min_coverage', 0.8)
+    if type(min_coverage) not in (int, float) or not 0 < min_coverage <= 1:
+        raise ValueError("最低覆盖率必须大于 0 且不超过 1")
+
+    reference_is_a = reference_input == 'input_a'
+    references, targets = (input_a, input_b) if reference_is_a else (input_b, input_a)
+    for target in targets:
+        target_box = target[1]
+        target_area = get_box_area(target_box)
+        if not math.isfinite(target_area) or target_area <= 0:
+            continue
+        matched_reference = None
+        for reference in references:
+            coverage = _intersection_area(target_box, reference[1]) / target_area
+            if coverage < min_coverage and not math.isclose(coverage, min_coverage, rel_tol=1e-12):
+                continue
+            if matched_reference is not None:
+                break  # A second qualifying reference makes the target ambiguous.
+            matched_reference = reference, coverage
+        else:
+            if matched_reference is not None:
+                reference, coverage = matched_reference
+                pair = (reference, target) if reference_is_a else (target, reference)
+                yield (*pair, coverage)
+
+
 def _compare_input_ratios(
     detections_a, detections_b, config, measure, function_name,
-    default_threshold, default_operator, measurements,
+    default_threshold, default_operator, measurements, *, coverage_pairing=None,
 ):
     denominator_input = config.get('denominator_input', 'input_b')
     if denominator_input not in ('input_a', 'input_b'):
@@ -95,35 +133,42 @@ def _compare_input_ratios(
 
     threshold = config.get('threshold', default_threshold)
     operator = config.get('operator', default_operator)
-    sizes_b = [(det_b, measure(_box_in_frame_pixels(det_b, config))) for det_b in detections_b]
+    input_a = tuple(_measured_boxes(detections_a, config, measure))
+    input_b = tuple(_measured_boxes(detections_b, config, measure))
+    pairs = (
+        _unique_coverage_pairs(input_a, input_b, coverage_pairing)
+        if coverage_pairing is not None
+        else ((a, b, None) for a, b in product(input_a, input_b))
+    )
     results = []
-    for det_a in detections_a:
-        size_a = measure(_box_in_frame_pixels(det_a, config))
-        for det_b, size_b in sizes_b:
-            numerator, denominator = (size_b, size_a) if denominator_input == 'input_a' else (size_a, size_b)
-            if denominator == 0:
-                continue
+    for (det_a, _, size_a), (det_b, _, size_b), coverage in pairs:
+        numerator, denominator = (size_b, size_a) if denominator_input == 'input_a' else (size_a, size_b)
+        if denominator == 0:
+            continue
 
-            ratio = numerator / denominator
-            if measurements is not None:
-                measurements.record(ratio)
-            matched = False
-            if operator == 'less_than':
-                matched = ratio < threshold
-            elif operator == 'greater_than':
-                matched = ratio > threshold
-            elif operator == 'equal':
-                matched = abs(ratio - threshold) < 0.01
+        ratio = numerator / denominator
+        if measurements is not None:
+            measurements.record(ratio)
+        matched = False
+        if operator == 'less_than':
+            matched = ratio < threshold
+        elif operator == 'greater_than':
+            matched = ratio > threshold
+        elif operator == 'equal':
+            matched = abs(ratio - threshold) < 0.01
 
-            if matched:
-                results.append({
-                    'object_a': det_a,
-                    'object_b': det_b,
-                    'ratio': ratio,
-                    'threshold': threshold,
-                    'matched': True,
-                    'function': function_name,
-                })
+        if matched:
+            result = {
+                'object_a': det_a,
+                'object_b': det_b,
+                'ratio': ratio,
+                'threshold': threshold,
+                'matched': True,
+                'function': function_name,
+            }
+            if coverage is not None:
+                result['coverage'] = coverage
+            results.append(result)
 
     return results
 
@@ -152,6 +197,7 @@ class BuiltinFunction:
     ) -> List[Dict]:
         return _compare_input_ratios(
             detections_a, detections_b, config, get_box_height, 'height_ratio', 0.3, 'greater_than', measurements,
+            coverage_pairing=config.get('coverage_pairing'),
         )
 
     @staticmethod

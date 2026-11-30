@@ -282,6 +282,84 @@ def test_height_ratio_compares_alarm_boxes_in_the_same_coordinate_system(height_
     assert preview['calculation']['maximum'] == pytest.approx(68 / 509)
 
 
+@pytest.mark.parametrize('reference_input', ['input_a', 'input_b'])
+def test_height_ratio_coverage_only_sends_the_matching_pair_to_alert(height_ratio_workflow, reference_input):
+    target = {**BOX, 'box': [10, 10, 60, 50]}
+    reference = {**BOX, 'box': [0.2, 0, 0.8, 1]}
+    other_target = {**BOX, 'box': [84, 15, 92, 25]}
+    other_reference = {**BOX, 'box': [82, 0, 99, 80]}
+    reference_is_a = reference_input == 'input_a'
+    input_a, input_b = ('head', 'mouth') if reference_is_a else ('mouth', 'head')
+    executor, _, _ = height_ratio_workflow([target, other_target], [reference, other_reference], config={
+        'input_a': {'node_id': input_a},
+        'input_b': {'node_id': input_b},
+        'denominator_input': 'input_b',
+        'coverage_pairing': {'reference_input': reference_input},
+        'operator': 'less_than' if reference_is_a else 'greater_than',
+        'threshold': 3 if reference_is_a else 0.3,
+    })
+    executor.test_mode = True
+    executor.workflow = SimpleNamespace(name='覆盖率配对')
+    executor.numeric_window_detector = NumericWindowDetector()
+    executor.node_handlers['alert'] = executor._handle_output_node
+    screenshots = {}
+
+    def capture_screenshot(node_id, detections, **kwargs):
+        screenshots[node_id] = detections
+
+    executor._save_test_result_image = capture_screenshot
+    results = executor.test_execute(np.zeros((100, 100, 3), dtype=np.uint8))
+
+    alert = next(node for node in results['nodes'] if node['node_id'] == 'alert')['data']
+    assert alert['alert_triggered'] is True
+    expected_boxes = [reference, target] if reference_is_a else [target, reference]
+    assert screenshots['alert'] == expected_boxes
+    result = executor.node_results_cache['ratio']['result']
+    match, = result['function_results']
+    assert [match['object_a'], match['object_b']] == expected_boxes
+    assert match['coverage'] == pytest.approx(0.8)
+    assert match['ratio'] == pytest.approx(2.5 if reference_is_a else 0.4)
+    assert result['metadata']['calculation']['compared_count'] == 2
+    assert '匹配框覆盖率 80.00%' in result['metadata']['calculation_summary']
+
+
+@pytest.mark.parametrize('pairing', [None, {}], ids=['legacy', 'coverage-enabled'])
+@pytest.mark.parametrize('reference_boxes', [
+    pytest.param([[70, 0, 99, 60]], id='disjoint'),
+    pytest.param([[0, 0, 80, 100], [0, 0, 60, 60]], id='ambiguous'),
+])
+def test_height_ratio_coverage_skips_disjoint_and_ambiguous_targets(height_ratio_workflow, pairing, reference_boxes):
+    target = {**BOX, 'box': [10, 10, 20, 30]}
+    references = [{**BOX, 'box': box} for box in reference_boxes]
+    config = {'coverage_pairing': pairing} if pairing is not None else {}
+    executor, _, _ = height_ratio_workflow([target], references, config=config)
+
+    _run(executor, {'frame': np.zeros((100, 100, 3), dtype=np.uint8)})
+
+    alert = executor.alert_calls[0]
+    assert alert['has_detection'] is (pairing is None)
+    if pairing is None:
+        match, = alert['result']['function_results']
+        assert match['ratio'] == pytest.approx(20 / 60)
+        assert 'coverage' not in match
+    else:
+        assert alert['detections'] == []
+        assert alert['result']['metadata']['calculation']['compared_count'] == 0
+
+
+@pytest.mark.parametrize(('min_coverage', 'matched'), [(0.7, True), (1.0, False)])
+def test_height_ratio_uses_configured_minimum_coverage(height_ratio_workflow, min_coverage, matched):
+    target = {**BOX, 'box': [10, 10, 60, 50]}
+    reference = {**BOX, 'box': [25, 0, 80, 100]}
+    executor, _, _ = height_ratio_workflow([target], [reference], config={
+        'coverage_pairing': {'min_coverage': min_coverage},
+    })
+
+    _run(executor, {'frame': np.zeros((100, 100, 3), dtype=np.uint8)})
+
+    assert executor.alert_calls[0]['has_detection'] is matched
+
+
 @pytest.mark.parametrize(('function_name', 'ratio_b_over_a'), [
     ('height_ratio', 10),
     ('width_ratio', 5),

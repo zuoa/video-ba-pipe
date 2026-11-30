@@ -418,6 +418,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         const config = { ...(node.data?.config || {}) };
         formValues.functionName = config.function_name || 'area_ratio';
         formValues.ratioDenominatorInput = config.denominator_input === 'input_a' ? 'input_a' : 'input_b';
+        formValues.coveragePairingEnabled = config.coverage_pairing != null;
+        formValues.coverageReferenceInput = config.coverage_pairing?.reference_input ?? 'input_b';
+        formValues.minCoveragePercent = Number(((config.coverage_pairing?.min_coverage ?? 0.8) * 100).toPrecision(15));
         formValues.threshold = config.threshold ?? 0.7;
         formValues.operator = config.operator || 'less_than';
         formValues.dimension = config.dimension || 'height';
@@ -779,6 +782,14 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         if (DUAL_INPUT_RATIO_FUNCTIONS.has(values.functionName) && values.ratioDenominatorInput) {
           config.denominator_input = values.ratioDenominatorInput;
         }
+        if (values.functionName === 'height_ratio' && values.coveragePairingEnabled) {
+          config.coverage_pairing = {
+            reference_input: values.coverageReferenceInput,
+            min_coverage: values.minCoveragePercent / 100,
+          };
+        } else {
+          delete config.coverage_pairing;
+        }
 
         if (inputA) {
           config.input_a = {
@@ -813,6 +824,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         delete updatedData.classFilterA;
         delete updatedData.classFilterB;
         delete updatedData.ratioDenominatorInput;
+        delete updatedData.coveragePairingEnabled;
+        delete updatedData.coverageReferenceInput;
+        delete updatedData.minCoveragePercent;
       } else if (nodeType === 'detectionFilter' || nodeType === 'detection_filter') {
         const unit = values.filterUnit || 'pixel';
         updatedData.config = {
@@ -2473,6 +2487,60 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                         { value: 'input_b', label: `${tr("输入节点")} B · ${nameB}` },
                       ]} />
                     </Form.Item>
+                  );
+                }}
+              </Form.Item>
+
+              <Form.Item
+                noStyle
+                shouldUpdate={(previous, current) => (
+                  previous.functionName !== current.functionName
+                  || previous.coveragePairingEnabled !== current.coveragePairingEnabled
+                  || previous.coverageReferenceInput !== current.coverageReferenceInput
+                )}
+              >
+                {({ getFieldValue }) => {
+                  if (getFieldValue('functionName') !== 'height_ratio') return null;
+                  const { inputA, inputB } = getFunctionInputs(node, nodes, edges, 'height_ratio');
+                  const nameA = inputA?.data?.label || inputA?.id;
+                  const nameB = inputB?.data?.label || inputB?.id;
+                  const labelA = `${tr("输入节点")} A${nameA ? ` · ${nameA}` : ''}`;
+                  const labelB = `${tr("输入节点")} B${nameB ? ` · ${nameB}` : ''}`;
+                  const targetLabel = getFieldValue('coverageReferenceInput') === 'input_a' ? labelB : labelA;
+                  return (
+                    <>
+                      <Form.Item label={tr("按覆盖率配对")} name="coveragePairingEnabled" valuePropName="checked">
+                        <Switch />
+                      </Form.Item>
+                      {getFieldValue('coveragePairingEnabled') ? (
+                        <>
+                          <Form.Item
+                            label={tr("参考框来源")}
+                            name="coverageReferenceInput"
+                            extra={trf("目标框来自 __VAR0__", [targetLabel])}
+                          >
+                            <Select options={[
+                              { value: 'input_a', label: labelA },
+                              { value: 'input_b', label: labelB },
+                            ]} />
+                          </Form.Item>
+                          <Form.Item
+                            label={tr("最低覆盖率")}
+                            name="minCoveragePercent"
+                            extra={tr("覆盖率为交集面积除以目标框面积。仅在恰好一个参考框达标时检查高度比。")}
+                            rules={[{
+                              required: true,
+                              type: 'number',
+                              min: Number.MIN_VALUE,
+                              max: 100,
+                              message: tr("请输入大于 0 且不超过 100 的覆盖率"),
+                            }]}
+                          >
+                            <InputNumber min={0} max={100} step={1} addonAfter="%" style={{ width: '100%' }} />
+                          </Form.Item>
+                        </>
+                      ) : null}
+                    </>
                   );
                 }}
               </Form.Item>
