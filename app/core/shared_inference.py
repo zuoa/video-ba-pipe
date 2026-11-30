@@ -203,12 +203,12 @@ def build_face_model_spec(bundle, requested_backend: str = 'auto') -> Dict[str, 
     }
 
 
-def build_reid_model_spec(bundle, requested_backend: str = 'auto') -> Dict[str, Any]:
+def build_reid_model_spec(bundle, requested_backend: str = 'auto', *, require_validated: bool = False) -> Dict[str, Any]:
     """Build a stable worker key for a logical ReID embedding bundle."""
     from app.core.reid_inference import select_reid_artifact
 
     selected_backend, artifact, capabilities = select_reid_artifact(
-        bundle, requested_backend
+        bundle, requested_backend, require_validated=require_validated,
     )
     metadata = dict(artifact.metadata or {})
     requires_cuda = selected_backend in {'onnxruntime-cuda', 'tensorrt'}
@@ -238,6 +238,7 @@ def build_reid_model_spec(bundle, requested_backend: str = 'auto') -> Dict[str, 
         'input_width': int(metadata.get('input_width') or 128),
         'input_height': int(metadata.get('input_height') or 256),
         'backend_config': {},
+        **({'reid_require_validated': True} if require_validated else {}),
     }
 
 
@@ -331,6 +332,7 @@ def _create_model_worker_backend(
             bundle,
             backend=spec.get("reid_runtime") or "auto",
             config=base_config,
+            require_validated=spec.get("reid_require_validated") is True,
         )
     if backend_name == "paddleocr":
         from app.core.ocr_backend import PaddleOCRBackend

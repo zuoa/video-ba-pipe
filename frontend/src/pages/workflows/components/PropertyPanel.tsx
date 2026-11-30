@@ -20,7 +20,7 @@ import {
 import { getNodeTypes } from './nodes';
 import VideoSourceSelector from './VideoSourceSelector';
 import ROIDrawer, { getROIAnchorLabel, ROIRegion } from './ROIDrawer';
-import PeopleCountingControls from './PeopleCountingControls';
+import PeopleCountingSettings from './PeopleCountingSettings';
 import TimeScheduleEditor from './TimeScheduleEditor';
 import HttpConditionBuilder from './HttpConditionBuilder';
 import {
@@ -68,20 +68,6 @@ function getFunctionInputs(node: any, nodes: any[], edges: any[], functionName: 
   const unassigned = connected.filter(source => !configured.includes(source.id));
   const [inputA, inputB] = configured.map(id => connected.find(source => source.id === id) ?? unassigned.shift());
   return { connected, inputA, inputB };
-}
-
-function findDetectionRegions(node: any, nodes: any[], edges: any[], seen = new Set<string>()): ROIRegion[] {
-  if (!node || seen.has(node.id)) return [];
-  seen.add(node.id);
-  for (const edge of edges) {
-    if (edge.target !== node.id) continue;
-    const upstream = nodes.find(item => item.id === edge.source);
-    if (!upstream) continue;
-    if (upstream.data?.roiRegions?.length) return upstream.data.roiRegions;
-    const regions = findDetectionRegions(upstream, nodes, edges, seen);
-    if (regions.length) return regions;
-  }
-  return [];
 }
 
 const WEBHOOK_CREDENTIAL_FORM_FIELDS = new Set([
@@ -274,6 +260,11 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
   const isVlAlgorithm = selectedAlgorithmType === 'vl';
   const isOcrAlgorithm = selectedAlgorithmType === 'ocr';
   const isTrackerEventAlgorithm = isTrackerAlgorithm(selectedAlgorithm);
+  const nodeType = node?.data?.type || node?.type;
+  const supportsPeopleCounting = nodeType === 'algorithm'
+    && String(selectedAlgorithm?.script_path || '').includes('object_tracker.py');
+  const trackEvent = Form.useWatch('trackEvent', { form, preserve: true });
+  const isPeopleCountingEnabled = supportsPeopleCounting && trackEvent === 'line_count';
   const vlDefaultTimeout = Number(selectedAlgorithm?.vl_config?.timeout_seconds || 30);
 
   // 只允许最后一次表单校验结果写入节点，避免快速输入时旧值覆盖新值。
@@ -532,6 +523,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
 
       // 然后设置新值
       form.setFieldsValue(formValues);
+      setActiveTab(supportsPeopleCounting && formValues.trackEvent === 'line_count' ? 'people-counting' : 'basic');
 
       console.log('✅ 表单初始化完成');
 
@@ -541,7 +533,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         console.log('🔍 [PropertyPanel] 验证表单值，messageFormat:', currentValues.messageFormat);
       }, 100);
     }
-  }, [node?.id, form, vlConfigReady, isVlAlgorithm, isOcrAlgorithm, isTrackerEventAlgorithm, vlDefaultTimeout, selectedAlgorithm?.id, selectedAlgorithm?.script_path]);
+  }, [node?.id, form, vlConfigReady, isVlAlgorithm, isOcrAlgorithm, isTrackerEventAlgorithm, vlDefaultTimeout, supportsPeopleCounting, selectedAlgorithm?.id, selectedAlgorithm?.script_path]);
 
   useEffect(() => () => {
     if (autoUpdateTimerRef.current) {
@@ -564,7 +556,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
   const handleUpdate = async (version: number) => {
     try {
       const values = await form.validateFields();
-
+      if (version !== updateVersionRef.current || activeNodeIdRef.current !== node.id) return;
 
       // 处理算法节点的窗口检测配置
       const updatedData: any = { ...values };
@@ -622,7 +614,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
           config.upstream_class_filter = values.upstreamClassFilter || [];
         }
         if (isTrackerEventAlgorithm) {
-          const trackerPatch = trackerEventConfigFromForm(values);
+          const trackerPatch = trackerEventConfigFromForm(form.getFieldsValue(true));
           Object.assign(config, trackerPatch);
           for (const optionalKey of ['reid_model_bundle_id', 'appearance_threshold', 'reid_memory_seconds'] as const) {
             if (config[optionalKey] === undefined || config[optionalKey] === null || config[optionalKey] === '') {
@@ -969,6 +961,174 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
     }
   };
 
+  const renderTrackingSettings = (counting: boolean) => (
+    <Form.Item
+      noStyle
+      shouldUpdate={(previous, current) =>
+        previous.countingBackend !== current.countingBackend
+        || previous.reidModelBundleId !== current.reidModelBundleId
+      }
+    >
+      {({ getFieldValue: getValue }) => {
+        const algoScriptConfig = parseAlgorithmScriptConfig(selectedAlgorithm);
+        const effectiveBackend = counting
+          ? (getValue('countingBackend') || algoScriptConfig.backend || 'bytetrack')
+          : (node.data?.config?.backend || algoScriptConfig.backend || 'bytetrack');
+        const nodeOverrideBundleId = getValue('reidModelBundleId');
+        const algoDefaultBundleId = algoScriptConfig.reid_model_bundle_id;
+        const effectiveBundleId = nodeOverrideBundleId || algoDefaultBundleId;
+        const systemDefaultBundle = reidBundles.find((bundle) => bundle.is_default);
+        const algoDefaultBundle = algoDefaultBundleId
+          ? reidBundles.find((b) => String(b.id) === String(algoDefaultBundleId))
+          : systemDefaultBundle;
+        const effectiveBundle = nodeOverrideBundleId
+          ? reidBundles.find((b) => String(b.id) === String(nodeOverrideBundleId))
+          : algoDefaultBundle;
+        const readiness = effectiveBundle
+          ? reidRuntime?.bundles.find((item) => item.bundle_id === effectiveBundle.id)
+          : undefined;
+        const defaultUnavailable = (!effectiveBundleId || effectiveBundle?.is_default)
+          && !readiness?.default_runtime;
+        const selectableBundles = reidBundles.filter(
+          (b) => b.enabled && b.artifacts.some((a) => a.enabled),
+        );
+        const backendLabel =
+          effectiveBackend === 'botsort_reid'
+            ? 'BoT-SORT ReID'
+            : effectiveBackend === 'iou'
+              ? 'IoU'
+              : 'ByteTrack';
+        const isReidBackend = effectiveBackend === 'botsort_reid';
+        return (
+          <div className="reid-node-status-box" style={{
+            marginTop: 12,
+            padding: 12,
+            borderRadius: 10,
+            border: '1px solid var(--app-line-soft)',
+            background: 'var(--app-surface-muted)',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+              <span className="config-section-title" style={{ fontSize: 12 }}>
+                {tr("追踪与 ReID 状态")}
+              </span>
+              <Space size={4} wrap>
+                <Tag color={isReidBackend ? 'cyan' : 'default'}>{backendLabel}</Tag>
+                {isReidBackend && effectiveBundle ? (
+                  readiness && !readiness.runtime ? (
+                    <Tag color="warning">{tr("平台不兼容")}</Tag>
+                  ) : (effectiveBundle.is_default ? readiness?.default_runtime : effectiveBundle.validation_status === 'passed') ? (
+                    <Tag color="success">{tr("ReID 已验证")}</Tag>
+                  ) : effectiveBundle.validation_status === 'failed' ? (
+                    <Tag color="error">{tr("ReID 验证失败")}</Tag>
+                  ) : (
+                    <Tag>{tr("ReID 待检查")}</Tag>
+                  )
+                ) : null}
+              </Space>
+            </div>
+
+            {isReidBackend ? (
+              <>
+                {defaultUnavailable ? (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 10 }}
+                    message={tr("系统默认 ReID 模型暂不可用")}
+                    description={readiness?.default_error || tr("请前往行人 ReID 页面下载或检查默认模型。默认模型就绪前会使用运动跟踪。")}
+                  />
+                ) : !effectiveBundle ? (
+                  <Alert
+                    type="error"
+                    showIcon
+                    style={{ marginBottom: 10 }}
+                    message={trf("绑定的模型包 #__VAR0__ 不存在，运行时将降级", [effectiveBundleId])}
+                  />
+                ) : readiness && !readiness.runtime ? (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 10 }}
+                    message={tr("当前主机暂不支持该模型包")}
+                    description={readiness.error}
+                  />
+                ) : null}
+
+                <Form.Item
+                  label={tr("节点 ReID 模型包覆盖")}
+                  name="reidModelBundleId"
+                  extra={
+                    algoDefaultBundleId && algoDefaultBundle
+                      ? trf("留空则继承算法默认：__VAR0__", [algoDefaultBundle.name])
+                      : tr("留空则继承算法或系统默认模型")
+                  }
+                  style={{ marginBottom: 10 }}
+                >
+                  <Select
+                    allowClear
+                    placeholder={
+                      algoDefaultBundle
+                        ? trf("继承默认（__VAR0__）", [algoDefaultBundle.name])
+                        : tr("继承默认")
+                    }
+                  >
+                    {selectableBundles.map((bundle) => (
+                      <Option key={bundle.id} value={bundle.id}>
+                        {bundle.name}（{bundle.embedding_dimension}D）
+                      </Option>
+                    ))}
+                  </Select>
+                </Form.Item>
+
+                <Form.Item
+                  label={tr("外观相似度阈值覆盖")}
+                  name="reidAppearanceThreshold"
+                  extra={tr("留空继承模型/算法默认（推荐 0.70～0.82）")}
+                  style={{ marginBottom: 10 }}
+                >
+                  <InputNumber min={0} max={1} step={0.01} style={{ width: '100%' }} placeholder={tr("继承默认")} />
+                </Form.Item>
+
+                <Form.Item
+                  label={tr("离场记忆时长覆盖（秒）")}
+                  name="reidMemorySeconds"
+                  extra={tr("留空继承算法默认（推荐 15～60 秒）")}
+                  style={{ marginBottom: 10 }}
+                >
+                  <InputNumber min={1} max={300} step={1} style={{ width: '100%' }} placeholder={tr("继承默认")} />
+                </Form.Item>
+              </>
+            ) : (
+              <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
+                {tr("当前使用纯运动跟踪；如需遮挡/跨帧防换 ID，可在算法配置中切换为 BoT-SORT ReID。")}
+              </Text>
+            )}
+
+            <Space size={8} wrap>
+              {selectedAlgorithm?.id ? (
+                <Button
+                  size="small"
+                  variant="outline"
+                  tone="info"
+                  onClick={() => navigate(`/algorithms/wizard?edit=${selectedAlgorithm.id}`)}
+                >
+                  {tr("编辑算法配置")}
+                </Button>
+              ) : null}
+              <Button
+                size="small"
+                variant="outline"
+                onClick={() => navigate('/reid-models')}
+              >
+                {tr("管理 ReID 模型")}
+              </Button>
+            </Space>
+          </div>
+        );
+      }}
+    </Form.Item>
+  );
+
   const getNodeConfigFields = () => {
     const nodeType = node.data?.type || node.type;
     console.log('getNodeConfigFields - 节点类型:', nodeType);
@@ -1252,15 +1412,21 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                     name="trackEvent"
                     extra={tr("在追踪结果上直接判定，不必再串徘徊/停留节点")}
                   >
-                    <Select>
+                    <Select onChange={(event) => {
+                      if (event === 'line_count') setActiveTab('people-counting');
+                    }}>
                       <Option value="none">{tr("全部轨迹（只赋 ID）")}</Option>
                       <Option value="loiter">{tr("徘徊（区域内待够久）")}</Option>
                       <Option value="stay">{tr("停留（原地待够久）")}</Option>
                       <Option value="region_cross">{tr("穿越热区（按方向）")}</Option>
-                      {String(selectedAlgorithm?.script_path).includes('object_tracker.py')
-                        && <Option value="line_count">{tr("双向客流计数")}</Option>}
+                      {supportsPeopleCounting ? <Option value="line_count">{tr("人流统计")}</Option> : null}
                     </Select>
                   </Form.Item>
+                  {supportsPeopleCounting && isPeopleCountingEnabled ? (
+                    <Button size="small" onClick={() => setActiveTab('people-counting')}>
+                      {tr("配置人流统计")}
+                    </Button>
+                  ) : null}
                   <Form.Item noStyle shouldUpdate={(previous, current) => previous.trackEvent !== current.trackEvent}>
                     {({ getFieldValue }) => {
                       const event = getFieldValue('trackEvent') || 'none';
@@ -1327,307 +1493,11 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                           </>
                         );
                       }
-                      if (event === 'line_count') {
-                        const incoming = edges.filter(edge => edge.target === node.id);
-                        const ungated = incoming.length === 1 && [undefined, null, '', 'always'].includes(incoming[0].data?.condition);
-                        const detector = ungated
-                          ? nodes.find(item => item.id === incoming[0].source && (item.data?.type || item.type) === 'algorithm')
-                          : undefined;
-                        const detectorConfig = detector?.data?.config || {};
-                        const detectorAlgorithm = algorithms.find(item => String(item.id) === String(detector?.data?.dataId));
-                        const threshold = detectorConfig.confidence ?? detector?.data?.confidence
-                          ?? getAlgorithmDefaultConfidence(detectorAlgorithm);
-                        const trackerConfig = parseAlgorithmScriptConfig(selectedAlgorithm);
-                        const low = node.data?.config?.track_low_thresh ?? trackerConfig.track_low_thresh ?? 0.1;
-                        const source = nodes.find(item => ['source', 'videoSource'].includes(item.data?.type || item.type));
-                        const sourceId = Number(source?.data?.videoSourceId ?? source?.data?.dataId) || undefined;
-                        const regions = findDetectionRegions(detector, nodes, edges);
-                        return (
-                          <>
-                            <Form.Item label={tr("客流计数线")} name="countingGates">
-                              <PeopleCountingControls
-                                sourceId={sourceId}
-                                regions={regions.length ? regions : detectorConfig.roi_regions || []}
-                                workflowId={isTemplate ? undefined : Number(workflowIdParam) || undefined}
-                                nodeId={node.id}
-                                sourceNames={Object.fromEntries(videoSources.map(item => [item.id, item.name]))}
-                              />
-                            </Form.Item>
-                            {!detector && <Alert type="warning" showIcon message={tr("请连接一个直接上游检测算法")} />}
-                            <Form.Item
-                              label={tr("跟踪后端")} name="countingBackend"
-                            >
-                              <Select options={[
-                                { value: 'bytetrack', label: 'ByteTrack' },
-                                { value: 'iou', label: 'IoU' },
-                                { value: 'botsort_reid', label: 'BoT-SORT ReID' },
-                              ]} />
-                            </Form.Item>
-                            <Form.Item noStyle shouldUpdate={(previous, current) => previous.countingBackend !== current.countingBackend}>
-                              {({ getFieldValue: getValue }) => (
-                                <>
-                                  {getValue('countingBackend') !== 'iou' && Number(threshold) > Number(low)
-                                    && <Alert type="warning" showIcon message={tr("检测置信度高于低分续轨阈值，部分低分行人框无法用于续轨")} />}
-                                </>
-                              )}
-                            </Form.Item>
-                            <Form.Item
-                              label={tr("统计目标类别")} name="countingLabels"
-                              extra={tr("多个类别用英文逗号分隔，默认 person；人头模型可填 head")}
-                            >
-                              <Input placeholder="person" />
-                            </Form.Item>
-                            <Form.Item
-                              label={tr("轨迹参考锚点")} name="countingAnchor"
-                              extra={tr("平视场景用脚底中心，俯拍或人头检测建议用框中心")}
-                            >
-                              <Select options={[
-                                { value: 'bottom_center', label: tr("脚底中心（默认）") },
-                                { value: 'center', label: tr("目标框中心") },
-                                { value: 'top_center', label: tr("顶部中心") },
-                                { value: 'custom', label: tr("自定义垂直比例") },
-                              ]} />
-                            </Form.Item>
-                            <Form.Item noStyle shouldUpdate={(previous, current) => previous.countingAnchor !== current.countingAnchor}>
-                              {({ getFieldValue: getValue }) => getValue('countingAnchor') === 'custom' ? (
-                                <Form.Item
-                                  label={tr("锚点垂直比例")} name="anchorYRatio"
-                                  extra={tr("0 为框顶，0.5 为中心，1 为框底")}
-                                >
-                                  <InputNumber min={0} max={1} step={0.05} style={{ width: '100%' }} />
-                                </Form.Item>
-                              ) : null}
-                            </Form.Item>
-                            <Form.Item label={tr("缓冲带模式")} name="lineBufferMode">
-                              <Select options={[
-                                { value: 'pixels', label: tr("固定像素") },
-                                { value: 'height_ratio', label: tr("按目标框高度比例（抗透视）") },
-                                { value: 'frame_ratio', label: tr("按画面短边比例（跨分辨率）") },
-                              ]} />
-                            </Form.Item>
-                            <Form.Item noStyle shouldUpdate={(previous, current) => previous.lineBufferMode !== current.lineBufferMode}>
-                              {({ getFieldValue: getValue }) => (getValue('lineBufferMode') || 'pixels') === 'pixels' ? (
-                                <Form.Item
-                                  label={tr("计数线缓冲距离（像素）")} name="lineBufferPx"
-                                  extra={tr("目标到达缓冲带另一侧后确认穿越")}
-                                >
-                                  <InputNumber min={1} max={200} style={{ width: '100%' }} />
-                                </Form.Item>
-                              ) : (
-                                <Form.Item
-                                  label={tr("计数线缓冲比例")} name="lineBufferRatio"
-                                  extra={tr("相对目标高度或画面短边的比例，推荐 0.10～0.25")}
-                                >
-                                  <InputNumber min={0.01} max={1} step={0.01} style={{ width: '100%' }} />
-                                </Form.Item>
-                              )}
-                            </Form.Item>
-                            <Form.Item
-                              label={tr("同门往返冷却（秒）")} name="reentryCooldownSeconds"
-                              extra={tr("同一轨迹在冷却期内不重复计入同一计数线；0 表示不限制")}
-                            >
-                              <InputNumber min={0} max={300} step={0.5} style={{ width: '100%' }} />
-                            </Form.Item>
-                            <Form.Item
-                              label={tr("低帧率续轨中心距倍距")} name="maxCenterDistRatio"
-                              extra={tr("无框重叠时按目标框高度倍数兜底续轨；0 表示仅用 IoU")}
-                            >
-                              <InputNumber min={0} max={10} step={0.1} style={{ width: '100%' }} />
-                            </Form.Item>
-                            <Form.Item
-                              label={tr("异常瞬移保护倍距")} name="maxStepHeightRatio"
-                              extra={tr("单步位移超过目标框高度该倍数时不触发穿越；0 表示关闭")}
-                            >
-                              <InputNumber min={0} max={50} step={0.5} style={{ width: '100%' }} />
-                            </Form.Item>
-                            <Form.Item
-                              label={tr("穿越最大观测间隔（秒）")} name="disappearSeconds"
-                              extra={tr("客流计数跟随检测节点的采样间隔")}
-                            >
-                              <InputNumber min={0.1} max={120} step={0.1} style={{ width: '100%' }} />
-                            </Form.Item>
-                            <Form.Item noStyle shouldUpdate={(previous, current) => previous.disappearSeconds !== current.disappearSeconds
-                                || previous.intervalSeconds !== current.intervalSeconds}>
-                              {({ getFieldValue: getValue }) => {
-                                if (!detector) return null;
-                                const interval = Number(detectorConfig.interval_seconds ?? 1);
-                                return interval >= Number(getValue('disappearSeconds'))
-                                  ? <Alert type="warning" showIcon message={tr("检测间隔接近或超过穿越最大观测间隔，可能漏计")} />
-                                  : null;
-                              }}
-                            </Form.Item>
-                          </>
-                        );
-                      }
                       return null;
                     }}
                   </Form.Item>
 
-                  <Form.Item
-                    noStyle
-                    shouldUpdate={(previous, current) =>
-                      previous.trackEvent !== current.trackEvent
-                      || previous.countingBackend !== current.countingBackend
-                      || previous.reidModelBundleId !== current.reidModelBundleId
-                    }
-                  >
-                    {({ getFieldValue: getValue }) => {
-                      const algoScriptConfig = parseAlgorithmScriptConfig(selectedAlgorithm);
-                      const activeEvent = getValue('trackEvent') || 'none';
-                      const effectiveBackend =
-                        activeEvent === 'line_count'
-                          ? (getValue('countingBackend') || algoScriptConfig.backend || 'bytetrack')
-                          : (node.data?.config?.backend || algoScriptConfig.backend || 'bytetrack');
-                      const nodeOverrideBundleId = getValue('reidModelBundleId');
-                      const algoDefaultBundleId = algoScriptConfig.reid_model_bundle_id;
-                      const effectiveBundleId = nodeOverrideBundleId ?? algoDefaultBundleId;
-                      const effectiveBundle = effectiveBundleId
-                        ? reidBundles.find((b) => String(b.id) === String(effectiveBundleId))
-                        : undefined;
-                      const algoDefaultBundle = algoDefaultBundleId
-                        ? reidBundles.find((b) => String(b.id) === String(algoDefaultBundleId))
-                        : undefined;
-                      const readiness = effectiveBundle
-                        ? reidRuntime?.bundles.find((item) => item.bundle_id === effectiveBundle.id)
-                        : undefined;
-                      const selectableBundles = reidBundles.filter(
-                        (b) => b.enabled && b.artifacts.some((a) => a.enabled),
-                      );
-                      const backendLabel =
-                        effectiveBackend === 'botsort_reid'
-                          ? 'BoT-SORT ReID'
-                          : effectiveBackend === 'iou'
-                            ? 'IoU'
-                            : 'ByteTrack';
-                      const isReidBackend = effectiveBackend === 'botsort_reid';
-                      return (
-                        <div className="reid-node-status-box" style={{
-                          marginTop: 12,
-                          padding: 12,
-                          borderRadius: 10,
-                          border: '1px solid var(--app-line-soft)',
-                          background: 'var(--app-surface-muted)',
-                        }}>
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
-                            <span className="config-section-title" style={{ fontSize: 12 }}>
-                              {tr("追踪与 ReID 状态")}
-                            </span>
-                            <Space size={4} wrap>
-                              <Tag color={isReidBackend ? 'cyan' : 'default'}>{backendLabel}</Tag>
-                              {isReidBackend && effectiveBundle ? (
-                                readiness && !readiness.runtime ? (
-                                  <Tag color="warning">{tr("平台不兼容")}</Tag>
-                                ) : effectiveBundle.validation_status === 'passed' ? (
-                                  <Tag color="success">{tr("ReID 已验证")}</Tag>
-                                ) : effectiveBundle.validation_status === 'failed' ? (
-                                  <Tag color="error">{tr("ReID 验证失败")}</Tag>
-                                ) : (
-                                  <Tag>{tr("ReID 待检查")}</Tag>
-                                )
-                              ) : null}
-                            </Space>
-                          </div>
-
-                          {isReidBackend ? (
-                            <>
-                              {!effectiveBundleId ? (
-                                <Alert
-                                  type="warning"
-                                  showIcon
-                                  style={{ marginBottom: 10 }}
-                                  message={tr("未绑定 ReID 模型包")}
-                                  description={tr("可在下方直接为此节点选择模型包，或前往算法向导 / 行人 ReID 页面配置。")}
-                                />
-                              ) : !effectiveBundle ? (
-                                <Alert
-                                  type="error"
-                                  showIcon
-                                  style={{ marginBottom: 10 }}
-                                  message={trf("绑定的模型包 #__VAR0__ 不存在，运行时将降级", [effectiveBundleId])}
-                                />
-                              ) : readiness && !readiness.runtime ? (
-                                <Alert
-                                  type="warning"
-                                  showIcon
-                                  style={{ marginBottom: 10 }}
-                                  message={tr("当前主机暂不支持该模型包")}
-                                  description={readiness.error}
-                                />
-                              ) : null}
-
-                              <Form.Item
-                                label={tr("节点 ReID 模型包覆盖")}
-                                name="reidModelBundleId"
-                                extra={
-                                  algoDefaultBundle
-                                    ? trf("留空则继承算法默认：__VAR0__", [algoDefaultBundle.name])
-                                    : tr("留空则继承算法默认配置")
-                                }
-                                style={{ marginBottom: 10 }}
-                              >
-                                <Select
-                                  allowClear
-                                  placeholder={
-                                    algoDefaultBundle
-                                      ? trf("继承默认（__VAR0__）", [algoDefaultBundle.name])
-                                      : tr("选择 ReID 模型包...")
-                                  }
-                                >
-                                  {selectableBundles.map((bundle) => (
-                                    <Option key={bundle.id} value={bundle.id}>
-                                      {bundle.name}（{bundle.embedding_dimension}D）
-                                    </Option>
-                                  ))}
-                                </Select>
-                              </Form.Item>
-
-                              <Form.Item
-                                label={tr("外观相似度阈值覆盖")}
-                                name="reidAppearanceThreshold"
-                                extra={tr("留空继承模型/算法默认（推荐 0.70～0.82）")}
-                                style={{ marginBottom: 10 }}
-                              >
-                                <InputNumber min={0} max={1} step={0.01} style={{ width: '100%' }} placeholder={tr("继承默认")} />
-                              </Form.Item>
-
-                              <Form.Item
-                                label={tr("离场记忆时长覆盖（秒）")}
-                                name="reidMemorySeconds"
-                                extra={tr("留空继承算法默认（推荐 15～60 秒）")}
-                                style={{ marginBottom: 10 }}
-                              >
-                                <InputNumber min={1} max={300} step={1} style={{ width: '100%' }} placeholder={tr("继承默认")} />
-                              </Form.Item>
-                            </>
-                          ) : (
-                            <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
-                              {tr("当前使用纯运动跟踪；如需遮挡/跨帧防换 ID，可在算法配置中切换为 BoT-SORT ReID。")}
-                            </Text>
-                          )}
-
-                          <Space size={8} wrap>
-                            {selectedAlgorithm?.id ? (
-                              <Button
-                                size="small"
-                                variant="outline"
-                                tone="info"
-                                onClick={() => navigate(`/algorithms/wizard?edit=${selectedAlgorithm.id}`)}
-                              >
-                                {tr("编辑算法配置")}
-                              </Button>
-                            ) : null}
-                            <Button
-                              size="small"
-                              variant="outline"
-                              onClick={() => navigate('/reid-models')}
-                            >
-                              {tr("管理 ReID 模型")}
-                            </Button>
-                          </Space>
-                        </div>
-                      );
-                    }}
-                  </Form.Item>
+                  {!isPeopleCountingEnabled ? renderTrackingSettings(false) : null}
                 </div>
               </>
             ) : null}
@@ -3122,65 +2992,92 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         </Button>
       </div>
 
-      <Tabs
-        activeKey={activeTab}
-        onChange={setActiveTab}
-        size="small"
-        className="property-tabs"
+      <Form
+        key={node.id}
+        form={form}
+        layout="vertical"
+        className="property-panel-form"
+        onValuesChange={handleValuesChange}
       >
-        <Tabs.TabPane tab={tr("基本属性")} key="basic">
-          <Form
-            key={node.id}
-            form={form}
-            layout="vertical"
-            className="property-form"
-            onValuesChange={handleValuesChange}
-          >
-            <Form.Item
-              label={tr("节点名称")}
-              name="label"
-              rules={[{ required: true, message: tr("请输入节点名称") }]}
-            >
-              <Input size="small" />
-            </Form.Item>
+        <Tabs
+          activeKey={supportsPeopleCounting || activeTab !== 'people-counting' ? activeTab : 'basic'}
+          onChange={setActiveTab}
+          size="small"
+          className="property-tabs"
+        >
+          <Tabs.TabPane tab={tr("基本属性")} key="basic" forceRender>
+            <div className="property-form">
+              <Form.Item
+                label={tr("节点名称")}
+                name="label"
+                rules={[{ required: true, message: tr("请输入节点名称") }]}
+              >
+                <Input size="small" />
+              </Form.Item>
 
-            <Form.Item
-              label={tr("描述")}
-              name="description"
-            >
-              <TextArea rows={3} size="small" />
-            </Form.Item>
+              <Form.Item label={tr("描述")} name="description">
+                <TextArea rows={3} size="small" />
+              </Form.Item>
 
-            <div className="form-divider" />
+              <div className="form-divider" />
 
-            {getNodeConfigFields()}
+              {getNodeConfigFields()}
 
-            <div className="auto-update-hint" role="status">
-              <CheckCircleOutlined />
-              <span>{tr("修改会自动应用到画布，点击顶部“保存”后生效")}</span>
+              <div className="auto-update-hint" role="status">
+                <CheckCircleOutlined />
+                <span>{tr("修改会自动应用到画布，点击顶部“保存”后生效")}</span>
+              </div>
             </div>
-          </Form>
-        </Tabs.TabPane>
+          </Tabs.TabPane>
 
-        <Tabs.TabPane tab={tr("节点信息")} key="info">
-          <div className="node-info">
-            <div className="info-row">
-              <span className="info-label">{tr("节点 ID:")}</span>
-              <span className="info-value">{node.id}</span>
+          {supportsPeopleCounting ? (
+            <Tabs.TabPane tab={tr("人流统计")} key="people-counting" forceRender>
+              <div className="property-form">
+                <PeopleCountingSettings
+                  enabled={isPeopleCountingEnabled}
+                  onEnable={() => {
+                    form.setFieldValue('trackEvent', 'line_count');
+                    handleValuesChange({ trackEvent: 'line_count' });
+                  }}
+                  nodeId={node.id}
+                  nodes={nodes}
+                  edges={edges}
+                  algorithms={algorithms}
+                  videoSources={videoSources}
+                  workflowId={isTemplate ? undefined : Number(workflowIdParam) || undefined}
+                  isTemplate={isTemplate}
+                  trackLowThreshold={Number(node.data?.config?.track_low_thresh
+                    ?? parseAlgorithmScriptConfig(selectedAlgorithm).track_low_thresh ?? 0.1)}
+                  reidSettings={renderTrackingSettings(true)}
+                />
+                <div className="auto-update-hint" role="status">
+                  <CheckCircleOutlined />
+                  <span>{tr("修改会自动应用到画布，点击顶部“保存”后生效")}</span>
+                </div>
+              </div>
+            </Tabs.TabPane>
+          ) : null}
+
+          <Tabs.TabPane tab={tr("节点信息")} key="info">
+            <div className="node-info">
+              <div className="info-row">
+                <span className="info-label">{tr("节点 ID:")}</span>
+                <span className="info-value">{node.id}</span>
+              </div>
+              <div className="info-row">
+                <span className="info-label">{tr("节点类型:")}</span>
+                <Tag color={node.data.color}>{node.data.label}</Tag>
+              </div>
+              <div className="info-row">
+                <span className="info-label">{tr("位置:")}</span>
+                <span className="info-value">
+                  X: {Math.round(node.position.x)}, Y: {Math.round(node.position.y)}
+                </span>
+              </div>
             </div>
-            <div className="info-row">
-              <span className="info-label">{tr("节点类型:")}</span>
-              <Tag color={node.data.color}>{node.data.label}</Tag>
-            </div>
-            <div className="info-row">
-              <span className="info-label">{tr("位置:")}</span>
-              <span className="info-value">
-                X: {Math.round(node.position.x)}, Y: {Math.round(node.position.y)}
-              </span>
-            </div>
-          </div>
-        </Tabs.TabPane>
-      </Tabs>
+          </Tabs.TabPane>
+        </Tabs>
+      </Form>
 
       <VideoSourceSelector
         visible={selectorVisible}

@@ -215,5 +215,6 @@ export const uiTemplatesEnglish: Record<string, string> = {
   "编辑模型包：__VAR0__": "Edit model bundle: __VAR0__",
   "绑定的模型包 #__VAR0__ 不存在，运行时将降级": "Bound model bundle #__VAR0__ does not exist; tracking will degrade at runtime",
   "留空则继承算法默认：__VAR0__": "Leave empty to inherit algorithm default: __VAR0__",
-  "继承默认（__VAR0__）": "Inherit default (__VAR0__)"
+  "继承默认（__VAR0__）": "Inherit default (__VAR0__)",
+  "下载中 __VAR0__%": "Downloading __VAR0__%"
 };

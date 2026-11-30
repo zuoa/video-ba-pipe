@@ -595,6 +595,12 @@ class WorkflowExecutor:
                         node_config = node_data_dict.get('config')
                         if node_config is None:
                             node_config = {}
+                        elif (
+                            'reid_model_bundle_id' in node_config and node_config['reid_model_bundle_id'] in (None, '')
+                        ):
+                            # Older graphs can persist an empty override. Inherit the algorithm's model.
+                            node_config = dict(node_config)
+                            node_config.pop('reid_model_bundle_id')
 
                         legacy_confidence = node_data_dict.get('confidence')
                         if legacy_confidence is not None and 'confidence' not in node_config:

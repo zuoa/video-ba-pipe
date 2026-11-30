@@ -1393,13 +1393,26 @@ export default function AlgorithmWizard() {
   };
 
   const renderReIdSelectionAlerts = (key: string) => {
-    const selectableBundles = reidModelBundles.filter(
-      (bundle) => bundle.enabled && bundle.artifacts.some((artifact) => artifact.enabled),
-    );
     const currentSelectedId = configFormValues?.[`config_${key}`];
-    const selectedBundle = currentSelectedId
-      ? reidModelBundles.find((b) => String(b.id) === String(currentSelectedId))
-      : undefined;
+    if (!currentSelectedId) {
+      const defaultBundle = reidModelBundles.find((bundle) => bundle.is_default);
+      const readiness = reidRuntime?.bundles.find((item) => item.bundle_id === defaultBundle?.id);
+      if (readiness?.default_runtime) return null;
+      return (
+        <Alert
+          type="warning"
+          showIcon
+          message={tr("系统默认 ReID 模型暂不可用")}
+          description={readiness?.default_error || tr("请前往行人 ReID 页面下载或检查默认模型。默认模型就绪前会使用运动跟踪。")}
+          action={(
+            <Button size="small" onClick={() => navigate('/reid-models')}>
+              {tr("前往配置")}
+            </Button>
+          )}
+        />
+      );
+    }
+    const selectedBundle = reidModelBundles.find((b) => String(b.id) === String(currentSelectedId));
     const selectedReadiness = selectedBundle
       ? reidRuntime?.bundles.find((item) => item.bundle_id === selectedBundle.id)
       : undefined;
@@ -1408,28 +1421,16 @@ export default function AlgorithmWizard() {
       selectedBundle && (!selectedBundle.enabled || !selectedBundle.artifacts.some((a) => a.enabled)),
     );
     const incompatibleSelected = Boolean(
-      selectedBundle && selectedReadiness && !selectedReadiness.runtime,
+      selectedBundle && selectedReadiness && !(selectedBundle.is_default
+        ? selectedReadiness.default_runtime : selectedReadiness.runtime),
     );
 
-    if (!missingSelectedBundle && !disabledOrEmptySelected && !incompatibleSelected && selectableBundles.length > 0) {
+    if (!missingSelectedBundle && !disabledOrEmptySelected && !incompatibleSelected) {
       return null;
     }
 
     return (
       <Space direction="vertical" size={8} style={{ width: '100%', marginTop: -12, marginBottom: 16 }}>
-        {selectableBundles.length === 0 ? (
-          <Alert
-            type="warning"
-            showIcon
-            message={tr("当前没有可用的行人 ReID 模型包")}
-            description={tr("请先在“行人 ReID”页面上传并检查模型文件，否则运行时会自动降级为纯运动跟踪。")}
-            action={
-              <Button size="small" onClick={() => navigate('/reid-models')}>
-                {tr("前往配置")}
-              </Button>
-            }
-          />
-        ) : null}
         {missingSelectedBundle ? (
           <Alert
             type="error"
@@ -1454,7 +1455,8 @@ export default function AlgorithmWizard() {
             type="warning"
             showIcon
             message={trf("当前主机无法直接运行“__VAR0__”", [selectedBundle?.name || ''])}
-            description={selectedReadiness?.error || tr("请为当前硬件架构补充对应的 ONNX / TensorRT / RKNN 制品。")}
+            description={(selectedBundle?.is_default ? selectedReadiness?.default_error : selectedReadiness?.error)
+              || tr("请为当前硬件架构补充对应的 ONNX / TensorRT / RKNN 制品。")}
             action={
               <Button size="small" onClick={() => navigate('/reid-models')}>
                 {tr("补充制品")}
@@ -1535,6 +1537,7 @@ export default function AlgorithmWizard() {
         );
 
       case 'reid_model_select': {
+        const defaultBundle = reidModelBundles.find((bundle) => bundle.is_default);
         const selectableBundles = reidModelBundles.filter(
           (bundle) => bundle.enabled && bundle.artifacts.some((artifact) => artifact.enabled),
         );
@@ -1543,7 +1546,7 @@ export default function AlgorithmWizard() {
           if (readiness && !readiness.runtime) {
             return <Tag color="warning">{tr("平台不兼容")}</Tag>;
           }
-          if (bundle.validation_status === 'passed') {
+          if (bundle.validation_status === 'passed' && (!bundle.is_default || readiness?.default_runtime)) {
             return (
               <Tag color="success">
                 {tr("已验证")}
@@ -1558,7 +1561,9 @@ export default function AlgorithmWizard() {
         };
 
         return (
-          <Select placeholder={tr("选择已启用且含平台制品的 ReID 模型包...")} allowClear>
+          <Select placeholder={defaultBundle
+            ? trf("继承默认（__VAR0__）", [defaultBundle.name])
+            : tr("使用系统默认模型")} allowClear>
             {selectableBundles.map((bundle) => (
               <Option key={bundle.id} value={bundle.id}>
                 <Space size={6}>

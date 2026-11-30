@@ -44,11 +44,11 @@ SCRIPT_METADATA = {
         },
         "reid_model_bundle_id": {
             "type": "reid_model_select",
-            "label": "ReID 模型包 ID",
-            "required": True,
+            "label": "ReID 模型包",
+            "required": False,
             "min": 1,
             "visible_when": {"backend": "botsort_reid"},
-            "description": "在 ReID 模型管理中创建的逻辑模型包；不可用时自动降级为运动跟踪",
+            "description": "留空使用系统默认 ReID 模型。模型不可用时自动降级为运动跟踪。",
         },
         "reid_backend": {
             "type": "select",
@@ -391,20 +391,25 @@ _REID_RETRY_BACKOFF_SECONDS = (5.0, 15.0, 30.0, 60.0)
 def _init_reid_backend(config: dict):
     """Attempt to initialize the ReID backend for a botsort_reid node."""
     bundle_raw = config.get("reid_model_bundle_id")
-    if bundle_raw in (None, ""):
-        return None, "runtime_unavailable:ValueError:missing_reid_model_bundle_id", None, None
+    use_default = bundle_raw in (None, "")
     try:
         from app.core.database_models import ReIdModelBundle
+        from app.core.reid_defaults import DEFAULT_REID_CONTRACT_ID
         from app.core.reid_inference import create_reid_backend
 
-        bundle_id = int(bundle_raw)
-        bundle = ReIdModelBundle.get_by_id(bundle_id)
+        if use_default:
+            bundle = ReIdModelBundle.get_or_none(ReIdModelBundle.contract_id == DEFAULT_REID_CONTRACT_ID)
+            if bundle is None:
+                return None, "runtime_unavailable:default_reid_model_not_installed", None, None
+        else:
+            bundle = ReIdModelBundle.get_by_id(int(bundle_raw))
         if not getattr(bundle, "enabled", True):
             return None, "runtime_unavailable:ValueError:reid_bundle_disabled", None, None
         reid_backend = create_reid_backend(
             bundle,
             str(config.get("reid_backend") or "auto"),
             config,
+            require_validated=bundle.contract_id == DEFAULT_REID_CONTRACT_ID,
         )
         return (
             reid_backend,
@@ -521,7 +526,7 @@ def init(config: dict) -> Dict[str, Any]:
         reid_backend, reid_error, reid_contract, default_thresh = _init_reid_backend(config)
         if default_thresh is not None and "appearance_threshold" not in kwargs:
             kwargs["appearance_threshold"] = default_thresh
-        if reid_backend is None and config.get("reid_model_bundle_id") not in (None, ""):
+        if reid_backend is None:
             reid_next_retry_ts = time.monotonic() + _REID_RETRY_BACKOFF_SECONDS[0]
     tracker = create_tracker(backend, **kwargs)
     return {
@@ -622,10 +627,11 @@ def process(
     if backend == "botsort_reid":
         reid_backend = state.get("reid_backend")
         degraded_reason = state.get("reid_error")
+        retry_at = state.get("reid_next_retry_ts")
         if (
             reid_backend is None
-            and config.get("reid_model_bundle_id") not in (None, "")
-            and time.monotonic() >= float(state.get("reid_next_retry_ts") or 0.0)
+            and retry_at is not None
+            and time.monotonic() >= retry_at
         ):
             new_backend, new_error, new_contract, default_thresh = _init_reid_backend(config)
             if new_backend is not None:

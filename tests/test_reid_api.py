@@ -1,5 +1,6 @@
 import hashlib
 import io
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import peewee as pw
@@ -189,6 +190,164 @@ def test_polling_recovers_stale_running_import(reid_api, monkeypatch):
     assert response.status_code == 200
     assert response.get_json()['job']['status'] == 'pending'
     assert started == [job.id]
+
+
+def test_default_install_is_idempotent_under_concurrent_requests(reid_api, monkeypatch):
+    client, headers = reid_api
+    started = []
+    monkeypatch.setattr(reid, '_ensure_import_worker', started.append)
+    assert client.post('/api/reid/default-model/install').status_code == 401
+    listed = client.get('/api/reid/model-bundles', headers=headers).get_json()
+    assert listed['bundles'] == []
+    assert listed['default_model']['name'] == reid.DEFAULT_REID_NAME
+
+    def install():
+        try:
+            return client.application.test_client().post('/api/reid/default-model/install', headers=headers)
+        finally:
+            reid.close_database_connection(reid.db)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        responses = list(executor.map(lambda _: install(), range(4)))
+    assert all(response.status_code == 202 for response in responses)
+    results = [response.get_json() for response in responses]
+    assert all(result['bundle']['is_default'] for result in results)
+    job_id = results[0]['job']['id']
+    assert {result['job']['id'] for result in results} == set(started) == {job_id}
+    assert ReIdModelBundle.select().count() == ReIdModelImportJob.select().count() == 1
+    assert ReIdModelImportJob.get_by_id(job_id).source['revision'] == reid.DEFAULT_REID_SOURCE['revision']
+
+
+def test_default_install_retries_download_then_resumes_validation_without_redownloading(
+    reid_api, monkeypatch,
+):
+    client, headers = reid_api
+    model = b'expected-onnx-payload'
+    source = {**reid.DEFAULT_REID_SOURCE, 'sha256': hashlib.sha256(model).hexdigest()}
+    monkeypatch.setattr(reid, 'DEFAULT_REID_SOURCE', source)
+    monkeypatch.setattr(reid, 'HF_USE_MIRROR', True)
+    monkeypatch.setattr(reid, 'HF_MIRROR_ENDPOINT', 'https://mirror.example')
+    monkeypatch.setattr(reid, '_ensure_import_worker', lambda _: None)
+    downloads = []
+    checks = []
+
+    def download(url, **kwargs):
+        downloads.append(url)
+        response = ReIdResponse(b'wrong' if len(downloads) == 1 else model)
+        assert kwargs['stream'] is True
+        return response
+
+    def validate(payload):
+        job = ReIdModelImportJob.get(ReIdModelImportJob.status == 'validating')
+        assert job.progress == 95
+        assert payload['bundle_id'] == job.bundle_id
+        checks.append(job.artifact_id)
+        if len(checks) == 1:
+            return {'success': False, 'error': 'Worker unavailable'}, 503
+        return {
+            'success': True, 'ready': True, 'runtime': 'onnxruntime',
+            'artifact_id': job.artifact_id, 'artifact_hash': source['sha256'],
+        }, 200
+
+    monkeypatch.setattr(reid.requests, 'get', download)
+    monkeypatch.setattr(reid, 'submit_algorithm_test', validate)
+
+    def install():
+        response = client.post('/api/reid/default-model/install', headers=headers)
+        assert response.status_code == 202
+        return response.get_json()['job']['id']
+
+    first_id = install()
+    reid._run_import(first_id)
+    failed = ReIdModelImportJob.get_by_id(first_id)
+    assert failed.status == 'failed' and failed.artifact_id is None
+    assert 'SHA-256' in failed.error_message
+
+    second_id = install()
+    reid._run_import(second_id)
+    failed = ReIdModelImportJob.get_by_id(second_id)
+    assert failed.status == 'failed' and failed.artifact_id == checks[0]
+    assert 'Worker unavailable' in failed.error_message
+
+    third_id = install()
+    ReIdModelImportJob.update(
+        status='validating', progress=95, artifact=failed.artifact_id,
+        updated_at=datetime.now() - timedelta(seconds=reid._IMPORT_LEASE_SECONDS + 5),
+    ).where(ReIdModelImportJob.id == third_id).execute()
+    response = client.get(f'/api/reid/imports/{third_id}', headers=headers)
+    assert response.get_json()['job']['status'] == 'pending'
+    reid._run_import(third_id)
+    completed = ReIdModelImportJob.get_by_id(third_id)
+    assert completed.status == 'completed' and completed.progress == 100
+    assert completed.artifact.validation_status == 'passed'
+    assert completed.artifact.metadata == source['metadata']
+    assert checks == [completed.artifact_id] * 2
+    assert downloads == [f"https://mirror.example/{source['repo_id']}/resolve/{source['revision']}/{source['filename']}"] * 2
+    ready = client.post('/api/reid/default-model/install', headers=headers)
+    assert ready.status_code == 200 and ready.get_json()['job'] is None
+
+
+class ReIdResponse:
+    def __init__(self, data):
+        self.data = data
+        self.headers = {'Content-Length': str(len(data))}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return None
+
+    def raise_for_status(self):
+        return None
+
+    def iter_content(self, _chunk_size):
+        yield self.data
+
+
+def test_implicit_tracking_requires_a_validated_default_and_preserves_explicit_choice(reid_api, monkeypatch):
+    from app.core import reid_inference
+    from app.user_scripts.templates import object_tracker
+
+    client, headers = reid_api
+    explicit = _create_bundle(client, headers)
+    assert object_tracker._init_reid_backend({})[1] == 'runtime_unavailable:default_reid_model_not_installed'
+    monkeypatch.setattr(reid, '_ensure_import_worker', lambda _: None)
+    default = client.post('/api/reid/default-model/install', headers=headers).get_json()['bundle']
+
+    def upload(bundle_id):
+        reply = client.post(
+            f'/api/reid/model-bundles/{bundle_id}/artifacts', headers=headers,
+            data={'runtime': 'onnxruntime', 'file': (io.BytesIO(b'onnx-payload'), 'osnet.onnx')},
+            content_type='multipart/form-data',
+        )
+        assert reply.status_code == 201
+        return ReIdModelArtifact.get_by_id(reply.get_json()['artifact_id'])
+
+    upload(explicit['id'])
+    artifact = upload(default['id'])
+    capabilities = {'machine': 'x86_64', 'available_runtimes': ['onnxruntime']}
+
+    def create_backend(bundle, requested, _config, *, require_validated):
+        reid_inference.select_reid_artifact(bundle, requested, capabilities, require_validated=require_validated)
+        return bundle.id
+
+    monkeypatch.setattr(reid_inference, 'create_reid_backend', create_backend)
+    assert object_tracker._init_reid_backend({'reid_model_bundle_id': explicit['id']})[0] == explicit['id']
+    backend, error, _, _ = object_tracker._init_reid_backend({})
+    assert backend is None and '尚未通过' in error
+    assert object_tracker._init_reid_backend({'reid_model_bundle_id': default['id']})[0] is None
+
+    artifact.validation_status = 'passed'
+    artifact.validation_runtime = 'onnxruntime-cuda'
+    artifact.save()
+    assert object_tracker._init_reid_backend({})[0] is None
+
+    artifact.validation_runtime = 'onnxruntime'
+    artifact.save()
+    assert object_tracker._init_reid_backend({})[:3] == (default['id'], None, default['contract_id'])
+    assert object_tracker._init_reid_backend({'reid_model_bundle_id': explicit['id']})[0] == explicit['id']
+    assert object_tracker._init_reid_backend({'reid_model_bundle_id': 999})[0] is None
 
 
 def test_bundle_list_exposes_recent_import_status(reid_api):

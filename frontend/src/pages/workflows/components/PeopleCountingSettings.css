@@ -1,0 +1,70 @@
+.people-counting-settings,
+.people-counting-settings__section,
+.people-counting-settings__advanced {
+  display: grid;
+  gap: var(--app-space-3);
+}
+
+.people-counting-settings {
+  gap: var(--app-space-4);
+  min-width: 0;
+}
+
+.people-counting-settings__inputs {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--app-space-2);
+  padding: var(--app-space-3);
+  border: 1px solid var(--app-line-soft);
+  border-inline-start: 2px solid var(--app-signal);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface-muted);
+}
+
+.people-counting-settings__inputs > div {
+  display: grid;
+  gap: var(--app-space-1);
+}
+
+.people-counting-settings__inputs span,
+.people-counting-settings__flow-arrow {
+  color: var(--app-text-muted);
+  font-size: 12px;
+}
+
+.people-counting-settings__inputs strong {
+  color: var(--app-text);
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.people-counting-settings__section {
+  padding-block-end: var(--app-space-4);
+  border-block-end: 1px solid var(--app-line-soft);
+}
+
+.people-counting-settings__section h3,
+.people-counting-settings__section p {
+  margin: 0;
+}
+
+.people-counting-settings__section h3 {
+  color: var(--app-text);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.people-counting-settings__section p {
+  color: var(--app-text-secondary);
+  font-size: 13px;
+}
+
+.people-counting-settings__section > .ant-btn {
+  justify-self: start;
+}
+
+.people-counting-settings .ant-input-number {
+  width: 100%;
+}

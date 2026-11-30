@@ -11,6 +11,8 @@ import {
 import Button from '@/components/common/AppButton';
 import { PageHeader, useAppConfirm } from '@/components/common';
 import {
+  ReIdDefaultModel,
+  ReIdImportJob,
   ReIdModelArtifact,
   ReIdModelBundle,
   ReIdRuntimeStatus,
@@ -21,6 +23,7 @@ import {
   getReIdImportJob,
   getReIdRuntime,
   importReIdModelArtifact,
+  installDefaultReIdModel,
   updateReIdModelArtifact,
   updateReIdModelBundle,
   uploadReIdModelArtifact,
@@ -90,6 +93,20 @@ function batchMetadata(values: Record<string, any>) {
 
 function errorText(error: any, fallback: string) {
   return error?.response?.data?.error || error?.data?.error || error?.message || fallback;
+}
+
+function isActiveImport(job: ReIdImportJob) {
+  return job.status === 'pending' || job.status === 'running' || job.status === 'validating';
+}
+
+function importStatus(job: ReIdImportJob) {
+  switch (job.status) {
+    case 'pending': return tr("等待下载");
+    case 'validating': return tr("正在试运行");
+    case 'completed': return job.is_default_install ? tr("试运行通过") : tr("已完成");
+    case 'failed': return job.artifact_id ? tr("检查失败") : tr("下载失败");
+    default: return trf("下载中 __VAR0__%", [job.progress]);
+  }
 }
 
 async function attachArtifact(
@@ -187,7 +204,9 @@ const ModelSourceFields: React.FC<ModelSourceFieldsProps> = ({
 
 const ReIdModelsPage: React.FC = () => {
   const [bundles, setBundles] = useState<ReIdModelBundle[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [defaultModel, setDefaultModel] = useState<ReIdDefaultModel>();
+  const [installingDefault, setInstallingDefault] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [runtime, setRuntime] = useState<ReIdRuntimeStatus | null>(null);
   const [runtimeError, setRuntimeError] = useState('');
@@ -250,19 +269,23 @@ const ReIdModelsPage: React.FC = () => {
 
   const replaceBundleInState = useCallback((updated?: ReIdModelBundle | null) => {
     if (!updated) return;
-    setBundles((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    setBundles((prev) => prev.some((item) => item.id === updated.id)
+      ? prev.map((item) => (item.id === updated.id ? updated : item))
+      : [updated, ...prev]);
   }, []);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (background = false) => {
+    if (!background) setLoading(true);
     try {
       const result = await getReIdModelBundles();
       setBundles(result.bundles || []);
+      setDefaultModel(result.default_model);
       setLoadError('');
+      return result.bundles;
     } catch (error: any) {
-      setLoadError(errorText(error, tr("加载 ReID 模型失败")));
+      if (!background) setLoadError(errorText(error, tr("加载 ReID 模型失败")));
     } finally {
-      setLoading(false);
+      if (!background) setLoading(false);
     }
   }, []);
 
@@ -281,19 +304,41 @@ const ReIdModelsPage: React.FC = () => {
 
   useEffect(() => { loadRuntime(); }, [loadRuntime]);
 
+  const activeJobIds = bundles.flatMap((bundle) => bundle.import_jobs || [])
+    .filter(isActiveImport).map((job) => job.id).sort((a, b) => a - b).join(',');
+
   useEffect(() => {
-    const activeJobs = bundles.flatMap((bundle) => bundle.import_jobs || [])
-      .filter((job) => job.status === 'pending' || job.status === 'running');
-    if (!activeJobs.length) return;
-    const timer = window.setTimeout(async () => {
-      const results = await Promise.all(
-        activeJobs.map((job) => getReIdImportJob(job.id).catch(() => null))
-      );
-      await load();
-      if (results.some((result) => result?.job.status === 'completed')) await loadRuntime();
-    }, 2000);
-    return () => window.clearTimeout(timer);
-  }, [bundles, load, loadRuntime]);
+    if (!activeJobIds) return;
+    const ids = new Set(activeJobIds.split(',').map(Number));
+    let stopped = false;
+    let timer: number;
+    const poll = async () => {
+      const results = await Promise.all([...ids].map((id) => getReIdImportJob(id).catch(() => null)));
+      if (stopped) return;
+      const refreshed = await load(true);
+      if (stopped) return;
+      if (results.some((result) => result && !isActiveImport(result.job)) || refreshed?.some(
+        (bundle) => bundle.import_jobs.some((job) => ids.has(job.id) && !isActiveImport(job)),
+      )) void loadRuntime();
+      timer = window.setTimeout(poll, 2000);
+    };
+    timer = window.setTimeout(poll, 2000);
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [activeJobIds, load, loadRuntime]);
+
+  const installDefault = async () => {
+    setInstallingDefault(true);
+    try {
+      const result = await installDefaultReIdModel();
+      replaceBundleInState(result.bundle);
+      if (result.job) message.success(tr("默认模型任务已提交"));
+      else void loadRuntime();
+    } catch (error: any) {
+      message.error(errorText(error, tr("无法提交默认模型任务")));
+    } finally {
+      setInstallingDefault(false);
+    }
+  };
 
   const validateBundle = async (bundle: ReIdModelBundle) => {
     setValidatingId(bundle.id);
@@ -522,7 +567,7 @@ const ReIdModelsPage: React.FC = () => {
       </ol>
       {loadError ? <Alert style={{ marginBottom: 20 }} showIcon type="error"
         message={tr("加载模型包失败")} description={loadError}
-        action={<Button size="small" onClick={load}>{tr("重试")}</Button>} /> : null}
+        action={<Button size="small" onClick={() => load()}>{tr("重试")}</Button>} /> : null}
       {runtimeError ? <Alert style={{ marginBottom: 20 }} showIcon type="warning"
         message={tr("无法确认 ReID 推理环境")} description={runtimeError}
         action={<Button size="small" onClick={loadRuntime}>{tr("重试")}</Button>} /> : null}
@@ -531,7 +576,16 @@ const ReIdModelsPage: React.FC = () => {
           message={tr("当前设备还没有可用的 ReID 推理环境")}
           description={tr("可以先添加模型文件，随后安装对应的推理运行时再检查。")} />
       ) : null}
-      {!bundles.length && !loading && !loadError ? (
+      {defaultModel && !bundles.some((bundle) => bundle.is_default) ? (
+        <Alert style={{ marginBottom: 16 }} showIcon type="info"
+          message={`${tr("系统默认模型")} · ${defaultModel.name}`}
+          description={`${defaultModel.input_size} · ${defaultModel.embedding_dimension}D · ONNX Runtime`}
+          action={(
+            <Button type="primary" icon={<CloudDownloadOutlined />} loading={installingDefault}
+              onClick={installDefault}>{tr("下载默认模型")}</Button>
+          )} />
+      ) : null}
+      {!bundles.length && !defaultModel && !loading && !loadError ? (
         <Card className="reid-page__empty">
           <Empty description={tr("还没有行人 ReID 模型。先添加一个模型文件。")}>
             <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>{tr("添加第一个模型")}</Button>
@@ -542,6 +596,14 @@ const ReIdModelsPage: React.FC = () => {
         {bundles.map((bundle) => {
           const readiness = runtime?.bundles.find((item) => item.bundle_id === bundle.id);
           const validationStatus = bundle.validation_status || 'unvalidated';
+          const defaultJob = bundle.is_default ? bundle.import_jobs.find((job) => job.is_default_install) : undefined;
+          const defaultImportActive = defaultJob ? isActiveImport(defaultJob) : false;
+          const canRetryDefault = bundle.is_default && bundle.enabled && !defaultImportActive && (
+            (defaultJob?.status === 'failed' && validationStatus !== 'passed') || bundle.artifacts.length === 0
+          );
+          const retryingDefaultValidation = canRetryDefault && Boolean(defaultJob?.artifact_id);
+          const runtimeIssue = !readiness?.runtime ? readiness?.error
+            : bundle.is_default && validationStatus === 'passed' ? readiness.default_error : undefined;
           const refCount = bundle.reference_count ?? 0;
           const algoRefs = bundle.referenced_by?.algorithms || [];
           const wfRefs = bundle.referenced_by?.workflows || [];
@@ -555,6 +617,7 @@ const ReIdModelsPage: React.FC = () => {
               loading={loading}
               title={<Space wrap size={6}>
                 <span>{bundle.name}</span>
+                {bundle.is_default ? <Tag color="blue">{tr("系统默认模型")}</Tag> : null}
                 {!bundle.enabled ? <Tag>{tr("已停用")}</Tag> : null}
                 <Tag color={validationStatus === 'passed' ? 'success' : validationStatus === 'failed' ? 'error' : 'default'}>
                   {validationStatus === 'passed'
@@ -570,9 +633,18 @@ const ReIdModelsPage: React.FC = () => {
                 ) : null}
               </Space>}
               extra={<Space wrap size={6}>
-                <Button size="small" disabled={!bundle.artifacts.some((a) => a.enabled) || !bundle.enabled}
-                  loading={validatingId === bundle.id}
-                  onClick={() => validateBundle(bundle)}>{tr("检查模型")}</Button>
+                {canRetryDefault ? (
+                  <Button size="small" type="primary" loading={installingDefault} onClick={installDefault}>
+                    {defaultJob?.status === 'failed'
+                      ? (defaultJob.artifact_id ? tr("重试试运行") : tr("重试下载"))
+                      : tr("下载默认模型")}
+                  </Button>
+                ) : null}
+                {!retryingDefaultValidation ? (
+                  <Button size="small" disabled={defaultImportActive || !bundle.artifacts.some((a) => a.enabled) || !bundle.enabled}
+                    loading={validatingId === bundle.id}
+                    onClick={() => validateBundle(bundle)}>{tr("检查模型")}</Button>
+                ) : null}
                 <Button size="small" tone="info" icon={<EditOutlined />} onClick={() => openEdit(bundle)}>
                   {tr("编辑")}
                 </Button>
@@ -585,9 +657,9 @@ const ReIdModelsPage: React.FC = () => {
               {bundle.description ? (
                 <p className="reid-model-card__desc">{bundle.description}</p>
               ) : null}
-              {readiness && !readiness.runtime && bundle.artifacts.length ? (
+              {runtimeIssue && bundle.artifacts.length ? (
                 <Alert style={{ marginBottom: 12 }} showIcon type="warning"
-                  message={tr("当前设备还不能使用这个模型")} description={readiness.error} />
+                  message={tr("当前设备还不能使用这个模型")} description={runtimeIssue} />
               ) : null}
               {validationStatus === 'failed' && bundle.validation_error ? (
                 <Alert style={{ marginBottom: 12 }} showIcon type="error"
@@ -674,11 +746,7 @@ const ReIdModelsPage: React.FC = () => {
                   type={job.status === 'failed' ? 'error' : job.status === 'completed' ? 'success' : 'info'}
                   message={trf("下载任务 #__VAR0__ · __VAR1__", [
                     job.id,
-                    job.status === 'completed'
-                      ? tr("已完成")
-                      : job.status === 'failed'
-                        ? tr("失败")
-                        : trf("进行中 __VAR0__%", [job.progress]),
+                    importStatus(job),
                   ])}
                   description={job.error || undefined} />
               ))}

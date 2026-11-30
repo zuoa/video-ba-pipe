@@ -41,14 +41,16 @@ function parseTrackerSummary(record: Algorithm, reidBundles: ReIdModelBundle[]) 
     return { backend, backendLabel, bundleTag: null as React.ReactNode };
   }
   const bundleId = cfg.reid_model_bundle_id;
-  if (!bundleId) {
+  const bundle = bundleId
+    ? reidBundles.find((item) => String(item.id) === String(bundleId))
+    : reidBundles.find((item) => item.is_default);
+  if (!bundleId && !bundle) {
     return {
       backend,
       backendLabel,
-      bundleTag: <Tag color="warning">{tr("未绑 ReID 模型")}</Tag>,
+      bundleTag: <Tag color="warning">{tr("系统默认 ReID 模型暂不可用")}</Tag>,
     };
   }
-  const bundle = reidBundles.find((item) => String(item.id) === String(bundleId));
   if (!bundle) {
     return {
       backend,
@@ -74,7 +76,7 @@ function parseTrackerSummary(record: Algorithm, reidBundles: ReIdModelBundle[]) 
     backendLabel,
     bundleTag: (
       <Tag color={color}>
-        ReID: {bundle.name}
+        {bundleId ? 'ReID' : tr("系统默认模型")}: {bundle.name}
         {bundle.validation_status === 'passed'
           ? ''
           : bundle.validation_status === 'failed'

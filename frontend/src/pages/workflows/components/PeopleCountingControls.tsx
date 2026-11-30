@@ -87,7 +87,9 @@ export default function PeopleCountingControls({ value = [], onChange, sourceId,
   return (
     <>
       <Space wrap>
-        <Button onClick={() => setEditing(true)}>{tr("绘制客流计数线")}</Button>
+        <Button type="primary" onClick={() => setEditing(true)} disabled={!sourceId && value.length === 0}>
+          {value.length ? tr("编辑计数线") : tr("绘制客流计数线")}
+        </Button>
         {workflowId && <Button onClick={() => setHistory(true)}>{tr("查看客流统计")}</Button>}
         <Typography.Text type="secondary">{trf("已配置 __VAR0__ 条计数线", [value.length])}</Typography.Text>
       </Space>

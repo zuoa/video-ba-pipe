@@ -114,7 +114,9 @@ export interface ReIdModelArtifact {
 export interface ReIdImportJob {
   id: number;
   bundle_id: number;
-  status: 'pending' | 'running' | 'completed' | 'failed';
+  artifact_id: number | null;
+  is_default_install: boolean;
+  status: 'pending' | 'running' | 'validating' | 'completed' | 'failed';
   progress: number;
   error?: string | null;
 }
@@ -129,6 +131,7 @@ export interface ReIdModelBundle {
   name: string;
   version: string;
   contract_id: string;
+  is_default: boolean;
   target_type: 'person';
   embedding_dimension: number;
   input_size: string;
@@ -159,7 +162,19 @@ export interface ReIdRuntimeStatus {
     machine: string;
     available_runtimes: string[];
   };
-  bundles: Array<{ bundle_id: number; runtime?: string; error?: string }>;
+  bundles: Array<{
+    bundle_id: number;
+    runtime?: string;
+    error?: string;
+    default_runtime?: string;
+    default_error?: string;
+  }>;
+}
+
+export interface ReIdDefaultModel {
+  name: string;
+  input_size: string;
+  embedding_dimension: number;
 }
 
 export interface ReIdValidationResult {
@@ -174,7 +189,15 @@ export interface ReIdValidationResult {
 }
 
 export async function getReIdModelBundles() {
-  return request<{ success: boolean; bundles: ReIdModelBundle[] }>('/api/reid/model-bundles');
+  return request<{ success: boolean; bundles: ReIdModelBundle[]; default_model: ReIdDefaultModel }>(
+    '/api/reid/model-bundles',
+  );
+}
+
+export async function installDefaultReIdModel() {
+  return request<{ success: boolean; bundle: ReIdModelBundle; job: ReIdImportJob | null }>(
+    '/api/reid/default-model/install', { method: 'POST' },
+  );
 }
 
 export async function createReIdModelBundle(data: Record<string, any>) {

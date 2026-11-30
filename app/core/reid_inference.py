@@ -90,6 +90,8 @@ def select_reid_artifact(
     bundle,
     requested_backend: str = 'auto',
     capabilities: Optional[Dict[str, Any]] = None,
+    *,
+    require_validated: bool = False,
 ):
     if not bundle.enabled:
         raise ReIdInferenceError('ReID 模型包已禁用')
@@ -125,6 +127,7 @@ def select_reid_artifact(
         order = [requested]
     stored_alias = {'onnxruntime-cuda': 'onnxruntime'}
     enabled = [item for item in bundle.artifacts if item.enabled]
+    matched_platform = False
     for runtime_name in order:
         stored = stored_alias.get(runtime_name, runtime_name)
         candidates = [
@@ -132,8 +135,16 @@ def select_reid_artifact(
             for item in enabled if str(item.runtime).lower() == stored
         ]
         candidates = [pair for pair in candidates if pair[0] >= 0]
+        matched_platform = matched_platform or bool(candidates)
+        if require_validated:
+            candidates = [
+                (score, item) for score, item in candidates
+                if item.validation_status == 'passed' and item.validation_runtime == runtime_name
+            ]
         if candidates:
             return runtime_name, max(candidates, key=lambda pair: pair[0])[1], capabilities
+    if require_validated and matched_platform:
+        raise ReIdInferenceError('ReID 默认模型尚未通过当前推理运行时的试运行')
     raise ReIdInferenceError('模型包缺少当前平台可用的 ReID 制品')
 
 
@@ -257,10 +268,13 @@ def _crop_person(frame_rgb: np.ndarray, box: Sequence[float], expansion: float):
 class ReIdWorkerBackend:
     name = 'reid_embedding'
 
-    def __init__(self, bundle, backend: str = 'auto', config: Optional[Dict[str, Any]] = None):
+    def __init__(self, bundle, backend: str = 'auto', config: Optional[Dict[str, Any]] = None,
+                 *, require_validated: bool = False):
         started = time.monotonic()
         self.bundle = bundle
-        self.backend, artifact, self.capabilities = select_reid_artifact(bundle, backend)
+        self.backend, artifact, self.capabilities = select_reid_artifact(
+            bundle, backend, require_validated=require_validated,
+        )
         path, metadata = verified_reid_artifact(bundle, artifact, self.backend)
         self.embedder = ReIdEmbedder(path, self.backend, metadata)
         self.model = self.embedder
@@ -353,12 +367,13 @@ class ReIdWorkerBackend:
 class SharedReIdBackend:
     name = 'reid_embedding'
 
-    def __init__(self, bundle, backend: str, config: Dict[str, Any]):
+    def __init__(self, bundle, backend: str, config: Dict[str, Any], *, require_validated: bool = False):
         from app.core.shared_inference import SharedInferenceClient, build_reid_model_spec
 
         self.config = dict(config or {})
         self.client = SharedInferenceClient(
-            spec=build_reid_model_spec(bundle, backend), config=self.config
+            spec=build_reid_model_spec(bundle, backend, require_validated=require_validated),
+            config=self.config,
         )
         self.model = self.client
 
@@ -376,8 +391,8 @@ class SharedReIdBackend:
 class LocalReIdBackend:
     name = 'reid_embedding'
 
-    def __init__(self, bundle, backend: str, config: Dict[str, Any]):
-        self.worker = ReIdWorkerBackend(bundle, backend, config)
+    def __init__(self, bundle, backend: str, config: Dict[str, Any], *, require_validated: bool = False):
+        self.worker = ReIdWorkerBackend(bundle, backend, config, require_validated=require_validated)
         self.model = self.worker.model
 
     def infer(self, frame: np.ndarray, boxes: Sequence[Sequence[float]]):
@@ -390,9 +405,9 @@ class LocalReIdBackend:
         self.model = None
 
 
-def create_reid_backend(bundle, backend: str = 'auto', config: Optional[Dict[str, Any]] = None):
+def create_reid_backend(bundle, backend: str = 'auto', config: Optional[Dict[str, Any]] = None,
+                        *, require_validated: bool = False):
     shared = os.getenv('SHARED_INFERENCE_ENABLED', 'false').lower() in {'true', '1', 'yes', 'on'}
     in_worker = os.getenv('SHARED_INFERENCE_WORKER', 'false').lower() in {'true', '1', 'yes', 'on'}
-    if shared and not in_worker:
-        return SharedReIdBackend(bundle, backend, dict(config or {}))
-    return LocalReIdBackend(bundle, backend, dict(config or {}))
+    backend_type = SharedReIdBackend if shared and not in_worker else LocalReIdBackend
+    return backend_type(bundle, backend, dict(config or {}), require_validated=require_validated)

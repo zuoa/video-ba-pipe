@@ -15,10 +15,11 @@ from pathlib import Path
 
 import requests
 from flask import Blueprint, jsonify, request
-from peewee import IntegrityError
+from peewee import IntegrityError, SqliteDatabase
 from werkzeug.utils import secure_filename
 
 from app.config import (
+    ALGORITHM_TEST_TIMEOUT_SECONDS,
     HF_DOWNLOAD_TIMEOUT_SECONDS,
     HF_MIRROR_ENDPOINT,
     HF_USE_MIRROR,
@@ -38,8 +39,19 @@ from app.core.algorithm_test_service import (
     fetch_runtime_capabilities,
     submit_algorithm_test,
 )
+from app.core.reid_defaults import (
+    DEFAULT_REID_CONTRACT_ID,
+    DEFAULT_REID_EMBEDDING_DIMENSION,
+    DEFAULT_REID_INPUT_SIZE,
+    DEFAULT_REID_LICENSE_URL,
+    DEFAULT_REID_NAME,
+    DEFAULT_REID_PREPROCESS,
+    DEFAULT_REID_SOURCE,
+    DEFAULT_REID_VERSION,
+)
 from app.core.reid_inference import (
     SUPPORTED_REID_RUNTIMES,
+    ReIdInferenceError,
     select_reid_artifact,
     verified_reid_artifact,
 )
@@ -50,7 +62,10 @@ reid_bp = Blueprint('reid', __name__, url_prefix='/api/reid')
 _MAX_ARTIFACT_BYTES = 1024 * 1024 * 1024
 _IMPORT_THREADS: dict[int, threading.Thread] = {}
 _IMPORT_LOCK = threading.Lock()
-_IMPORT_LEASE_SECONDS = max(300, int(HF_DOWNLOAD_TIMEOUT_SECONDS) + 60)
+_IMPORT_LEASE_SECONDS = max(
+    300, int(HF_DOWNLOAD_TIMEOUT_SECONDS) + 60, int(ALGORITHM_TEST_TIMEOUT_SECONDS) + 60,
+)
+_ACTIVE_IMPORT_STATUSES = ('pending', 'running', 'validating')
 
 
 @reid_bp.before_request
@@ -158,6 +173,11 @@ def _bundle_validation_summary(artifacts_data):
     return 'unvalidated', None, None, None, None
 
 
+def _is_default_import(job):
+    source = job.source
+    return isinstance(source, dict) and source.get('install_default') is True
+
+
 def _serialize_bundle(bundle):
     artifacts_data = [
         _serialize_artifact(artifact)
@@ -166,12 +186,22 @@ def _serialize_bundle(bundle):
     val_status, val_at, val_runtime, val_error, last_ms = _bundle_validation_summary(artifacts_data)
     refs = _bundle_references(bundle.id)
     ref_count = len(refs['algorithms']) + len(refs['workflows'])
+    is_default = bundle.contract_id == DEFAULT_REID_CONTRACT_ID
+    job_history = bundle.import_jobs.order_by(ReIdModelImportJob.created_at.desc(), ReIdModelImportJob.id.desc())
+    jobs = list(job_history.limit(3))
+    if is_default and not any(_is_default_import(job) for job in jobs):
+        default_job = next((
+            job for job in job_history.offset(3).iterator() if _is_default_import(job)
+        ), None)
+        if default_job is not None:
+            jobs.append(default_job)
     return {
         'id': bundle.id,
         'portable_id': bundle.portable_id,
         'name': bundle.name,
         'version': bundle.version,
         'contract_id': bundle.contract_id,
+        'is_default': is_default,
         'target_type': bundle.target_type,
         'embedding_dimension': bundle.embedding_dimension,
         'input_size': bundle.input_size,
@@ -191,12 +221,7 @@ def _serialize_bundle(bundle):
         'reference_count': ref_count,
         'referenced_by': refs,
         'artifacts': artifacts_data,
-        'import_jobs': [
-            _serialize_job(job)
-            for job in bundle.import_jobs.order_by(
-                ReIdModelImportJob.created_at.desc()
-            ).limit(3)
-        ],
+        'import_jobs': [_serialize_job(job) for job in jobs],
     }
 
 
@@ -205,6 +230,7 @@ def _serialize_job(job):
         'id': job.id,
         'bundle_id': job.bundle_id,
         'artifact_id': job.artifact_id,
+        'is_default_install': _is_default_import(job),
         'status': job.status,
         'progress': job.progress,
         'error': job.error_message,
@@ -347,22 +373,13 @@ def _resolve_import_source(source):
     return source, url, filename, expected
 
 
-def _run_import(job_id):
-    temp_path = None
+def _download_artifact(job, source, url, filename, expected):
+    runtime, architecture, device = _validate_platform(
+        source.get('runtime'), source.get('architecture'), source.get('device')
+    )
+    fd, temp_path = tempfile.mkstemp(prefix='reid-import-', suffix=Path(filename).suffix)
+    os.close(fd)
     try:
-        updated = ReIdModelImportJob.update(
-            status='running', progress=1, updated_at=datetime.now()
-        ).where(
-            (ReIdModelImportJob.id == job_id)
-            & (ReIdModelImportJob.status == 'pending')
-        ).execute()
-        if updated != 1:
-            return
-        job = ReIdModelImportJob.get_by_id(job_id)
-        source = job.source
-        source, url, filename, expected = _resolve_import_source(source)
-        fd, temp_path = tempfile.mkstemp(prefix='reid-import-', suffix=Path(filename).suffix)
-        os.close(fd)
         headers = {'User-Agent': 'video-ba-pipe-reid-import/1.0'}
         token = str(source.get('hf_token') or os.getenv('HF_TOKEN') or '').strip()
         if token:
@@ -385,16 +402,59 @@ def _run_import(job_id):
                     progress = min(90, int(downloaded * 90 / total)) if total else 10
                     ReIdModelImportJob.update(
                         progress=progress, updated_at=datetime.now()
-                    ).where(ReIdModelImportJob.id == job_id).execute()
-        runtime, architecture, device = _validate_platform(
-            source.get('runtime'), source.get('architecture'), source.get('device')
-        )
-        artifact = _publish_file(
+                    ).where(ReIdModelImportJob.id == job.id).execute()
+        return _publish_file(
             job.bundle, temp_path, filename=secure_filename(Path(filename).name),
             runtime=runtime, architecture=architecture, device=device,
             metadata=_json_object(source.get('metadata')), expected_sha256=expected,
         )
-        temp_path = None
+    finally:
+        try:
+            Path(temp_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _cached_default_artifact(bundle):
+    artifact = ReIdModelArtifact.get_or_none(
+        (ReIdModelArtifact.bundle == bundle.id)
+        & (ReIdModelArtifact.runtime == DEFAULT_REID_SOURCE['runtime'])
+        & (ReIdModelArtifact.architecture == DEFAULT_REID_SOURCE['architecture'])
+        & (ReIdModelArtifact.device == DEFAULT_REID_SOURCE['device'])
+        & (ReIdModelArtifact.artifact_sha256 == DEFAULT_REID_SOURCE['sha256'])
+    )
+    if artifact is None or artifact.metadata != DEFAULT_REID_SOURCE['metadata']:
+        return None
+    try:
+        verified_reid_artifact(bundle, artifact, artifact.runtime)
+    except (OSError, ReIdInferenceError):
+        return None
+    return artifact
+
+
+def _run_import(job_id):
+    try:
+        updated = ReIdModelImportJob.update(
+            status='running', progress=1, error_message=None, updated_at=datetime.now()
+        ).where(
+            (ReIdModelImportJob.id == job_id)
+            & (ReIdModelImportJob.status == 'pending')
+        ).execute()
+        if updated != 1:
+            return
+        job = ReIdModelImportJob.get_by_id(job_id)
+        source, url, filename, expected = _resolve_import_source(job.source)
+        install_default = source.get('install_default') is True
+        artifact = _cached_default_artifact(job.bundle) if install_default else None
+        if artifact is None:
+            artifact = _download_artifact(job, source, url, filename, expected)
+        if install_default:
+            ReIdModelImportJob.update(
+                status='validating', progress=95, artifact=artifact, updated_at=datetime.now()
+            ).where(ReIdModelImportJob.id == job_id).execute()
+            body, status = _validate_bundle(job.bundle, 'auto', fallback_artifact=artifact)
+            if status != 200 or not body.get('ready'):
+                raise ReIdInferenceError(body.get('error') or 'ReID 模型试运行未通过')
         ReIdModelImportJob.update(
             status='completed', progress=100, artifact=artifact,
             error_message=None, updated_at=datetime.now(),
@@ -405,11 +465,6 @@ def _run_import(job_id):
             updated_at=datetime.now(),
         ).where(ReIdModelImportJob.id == job_id).execute()
     finally:
-        if temp_path:
-            try:
-                os.remove(temp_path)
-            except OSError:
-                pass
         with _IMPORT_LOCK:
             _IMPORT_THREADS.pop(job_id, None)
         close_database_connection(db)
@@ -426,7 +481,7 @@ def _ensure_import_worker(job_id):
 
 
 def _recover_stale_import_job(job):
-    if job.status != 'running':
+    if job.status not in ('running', 'validating'):
         return job
     cutoff = datetime.now() - timedelta(seconds=_IMPORT_LEASE_SECONDS)
     if job.updated_at and job.updated_at > cutoff:
@@ -437,7 +492,7 @@ def _recover_stale_import_job(job):
         updated_at=datetime.now(),
     ).where(
         (ReIdModelImportJob.id == job.id)
-        & (ReIdModelImportJob.status == 'running')
+        & (ReIdModelImportJob.status == job.status)
         & (ReIdModelImportJob.updated_at <= cutoff)
     ).execute()
     return ReIdModelImportJob.get_by_id(job.id) if recovered else job
@@ -448,11 +503,72 @@ def model_catalog():
     return jsonify({'success': True, 'entries': _load_catalog()})
 
 
+def _new_import_job(bundle, source):
+    now = datetime.now()
+    return ReIdModelImportJob.create(
+        bundle=bundle, status='pending', source_json=json.dumps(source, ensure_ascii=False),
+        progress=0, created_at=now, updated_at=now, created_by=current_username('admin'),
+    )
+
+
+@reid_bp.post('/default-model/install')
+def install_default_model():
+    guard = _admin_guard()
+    if guard is not None:
+        return guard
+
+    sqlite = isinstance(db, SqliteDatabase)
+    transaction = db.atomic('IMMEDIATE') if sqlite else db.atomic()
+    try:
+        with transaction:
+            now = datetime.now()
+            bundle, created = ReIdModelBundle.get_or_create(
+                contract_id=DEFAULT_REID_CONTRACT_ID,
+                defaults={
+                    'name': DEFAULT_REID_NAME, 'version': DEFAULT_REID_VERSION,
+                    'input_size': DEFAULT_REID_INPUT_SIZE,
+                    'embedding_dimension': DEFAULT_REID_EMBEDDING_DIMENSION,
+                    'preprocess_json': json.dumps(DEFAULT_REID_PREPROCESS),
+                    'license_name': 'MIT', 'license_url': DEFAULT_REID_LICENSE_URL,
+                    'created_at': now, 'updated_at': now, 'created_by': current_username('admin'),
+                },
+            )
+            if not sqlite and not created:
+                bundle = ReIdModelBundle.select().where(ReIdModelBundle.id == bundle.id).for_update().get()
+            if not bundle.enabled:
+                return jsonify({'success': False, 'error': '请先启用系统默认 ReID 模型包'}), 409
+
+            active = bundle.import_jobs.where(ReIdModelImportJob.status.in_(_ACTIVE_IMPORT_STATUSES))
+            job = next((item for item in active if _is_default_import(item)), None)
+            if job is not None:
+                job = _recover_stale_import_job(job)
+            else:
+                artifact = _cached_default_artifact(bundle)
+                if artifact and artifact.enabled and artifact.validation_status == 'passed':
+                    return jsonify({'success': True, 'bundle': _serialize_bundle(bundle), 'job': None})
+                job = _new_import_job(bundle, {**DEFAULT_REID_SOURCE, 'install_default': True})
+    except IntegrityError:
+        return jsonify({'success': False, 'error': '系统默认 ReID 模型与现有模型包冲突'}), 409
+
+    payload = {'success': True, 'bundle': _serialize_bundle(bundle), 'job': _serialize_job(job)}
+    if job.status == 'pending':
+        _ensure_import_worker(job.id)
+    return jsonify(payload), 202
+
+
 @reid_bp.route('/model-bundles', methods=['GET', 'POST'])
 def model_bundles():
     if request.method == 'GET':
         bundles = ReIdModelBundle.select().order_by(ReIdModelBundle.updated_at.desc())
-        return jsonify({'success': True, 'bundles': [_serialize_bundle(item) for item in bundles]})
+        return jsonify({
+            'success': True,
+            'bundles': [_serialize_bundle(item) for item in bundles],
+            'default_model': {
+                'name': DEFAULT_REID_NAME,
+                'input_size': DEFAULT_REID_INPUT_SIZE,
+                'embedding_dimension': DEFAULT_REID_EMBEDDING_DIMENSION,
+            },
+        })
     guard = _admin_guard()
     if guard is not None:
         return guard
@@ -461,6 +577,10 @@ def model_bundles():
     if not name:
         return jsonify({'success': False, 'error': '模型名称不能为空'}), 400
     contract_id = str(data.get('contract_id') or '').strip() or f'reid-{uuid.uuid4().hex}'
+    if contract_id == DEFAULT_REID_CONTRACT_ID or (name, str(data.get('version') or 'v1.0')) == (
+        DEFAULT_REID_NAME, DEFAULT_REID_VERSION,
+    ):
+        return jsonify({'success': False, 'error': '此标识由系统预置 ReID 模型使用'}), 400
     try:
         dimension = int(
             data['embedding_dimension'] if data.get('embedding_dimension') is not None else 512
@@ -586,11 +706,8 @@ def create_import(bundle_id):
         _validate_platform(source.get('runtime'), source.get('architecture'), source.get('device'))
     except ValueError as exc:
         return jsonify({'success': False, 'error': str(exc)}), 400
-    job = ReIdModelImportJob.create(
-        bundle=bundle, status='pending', source_json=json.dumps(source, ensure_ascii=False),
-        progress=0, created_at=datetime.now(), updated_at=datetime.now(),
-        created_by=current_username('admin'),
-    )
+    source.pop('install_default', None)
+    job = _new_import_job(bundle, source)
     _ensure_import_worker(job.id)
     return jsonify({'success': True, 'job': _serialize_job(job)}), 202
 
@@ -623,6 +740,54 @@ def mutate_artifact(bundle_id, artifact_id):
     return jsonify({'success': True, 'artifact': _serialize_artifact(artifact), 'bundle': _serialize_bundle(bundle)})
 
 
+def _validate_bundle(bundle, requested_runtime, *, fallback_artifact=None):
+    body, status = submit_algorithm_test({
+        'kind': 'reid_model_validate',
+        'bundle_id': bundle.id,
+        'runtime': requested_runtime,
+    })
+    now = datetime.now()
+    target_artifact = None
+    artifact_id = body.get('artifact_id')
+    artifact_hash = body.get('artifact_hash')
+    if artifact_id is not None:
+        target_artifact = ReIdModelArtifact.get_or_none(
+            (ReIdModelArtifact.id == artifact_id) & (ReIdModelArtifact.bundle == bundle.id)
+        )
+    elif artifact_hash:
+        target_artifact = ReIdModelArtifact.get_or_none(
+            (ReIdModelArtifact.bundle == bundle.id)
+            & (ReIdModelArtifact.artifact_sha256 == str(artifact_hash))
+        )
+    else:
+        target_artifact = fallback_artifact or (
+            ReIdModelArtifact.select()
+            .where((ReIdModelArtifact.bundle == bundle.id) & (ReIdModelArtifact.enabled == True))
+            .order_by(ReIdModelArtifact.id.asc())
+            .first()
+        )
+    if (artifact_id is not None or artifact_hash) and (
+        target_artifact is None or (artifact_hash and target_artifact.artifact_sha256 != artifact_hash)
+    ):
+        return {'success': False, 'error': 'ReID 模型文件已变更，请重新检查'}, 409
+    if target_artifact is not None:
+        ready = status == 200 and body.get('ready')
+        raw_ms = body.get('inference_time_ms') if ready else None
+        updated = ReIdModelArtifact.update(
+            validation_status='passed' if ready else 'failed',
+            validated_at=now,
+            validation_runtime=str(body.get('runtime') or requested_runtime),
+            validation_error=None if ready else str(body.get('error') or f'HTTP {status}'),
+            last_inference_ms=float(raw_ms) if raw_ms is not None else None,
+        ).where(
+            (ReIdModelArtifact.id == target_artifact.id)
+            & (ReIdModelArtifact.file_path == target_artifact.file_path)
+        ).execute()
+        if not updated:
+            return {'success': False, 'error': 'ReID 模型文件已变更，请重新检查'}, 409
+    return body, status
+
+
 @reid_bp.post('/model-bundles/<int:bundle_id>/validate')
 def validate_bundle(bundle_id):
     """Validate the embedding contract in the inference worker container."""
@@ -633,53 +798,8 @@ def validate_bundle(bundle_id):
     if bundle is None:
         return jsonify({'success': False, 'error': 'ReID 模型包不存在'}), 404
     data = request.get_json(silent=True) or {}
-    requested_runtime = str(data.get('runtime') or 'auto')
-    body, status = submit_algorithm_test({
-        'kind': 'reid_model_validate',
-        'bundle_id': bundle.id,
-        'runtime': requested_runtime,
-    })
-    now = datetime.now()
-    target_artifact = None
-    artifact_id = body.get('artifact_id') if isinstance(body, dict) else None
-    artifact_hash = body.get('artifact_hash') if isinstance(body, dict) else None
-    if artifact_id is not None:
-        target_artifact = ReIdModelArtifact.get_or_none(
-            (ReIdModelArtifact.id == artifact_id) & (ReIdModelArtifact.bundle == bundle.id)
-        )
-    if target_artifact is None and artifact_hash:
-        target_artifact = ReIdModelArtifact.get_or_none(
-            (ReIdModelArtifact.bundle == bundle.id)
-            & (ReIdModelArtifact.artifact_sha256 == str(artifact_hash))
-        )
-    if target_artifact is None:
-        target_artifact = (
-            ReIdModelArtifact.select()
-            .where((ReIdModelArtifact.bundle == bundle.id) & (ReIdModelArtifact.enabled == True))
-            .order_by(ReIdModelArtifact.id.asc())
-            .first()
-        )
-    if target_artifact is not None:
-        if status == 200 and isinstance(body, dict) and body.get('ready'):
-            target_artifact.validation_status = 'passed'
-            target_artifact.validated_at = now
-            target_artifact.validation_runtime = str(body.get('runtime') or requested_runtime)
-            target_artifact.validation_error = None
-            raw_ms = body.get('inference_time_ms')
-            target_artifact.last_inference_ms = float(raw_ms) if raw_ms is not None else None
-        else:
-            target_artifact.validation_status = 'failed'
-            target_artifact.validated_at = now
-            target_artifact.validation_runtime = str(
-                (body.get('runtime') if isinstance(body, dict) else None) or requested_runtime
-            )
-            target_artifact.validation_error = str(
-                (body.get('error') if isinstance(body, dict) else None) or f'HTTP {status}'
-            )
-        target_artifact.save()
-    if isinstance(body, dict):
-        body = {**body, 'bundle': _serialize_bundle(bundle)}
-    return jsonify(body), status
+    body, status = _validate_bundle(bundle, str(data.get('runtime') or 'auto'))
+    return jsonify({**body, 'bundle': _serialize_bundle(bundle)}), status
 
 
 @reid_bp.get('/imports/<int:job_id>')
@@ -704,10 +824,19 @@ def runtime_info():
         }), worker_status if worker_status != 200 else 502
     available = []
     for bundle in ReIdModelBundle.select().where(ReIdModelBundle.enabled):
+        result = {'bundle_id': bundle.id}
         try:
             runtime, artifact, _ = select_reid_artifact(bundle, 'auto', capabilities)
             verified_reid_artifact(bundle, artifact, runtime)
-            available.append({'bundle_id': bundle.id, 'runtime': runtime})
+            result['runtime'] = runtime
         except Exception as exc:
-            available.append({'bundle_id': bundle.id, 'error': str(exc)})
+            result['error'] = str(exc)
+        if bundle.contract_id == DEFAULT_REID_CONTRACT_ID:
+            try:
+                runtime, artifact, _ = select_reid_artifact(bundle, 'auto', capabilities, require_validated=True)
+                verified_reid_artifact(bundle, artifact, runtime)
+                result['default_runtime'] = runtime
+            except Exception as exc:
+                result['default_error'] = str(exc)
+        available.append(result)
     return jsonify({'success': True, 'capabilities': capabilities, 'bundles': available})
