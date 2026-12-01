@@ -28,6 +28,7 @@ SCRIPT_METADATA = {
     "description": "为上游检测框分配跨帧 track_id，支持 IoU、ByteTrack 与多架构行人 ReID，并可判定徘徊、停留或按方向穿越热区。",
     "author": "system",
     "category": "tracking",
+    "requires_fresh_upstream_detections": True,
     "tags": ["tracking", "iou", "bytetrack", "botsort", "reid", "identity", "loiter", "stay", "crossing"],
     "config_schema": {
         "backend": {
@@ -808,6 +809,7 @@ def process(
         emitted, event_meta = apply_event(
             tracked, config=config, state=state["event"], timestamp=frame_timestamp,
             roi_regions=roi_regions, frame_width=width, frame_height=height,
+            reset_on_observation_gap=True,
         )
     metadata_payload = {
         "backend": backend,

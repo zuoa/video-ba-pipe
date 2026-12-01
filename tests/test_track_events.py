@@ -30,6 +30,19 @@ def test_loiter_waits_for_dwell():
     assert meta["event_count"] == 1
 
 
+def test_loiter_restarts_after_gap_even_when_track_id_survives():
+    config = {"event": EVENT_LOITER, "min_dwell_seconds": 2, "disappear_seconds": 3}
+    kwargs = {"config": config, "state": init_event_state(config), "reset_on_observation_gap": True}
+    detections = [_det([0, 0, 10, 10])]
+    apply_event(detections, timestamp=1, **kwargs)
+
+    resumed, _ = apply_event(detections, timestamp=5, **kwargs)
+    ready, _ = apply_event(detections, timestamp=7, **kwargs)
+
+    assert resumed == []
+    assert ready[0]["attributes"]["dwell_seconds"] == 2
+
+
 def test_loiter_respects_custom_dwell_seconds():
     config = {"event": EVENT_LOITER, "min_dwell_seconds": 3}
     state = init_event_state(config)

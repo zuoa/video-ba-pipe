@@ -20,6 +20,7 @@ from app.core.workflow_types import (
     SourceNodeData,
     create_node_data,
 )
+from app.plugins.script_algorithm import ScriptAlgorithm
 
 
 BOX = {'box': [1, 1, 10, 10], 'confidence': 0.9, 'label_name': 'banner'}
@@ -582,6 +583,62 @@ def test_null_edge_yolo_interval_skip_still_runs_ocr():
     assert ocr.call_count == 1
     assert 'ocr' not in executor.skipped_nodes
     assert 'ocr' in executor.executed_nodes
+
+
+@pytest.mark.parametrize('missing_sample', ['interval', 'failed', 'skipped'])
+def test_tracker_only_updates_on_current_detection_samples(missing_sample):
+    detector = _CountingAlgo(detections=[BOX])
+    tracker = ScriptAlgorithm({
+        'id': 2,
+        'name': 'tracker',
+        'script_path': 'templates/object_tracker.py',
+        'backend': 'iou',
+        'max_misses': 1,
+    })
+    nodes = {
+        'source': SourceNodeData(node_id='source'),
+        'yolo': _algo_node('yolo'),
+        'tracker': _algo_node('tracker'),
+        'alert': AlertNodeData(node_id='alert'),
+    }
+    executor = _stub_executor(
+        nodes,
+        [_conn('source', 'yolo'), _conn('yolo', 'tracker'), _conn('tracker', 'alert')],
+        {'yolo': detector, 'tracker': tracker},
+    )
+
+    def run_at(timestamp):
+        _run(executor, {'_replay_timestamp': timestamp, 'frame_timestamp': timestamp})
+        return executor.node_results_cache['tracker']['result']
+
+    try:
+        first_id = run_at(1)['detections'][0]['track_id']
+        first_alert_count = len(executor.alert_calls)
+        assert first_alert_count > 0
+        if missing_sample == 'interval':
+            nodes['yolo'].interval_seconds = 2
+            executor.node_last_exec_time['yolo'] = 1
+        elif missing_sample == 'failed':
+            detector._metadata = {'sample_status': 'failed'}
+        else:
+            detector._skip = True
+
+        assert run_at(2)['metadata']['reason_code'] == 'no_current_detection_sample'
+        assert 'tracker' in executor.skipped_nodes
+        assert len(executor.alert_calls) == first_alert_count
+
+        nodes['yolo'].interval_seconds = 0
+        detector._metadata = {}
+        detector._skip = False
+        assert run_at(3)['detections'][0]['track_id'] == first_id
+
+        detector._detections = []
+        assert run_at(4)['detections'] == []
+        assert 'tracker' in executor.executed_nodes
+        detector._detections = [BOX]
+        assert run_at(5)['detections'][0]['track_id'] != first_id
+    finally:
+        tracker.cleanup()
 
 
 def test_not_detected_edge_runs_only_when_empty():

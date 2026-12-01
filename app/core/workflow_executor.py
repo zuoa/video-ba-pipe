@@ -131,6 +131,7 @@ _GATE_SKIP_REASON_MESSAGES = {
     'upstream_empty': '已跳过：上游无目标',
     'gate_failed': '已跳过：门控未通过',
     'function_input_unavailable': '已跳过：函数输入本帧无可用结果',
+    'no_current_detection_sample': '已跳过：本帧没有可用的上游检测结果',
 }
 
 
@@ -1951,20 +1952,37 @@ class WorkflowExecutor:
             logger.error(f"[Workflow-{self.workflow_id}] 外部 API 节点 {node_id} 执行异常: {exc}", exc_info=True)
             raise
 
+    @staticmethod
+    def _detection_sample(cached):
+        if not isinstance(cached, dict) or cached.get('skipped'):
+            return None
+        payload = cached.get('result')
+        if not isinstance(payload, dict) or not isinstance(payload.get('detections'), list):
+            return None
+        metadata = payload.get('metadata') or {}
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get('execution_state') == 'skipped'
+            or metadata.get('sample_status')
+            or metadata.get('error')
+        ):
+            return None
+        return payload
+
+    def _requires_fresh_upstream_detections(self, node_id):
+        algo = (getattr(self, 'algorithms', None) or {}).get(node_id)
+        metadata = getattr(algo, 'script_metadata', None) or {}
+        return metadata.get('requires_fresh_upstream_detections') is True
+
     def _counting_upstream(self, source_id, timestamp):
         with self._state_lock:
             if source_id not in self.executed_nodes:
                 return None
             cached = self.node_results_cache.get(source_id) or {}
-        if timestamp is None or cached.get('_sample_frame_timestamp') != timestamp or cached.get('skipped'):
+        if timestamp is None or cached.get('_sample_frame_timestamp') != timestamp:
             return None
-        payload = cached.get('result') or {}
-        metadata = payload.get('metadata') or {}
-        if metadata.get('execution_state') == 'skipped' or metadata.get('sample_status') or metadata.get('error'):
-            return None
-        if not isinstance(payload.get('detections'), list):
-            return None
-        return {source_id: payload}
+        payload = self._detection_sample(cached)
+        return {source_id: payload} if payload is not None else None
 
     def _get_crossing_writer(self) -> PeopleCrossingWriter:
         writer = getattr(self, '_crossing_writer', None)
@@ -2030,6 +2048,18 @@ class WorkflowExecutor:
                         'execution_state': 'skipped',
                         'reason': 'no_current_detection_sample',
                         'skipped_samples': self.counting_skipped_samples[node_id],
+                    }},
+                }
+        elif self._requires_fresh_upstream_detections(node_id):
+            upstream_results = self._get_upstream_results(node_id, fresh_detections=True)
+            if not upstream_results:
+                return {
+                    'node_id': node_id,
+                    'skipped': True,
+                    'has_detection': False,
+                    'result': {'detections': [], 'metadata': {
+                        'execution_state': 'skipped',
+                        'reason_code': 'no_current_detection_sample',
                     }},
                 }
         else:
@@ -2930,18 +2960,26 @@ class WorkflowExecutor:
             self.node_results_cache[node_id] = result
         return result
 
-    def _get_upstream_results(self, node_id):
+    def _get_upstream_results(self, node_id, *, fresh_detections=False):
         """
         获取上游节点的执行结果
 
         优先从连线（connections）中识别上游节点，如果没有则使用 input_nodes 配置
+        fresh_detections 模式仅接受当帧成功执行的检测结果，包含空的检测列表。
 
         Returns:
             dict: 上游节点结果字典，始终返回字典（可能为空）
         """
         upstream_results = {}
         with self._state_lock:
-            cache_snapshot = dict(self.node_results_cache)
+            if fresh_detections:
+                cache_snapshot = {
+                    node_id: self.node_results_cache[node_id]
+                    for node_id in self.executed_nodes
+                    if node_id in self.node_results_cache
+                }
+            else:
+                cache_snapshot = dict(self.node_results_cache)
 
         # 优先从连线中获取上游节点（更可靠）
         for conn in self.connections:
@@ -2949,8 +2987,11 @@ class WorkflowExecutor:
                 from_node_id = conn['from']
                 if from_node_id in cache_snapshot:
                     cached = cache_snapshot[from_node_id]
-                    # 只处理有 result 的缓存（source 节点没有 result）
-                    if 'result' in cached:
+                    if fresh_detections:
+                        payload = self._detection_sample(cached)
+                        if payload is not None:
+                            upstream_results[from_node_id] = payload
+                    elif 'result' in cached:
                         upstream_results[from_node_id] = cached['result']
 
         # 如果连线中没有结果，回退到 input_nodes 配置（向后兼容）
@@ -3377,8 +3418,11 @@ class WorkflowExecutor:
         result = self._execute_node(node_id, context)
         if result is None:
             return
-        is_function = isinstance(self.nodes.get(node_id), FunctionNodeData)
-        if (is_function or node_id in getattr(self, 'counting_inputs', {})) and self._is_skip_result(node_id, result):
+        if self._is_skip_result(node_id, result) and (
+            isinstance(self.nodes.get(node_id), FunctionNodeData)
+            or node_id in getattr(self, 'counting_inputs', {})
+            or self._requires_fresh_upstream_detections(node_id)
+        ):
             return
 
         # 更新 context 中的所有必要信息
@@ -3409,10 +3453,10 @@ class WorkflowExecutor:
                 logger.debug(f"[Workflow-{self.workflow_id}] {node_id} -> {next_id} 条件不满足: {condition}")
                 continue
 
-            if isinstance(self.nodes.get(next_id), FunctionNodeData):
-                # 记录已通过的入边，函数等到拓扑层再汇合各分支的当帧结果。
+            if isinstance(self.nodes.get(next_id), FunctionNodeData) or self._requires_fresh_upstream_detections(next_id):
+                # 等各上游节点完成后，再在拓扑层汇合本帧结果。
                 with self._state_lock:
-                    context['_routed_function_nodes'].add(next_id)
+                    context['_routed_topology_nodes'].add(next_id)
                 continue
 
             logger.debug(f"[Workflow-{self.workflow_id}] {node_id} -> {next_id} 条件满足，继续执行")
@@ -3481,10 +3525,10 @@ class WorkflowExecutor:
             with self._state_lock:
                 already_executed = node_id in self.executed_nodes
                 already_skipped = node_id in self.skipped_nodes
-                function_routed = node_id in context.get('_routed_function_nodes', ())
+                routed = node_id in context.get('_routed_topology_nodes', ())
             if already_skipped:
                 return
-            if not (already_executed or function_routed):
+            if not (already_executed or routed):
                 if isinstance(node, (AlgorithmNodeData, FunctionNodeData, DetectionFilterNodeData, ExternalApiNodeData, HttpRequestNodeData)):
                     self._write_gate_skip_sentinel(node_id, context)
                     return
@@ -3503,8 +3547,8 @@ class WorkflowExecutor:
         """
         按拓扑层级执行所有节点
         """
-        # 同一帧的浅拷贝共享已到达的函数节点，下一帧重新收集。
-        context['_routed_function_nodes'] = set()
+        # 同一帧的浅拷贝共享已通过入边门控的延迟执行节点。
+        context['_routed_topology_nodes'] = set()
         self._prepare_time_schedule_gates(context)
         levels = self._build_topology_levels()
         logger.debug(f"[Workflow-{self.workflow_id}] 共有 {len(levels)} 个拓扑层级，开始按层级执行...")

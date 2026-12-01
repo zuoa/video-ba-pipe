@@ -188,6 +188,8 @@ def test_script_loiter_event_waits_for_dwell():
         "algo-1": {"detections": [{"box": [0, 0, 10, 10], "confidence": 0.9, "label": "person"}]}
     }
     early = script.process(_frame(), config, state=state, upstream_results=upstream, frame_timestamp=10)
+    for timestamp in (12, 14, 16):
+        script.process(_frame(), config, state=state, upstream_results=upstream, frame_timestamp=timestamp)
     ready = script.process(_frame(), config, state=state, upstream_results=upstream, frame_timestamp=18)
     assert early["detections"] == []
     assert len(ready["detections"]) == 1

@@ -224,6 +224,7 @@ def apply_event(
     roi_regions: Optional[List[dict]] = None,
     frame_width: Optional[int] = None,
     frame_height: Optional[int] = None,
+    reset_on_observation_gap: bool = False,
 ) -> Tuple[List[dict], dict]:
     settings = event_settings(config)
     event = settings["event"]
@@ -276,7 +277,11 @@ def apply_event(
         )
         if det_attrs.get("trajectory_discontinuity"):
             record = None
-        if event == EVENT_REGION_CROSS and record is not None and now - record["last_seen_ts"] > disappear_seconds:
+        if (
+            record is not None
+            and (event == EVENT_REGION_CROSS or reset_on_observation_gap)
+            and now - record["last_seen_ts"] > disappear_seconds
+        ):
             record = None
         if record is not None and reactivated:
             lost_seconds = float(det_attrs.get("lost_seconds") or 0.0)
