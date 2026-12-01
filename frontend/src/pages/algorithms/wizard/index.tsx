@@ -440,6 +440,8 @@ export default function AlgorithmWizard() {
                 setModelItems(prev => ({ ...prev, [key]: itemIds }));
               } else if (fieldSchema?.type === 'int_list' && Array.isArray(value)) {
                 form.setFieldValue(`config_${key}`, JSON.stringify(value));
+              } else if (key === 'counting_labels' && Array.isArray(value)) {
+                form.setFieldValue(`config_${key}`, value.join(', '));
               } else {
                 form.setFieldValue(`config_${key}`, value);
               }
@@ -1600,7 +1602,7 @@ export default function AlgorithmWizard() {
             {field.options?.map((opt: any) => {
               const value = typeof opt === 'object' ? opt.value : opt;
               const label = typeof opt === 'object' ? opt.label : opt;
-              return <Option key={value} value={value}>{label}</Option>;
+              return <Option key={value} value={value}>{tr(label)}</Option>;
             })}
           </Select>
         );

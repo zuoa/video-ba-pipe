@@ -39,10 +39,12 @@ import {
 import {
   getAlgorithmDefaultConfidence,
   getTrackerEventFormValues,
+  isObjectTrackerAlgorithm,
   isTrackerAlgorithm,
   parseAlgorithmScriptConfig,
   trackerEventConfigFromForm,
 } from '../utils/algorithmDefaults';
+import { findUpstreamRoiRegions } from '../utils/roi';
 import './PropertyPanel.css';
 
 const { TextArea } = Input;
@@ -52,6 +54,18 @@ const { Text } = Typography;
 const SINGLE_INPUT_FUNCTIONS = new Set(['height_ratio_frame', 'width_ratio_frame', 'area_ratio_frame', 'size_absolute']);
 const DUAL_INPUT_RATIO_FUNCTIONS = new Set(['area_ratio', 'height_ratio', 'width_ratio']);
 const FUNCTION_INPUT_TYPES = new Set(['algorithm', 'externalApi', 'external_api', 'function', 'detectionFilter', 'detection_filter']);
+const TRACKER_EVENT_LABELS: Record<string, string> = {
+  none: '全部轨迹（只赋 ID）',
+  loiter: '徘徊（区域内待够久）',
+  stay: '停留（原地待够久）',
+  region_cross: '穿越热区（按方向）',
+  line_count: '人流统计',
+};
+const REGION_CROSS_MODE_LABELS: Record<string, string> = {
+  enter: '进入热区',
+  exit: '离开热区',
+  cross: '进入或离开',
+};
 
 function getFunctionInputs(node: any, nodes: any[], edges: any[], functionName: string) {
   const sourceIds = new Set(edges.filter(edge => edge.target === node.id).map(edge => edge.source));
@@ -261,10 +275,21 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
   const isOcrAlgorithm = selectedAlgorithmType === 'ocr';
   const isTrackerEventAlgorithm = isTrackerAlgorithm(selectedAlgorithm);
   const nodeType = node?.data?.type || node?.type;
-  const supportsPeopleCounting = nodeType === 'algorithm'
-    && String(selectedAlgorithm?.script_path || '').includes('object_tracker.py');
-  const trackEvent = Form.useWatch('trackEvent', { form, preserve: true });
-  const isPeopleCountingEnabled = supportsPeopleCounting && trackEvent === 'line_count';
+  const usesTrackerAlgorithmConfig = nodeType === 'algorithm' && selectedAlgorithmType === 'script'
+    && isObjectTrackerAlgorithm(selectedAlgorithm);
+  const scriptTrackerConfig = isTrackerEventAlgorithm ? parseAlgorithmScriptConfig(selectedAlgorithm) : {};
+  const trackerNodeConfig = node?.data?.config;
+  const usesLegacyCountingConfig = usesTrackerAlgorithmConfig && trackerNodeConfig?.event === 'line_count';
+  const trackerConfig = usesLegacyCountingConfig ? {
+    ...scriptTrackerConfig,
+    ...trackerNodeConfig,
+    reid_model_bundle_id: trackerNodeConfig.reid_model_bundle_id || scriptTrackerConfig.reid_model_bundle_id,
+  } : scriptTrackerConfig;
+  const trackerEvent = trackerConfig.event || 'none';
+  const isPeopleCountingEnabled = usesTrackerAlgorithmConfig && trackerEvent === 'line_count';
+  const isRegionCrossEnabled = usesTrackerAlgorithmConfig && trackerEvent === 'region_cross';
+  const geometryTab = isRegionCrossEnabled ? 'region-cross' : isPeopleCountingEnabled ? 'people-counting' : null;
+  const hasTrackerNodeOverrides = isTrackerEventAlgorithm && !usesTrackerAlgorithmConfig;
   const vlDefaultTimeout = Number(selectedAlgorithm?.vl_config?.timeout_seconds || 30);
 
   // 只允许最后一次表单校验结果写入节点，避免快速输入时旧值覆盖新值。
@@ -362,7 +387,10 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
           formValues.maxCandidates = nodeConfig.max_candidates ?? 8;
           formValues.upstreamClassFilter = nodeConfig.upstream_class_filter || [];
         }
-        if (isTrackerEventAlgorithm) {
+        if (usesTrackerAlgorithmConfig) {
+          formValues.countingGates = nodeConfig.counting_gates || [];
+          formValues.regionCrossRois = nodeConfig.region_cross_rois;
+        } else if (hasTrackerNodeOverrides) {
           Object.assign(formValues, getTrackerEventFormValues(selectedAlgorithm, nodeConfig));
         }
       } else if (nodeType === 'externalApi' || nodeType === 'external_api') {
@@ -526,7 +554,8 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
 
       // 然后设置新值
       form.setFieldsValue(formValues);
-      setActiveTab(supportsPeopleCounting && formValues.trackEvent === 'line_count' ? 'people-counting' : 'basic');
+      setActiveTab(geometryTab || 'basic');
+      setRoiDrawerVisible(false);
 
       console.log('✅ 表单初始化完成');
 
@@ -536,7 +565,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         console.log('🔍 [PropertyPanel] 验证表单值，messageFormat:', currentValues.messageFormat);
       }, 100);
     }
-  }, [node?.id, form, vlConfigReady, isVlAlgorithm, isOcrAlgorithm, isTrackerEventAlgorithm, vlDefaultTimeout, supportsPeopleCounting, selectedAlgorithm?.id, selectedAlgorithm?.script_path]);
+  }, [node?.id, form, vlConfigReady, isVlAlgorithm, isOcrAlgorithm, hasTrackerNodeOverrides, vlDefaultTimeout, usesTrackerAlgorithmConfig, geometryTab, selectedAlgorithm?.id, selectedAlgorithm?.script_path]);
 
   useEffect(() => () => {
     if (autoUpdateTimerRef.current) {
@@ -556,7 +585,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
     );
   }
 
-  const handleUpdate = async (version: number) => {
+  const handleUpdate = async (version: number, adoptTrackerConfig = false) => {
     try {
       const values = await form.validateFields();
       if (version !== updateVersionRef.current || activeNodeIdRef.current !== node.id) return;
@@ -616,7 +645,13 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
           config.max_candidates = values.maxCandidates ?? 8;
           config.upstream_class_filter = values.upstreamClassFilter || [];
         }
-        if (isTrackerEventAlgorithm) {
+        if (isPeopleCountingEnabled) {
+          config.counting_gates = values.countingGates || [];
+          if (adoptTrackerConfig && usesLegacyCountingConfig) delete config.event;
+        } else if (isRegionCrossEnabled) {
+          const rois = form.getFieldValue('regionCrossRois');
+          if (Array.isArray(rois)) config.region_cross_rois = rois;
+        } else if (hasTrackerNodeOverrides) {
           const trackerPatch = trackerEventConfigFromForm(form.getFieldsValue(true));
           Object.assign(config, trackerPatch);
           for (const optionalKey of ['reid_model_bundle_id', 'appearance_threshold', 'reid_memory_seconds'] as const) {
@@ -647,16 +682,6 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         delete updatedData.crossMode;
         delete updatedData.crossDirection;
         delete updatedData.countingGates;
-        delete updatedData.lineBufferPx;
-        delete updatedData.lineBufferMode;
-        delete updatedData.lineBufferRatio;
-        delete updatedData.countingBackend;
-        delete updatedData.countingLabels;
-        delete updatedData.countingAnchor;
-        delete updatedData.anchorYRatio;
-        delete updatedData.reentryCooldownSeconds;
-        delete updatedData.maxStepHeightRatio;
-        delete updatedData.maxCenterDistRatio;
         delete updatedData.reidModelBundleId;
         delete updatedData.reidAppearanceThreshold;
         delete updatedData.reidMemorySeconds;
@@ -975,21 +1000,19 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
     }
   };
 
-  const renderTrackingSettings = (counting: boolean) => (
+  const renderTrackingSettings = () => (
     <Form.Item
       noStyle
       shouldUpdate={(previous, current) =>
-        previous.countingBackend !== current.countingBackend
-        || previous.reidModelBundleId !== current.reidModelBundleId
+        previous.reidModelBundleId !== current.reidModelBundleId
       }
     >
       {({ getFieldValue: getValue }) => {
-        const algoScriptConfig = parseAlgorithmScriptConfig(selectedAlgorithm);
-        const effectiveBackend = counting
-          ? (getValue('countingBackend') || algoScriptConfig.backend || 'bytetrack')
-          : (node.data?.config?.backend || algoScriptConfig.backend || 'bytetrack');
-        const nodeOverrideBundleId = getValue('reidModelBundleId');
-        const algoDefaultBundleId = algoScriptConfig.reid_model_bundle_id;
+        const effectiveBackend = usesTrackerAlgorithmConfig
+          ? (trackerConfig.backend || (isPeopleCountingEnabled ? 'bytetrack' : 'iou'))
+          : (node.data?.config?.backend || trackerConfig.backend || 'bytetrack');
+        const nodeOverrideBundleId = hasTrackerNodeOverrides ? getValue('reidModelBundleId') : undefined;
+        const algoDefaultBundleId = trackerConfig.reid_model_bundle_id;
         const effectiveBundleId = nodeOverrideBundleId || algoDefaultBundleId;
         const systemDefaultBundle = reidBundles.find((bundle) => bundle.is_default);
         const algoDefaultBundle = algoDefaultBundleId
@@ -1068,49 +1091,53 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                   />
                 ) : null}
 
-                <Form.Item
-                  label={tr("节点 ReID 模型包覆盖")}
-                  name="reidModelBundleId"
-                  extra={
-                    algoDefaultBundleId && algoDefaultBundle
-                      ? trf("留空则继承算法默认：__VAR0__", [algoDefaultBundle.name])
-                      : tr("留空则继承算法或系统默认模型")
-                  }
-                  style={{ marginBottom: 10 }}
-                >
-                  <Select
-                    allowClear
-                    placeholder={
-                      algoDefaultBundle
-                        ? trf("继承默认（__VAR0__）", [algoDefaultBundle.name])
-                        : tr("继承默认")
-                    }
-                  >
-                    {selectableBundles.map((bundle) => (
-                      <Option key={bundle.id} value={bundle.id}>
-                        {bundle.name}（{bundle.embedding_dimension}D）
-                      </Option>
-                    ))}
-                  </Select>
-                </Form.Item>
+                {hasTrackerNodeOverrides ? (
+                  <>
+                    <Form.Item
+                      label={tr("节点 ReID 模型包覆盖")}
+                      name="reidModelBundleId"
+                      extra={
+                        algoDefaultBundleId && algoDefaultBundle
+                          ? trf("留空则继承算法默认：__VAR0__", [algoDefaultBundle.name])
+                          : tr("留空则继承算法或系统默认模型")
+                      }
+                      style={{ marginBottom: 10 }}
+                    >
+                      <Select
+                        allowClear
+                        placeholder={
+                          algoDefaultBundle
+                            ? trf("继承默认（__VAR0__）", [algoDefaultBundle.name])
+                            : tr("继承默认")
+                        }
+                      >
+                        {selectableBundles.map((bundle) => (
+                          <Option key={bundle.id} value={bundle.id}>
+                            {bundle.name}（{bundle.embedding_dimension}D）
+                          </Option>
+                        ))}
+                      </Select>
+                    </Form.Item>
 
-                <Form.Item
-                  label={tr("外观相似度阈值覆盖")}
-                  name="reidAppearanceThreshold"
-                  extra={tr("留空继承模型/算法默认（推荐 0.70～0.82）")}
-                  style={{ marginBottom: 10 }}
-                >
-                  <InputNumber min={0} max={1} step={0.01} style={{ width: '100%' }} placeholder={tr("继承默认")} />
-                </Form.Item>
+                    <Form.Item
+                      label={tr("外观相似度阈值覆盖")}
+                      name="reidAppearanceThreshold"
+                      extra={tr("留空继承模型/算法默认（推荐 0.70～0.82）")}
+                      style={{ marginBottom: 10 }}
+                    >
+                      <InputNumber min={0} max={1} step={0.01} style={{ width: '100%' }} placeholder={tr("继承默认")} />
+                    </Form.Item>
 
-                <Form.Item
-                  label={tr("离场记忆时长覆盖（秒）")}
-                  name="reidMemorySeconds"
-                  extra={tr("留空继承算法默认（推荐 15～60 秒）")}
-                  style={{ marginBottom: 10 }}
-                >
-                  <InputNumber min={1} max={300} step={1} style={{ width: '100%' }} placeholder={tr("继承默认")} />
-                </Form.Item>
+                    <Form.Item
+                      label={tr("离场记忆时长覆盖（秒）")}
+                      name="reidMemorySeconds"
+                      extra={tr("留空继承算法默认（推荐 15～60 秒）")}
+                      style={{ marginBottom: 10 }}
+                    >
+                      <InputNumber min={1} max={300} step={1} style={{ width: '100%' }} placeholder={tr("继承默认")} />
+                    </Form.Item>
+                  </>
+                ) : null}
               </>
             ) : (
               <Text type="secondary" style={{ display: 'block', fontSize: 12, marginBottom: 8 }}>
@@ -1414,7 +1441,21 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
               </Form.Item>
             </div>
 
-            {isTrackerEventAlgorithm ? (
+            {usesTrackerAlgorithmConfig ? (
+              <>
+                <div className="form-divider" />
+                <Space wrap>
+                  <Text>{tr("输出事件")}</Text>
+                  <Tag>{tr(TRACKER_EVENT_LABELS[trackerEvent] || TRACKER_EVENT_LABELS.none)}</Tag>
+                  {trackerEvent === 'region_cross' ? (
+                    <Tag>{tr(REGION_CROSS_MODE_LABELS[trackerConfig.cross_mode] || REGION_CROSS_MODE_LABELS.enter)}</Tag>
+                  ) : null}
+                </Space>
+                {renderTrackingSettings()}
+              </>
+            ) : null}
+
+            {hasTrackerNodeOverrides ? (
               <>
                 <div className="form-divider" />
                 <div className="config-section">
@@ -1426,21 +1467,13 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                     name="trackEvent"
                     extra={tr("在追踪结果上直接判定，不必再串徘徊/停留节点")}
                   >
-                    <Select onChange={(event) => {
-                      if (event === 'line_count') setActiveTab('people-counting');
-                    }}>
+                    <Select>
                       <Option value="none">{tr("全部轨迹（只赋 ID）")}</Option>
                       <Option value="loiter">{tr("徘徊（区域内待够久）")}</Option>
                       <Option value="stay">{tr("停留（原地待够久）")}</Option>
                       <Option value="region_cross">{tr("穿越热区（按方向）")}</Option>
-                      {supportsPeopleCounting ? <Option value="line_count">{tr("人流统计")}</Option> : null}
                     </Select>
                   </Form.Item>
-                  {supportsPeopleCounting && isPeopleCountingEnabled ? (
-                    <Button size="small" onClick={() => setActiveTab('people-counting')}>
-                      {tr("配置人流统计")}
-                    </Button>
-                  ) : null}
                   <Form.Item noStyle shouldUpdate={(previous, current) => previous.trackEvent !== current.trackEvent}>
                     {({ getFieldValue }) => {
                       const event = getFieldValue('trackEvent') || 'none';
@@ -1511,7 +1544,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                     }}
                   </Form.Item>
 
-                  {!isPeopleCountingEnabled ? renderTrackingSettings(false) : null}
+                  {renderTrackingSettings()}
                 </div>
               </>
             ) : null}
@@ -3042,6 +3075,15 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
     }
   };
 
+  const trackerSourceNode = isRegionCrossEnabled
+    ? nodes.find(item => ['source', 'videoSource'].includes(item.data?.type || item.type))
+    : undefined;
+  const trackerSourceId = Number(trackerSourceNode?.data?.videoSourceId ?? trackerSourceNode?.data?.dataId) || null;
+  const trackerSource = videoSources.find(source => String(source.id) === String(trackerSourceId));
+  const trackerRegions: ROIRegion[] | undefined = node.data?.config?.region_cross_rois;
+  const inheritsTrackerRegions = isRegionCrossEnabled && !trackerRegions && findUpstreamRoiRegions(node.id, nodes, edges).length > 0;
+  const tabNeedsGeometry = activeTab === 'people-counting' || activeTab === 'region-cross';
+
   return (
     <div className="property-panel">
       <div className="panel-header">
@@ -3068,7 +3110,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         onValuesChange={handleValuesChange}
       >
         <Tabs
-          activeKey={supportsPeopleCounting || activeTab !== 'people-counting' ? activeTab : 'basic'}
+          activeKey={tabNeedsGeometry && activeTab !== geometryTab ? 'basic' : activeTab}
           onChange={setActiveTab}
           size="small"
           className="property-tabs"
@@ -3098,15 +3140,53 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
             </div>
           </Tabs.TabPane>
 
-          {supportsPeopleCounting ? (
+          {isRegionCrossEnabled ? (
+            <Tabs.TabPane tab={tr("穿越热区")} key="region-cross">
+              <div className="property-form">
+                <div className="roi-status-box">
+                  <div className="roi-status-info">
+                    <InfoCircleOutlined />
+                    <span>{trackerRegions?.length
+                      ? trf("已配置 __VAR0__ 个区域", [trackerRegions.length])
+                      : inheritsTrackerRegions ? tr("热区来自上游 ROI 绘制节点") : tr("未配置区域")}</span>
+                  </div>
+                  <Button type="primary" icon={<EditOutlined />} disabled={!trackerSourceId}
+                    onClick={() => setRoiDrawerVisible(true)}>
+                    {trackerRegions?.length ? tr("编辑 ROI") : tr("绘制 ROI")}
+                  </Button>
+                </div>
+                {!trackerSourceId ? <Alert type="info" showIcon message={tr("请先选择视频源")} /> : null}
+                <div className="auto-update-hint" role="status">
+                  <CheckCircleOutlined />
+                  <span>{tr("修改会自动应用到画布，点击顶部“保存”后生效")}</span>
+                </div>
+              </div>
+            </Tabs.TabPane>
+          ) : null}
+
+          {isPeopleCountingEnabled ? (
             <Tabs.TabPane tab={tr("人流统计")} key="people-counting" forceRender>
               <div className="property-form">
+                {usesLegacyCountingConfig ? (
+                  <Alert
+                    type="info"
+                    showIcon
+                    message={tr("当前沿用旧工作流的人流统计设置")}
+                    description={tr("使用算法配置后，此节点将按算法的输出事件和参数运行。")}
+                    action={(
+                      <Button size="small" onClick={() => {
+                        if (autoUpdateTimerRef.current) {
+                          clearTimeout(autoUpdateTimerRef.current);
+                          autoUpdateTimerRef.current = null;
+                        }
+                        void handleUpdate(++updateVersionRef.current, true);
+                      }}>
+                        {tr("使用算法配置")}
+                      </Button>
+                    )}
+                  />
+                ) : null}
                 <PeopleCountingSettings
-                  enabled={isPeopleCountingEnabled}
-                  onEnable={() => {
-                    form.setFieldValue('trackEvent', 'line_count');
-                    handleValuesChange({ trackEvent: 'line_count' });
-                  }}
                   nodeId={node.id}
                   nodes={nodes}
                   edges={edges}
@@ -3114,9 +3194,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                   videoSources={videoSources}
                   workflowId={isTemplate ? undefined : Number(workflowIdParam) || undefined}
                   isTemplate={isTemplate}
-                  trackLowThreshold={Number(node.data?.config?.track_low_thresh
-                    ?? parseAlgorithmScriptConfig(selectedAlgorithm).track_low_thresh ?? 0.1)}
-                  reidSettings={renderTrackingSettings(true)}
+                  algorithmConfig={trackerConfig}
                 />
                 <div className="auto-update-hint" role="status">
                   <CheckCircleOutlined />
@@ -3200,8 +3278,28 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         onCancel={() => setSelectorVisible(false)}
       />
 
+      {isRegionCrossEnabled ? (
+        <ROIDrawer
+          visible={roiDrawerVisible}
+          geometryOnly
+          videoSourceId={trackerSourceId}
+          videoSourceName={trackerSource?.name || trackerSourceNode?.data?.videoSourceName}
+          sourceCode={trackerSource?.source_code || trackerSourceNode?.data?.videoSourceCode}
+          initialRegions={trackerRegions || []}
+          onClose={() => setRoiDrawerVisible(false)}
+          onSave={(regions) => {
+            form.setFieldValue('regionCrossRois', regions);
+            if (autoUpdateTimerRef.current) {
+              clearTimeout(autoUpdateTimerRef.current);
+              autoUpdateTimerRef.current = null;
+            }
+            void handleUpdate(++updateVersionRef.current);
+          }}
+        />
+      ) : null}
+
       <ROIDrawer
-        visible={roiDrawerVisible}
+        visible={roiDrawerVisible && !isRegionCrossEnabled}
         videoSourceId={(() => {
           // 获取关联的视频源 ID
           const inputEdge = edges.find(edge => edge.target === node.id);

@@ -71,6 +71,7 @@ export interface ROIDrawerProps {
   videoSourceName?: string;
   sourceCode?: string;
   initialRegions?: ROIRegion[]; // 多个 ROI 区域
+  geometryOnly?: boolean;
   onClose: () => void;
   onSave: (regions: ROIRegion[]) => void; // 保存多个区域
 }
@@ -81,6 +82,7 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
   videoSourceName,
   sourceCode,
   initialRegions = [],
+  geometryOnly = false,
   onClose,
   onSave,
 }) => {
@@ -379,15 +381,25 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
       x: point.x / canvas.width,
       y: point.y / canvas.height,
     }));
+    if (geometryOnly) {
+      const area = normalizedPolygon.reduce((sum, point, index) => {
+        const next = normalizedPolygon[(index + 1) % normalizedPolygon.length];
+        return sum + point.x * next.y - next.x * point.y;
+      }, 0);
+      if (Math.abs(area) < Number.EPSILON) {
+        message.warning(tr("区域面积必须大于零"));
+        return;
+      }
+    }
 
     const existingRegion = editingIndex >= 0 ? savedRegions[editingIndex] : undefined;
     const newRegion: ROIRegion = {
       ...(existingRegion || {}),
       name: currentRegionName,
-      mode: currentRegionMode,
+      mode: geometryOnly ? 'post_filter' : currentRegionMode,
       polygon: normalizedPolygon,
     };
-    if (currentRegionMode === 'post_filter' && currentRegionAnchor) {
+    if (!geometryOnly && currentRegionMode === 'post_filter' && currentRegionAnchor) {
       newRegion.anchor = currentRegionAnchor;
     } else {
       delete newRegion.anchor;
@@ -466,7 +478,7 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
 
   // 保存所有 ROI 区域
   const handleSave = () => {
-    if (savedRegions.length === 0) {
+    if (!geometryOnly && savedRegions.length === 0) {
       message.warning(tr("请先绘制至少一个 ROI 区域"));
       return;
     }
@@ -508,11 +520,11 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
               message={tr("操作说明")}
               description={
                 <ul style={{ margin: 0, paddingLeft: 20 }}>
-                  <li>{tr("输入区域名称，选择检测模式")}</li>
+                  <li>{geometryOnly ? tr("输入区域名称") : tr("输入区域名称，选择检测模式")}</li>
                   <li>{tr("点击画布添加多边形顶点")}</li>
                   <li>{tr("至少需要 3 个点")}</li>
                   <li><strong>{tr("双击")}</strong>{tr("或")}<strong>{tr("点击起点")}</strong>{tr("完成当前区域")}</li>
-                  <li>{tr("可以绘制多个区域，每个区域独立配置")}</li>
+                  {!geometryOnly ? <li>{tr("可以绘制多个区域，每个区域独立配置")}</li> : null}
                 </ul>
               }
               type="info"
@@ -534,40 +546,44 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
                 style={{ marginBottom: 8 }}
                 disabled={editingIndex >= 0}
               />
-              <Select
-                value={currentRegionMode}
-                onChange={setCurrentRegionMode}
-                style={{ width: '100%' }}
-                disabled={editingIndex >= 0}
-              >
-                <Option value="pre_mask">{tr("前置掩码 (检测前屏蔽)")}</Option>
-                <Option value="post_filter">{tr("后置过滤 (检测后过滤)")}</Option>
-              </Select>
-              <label
-                htmlFor="roi-anchor-select"
-                style={{ display: 'block', marginTop: 10, marginBottom: 4, color: '#595959' }}
-              >
-                {tr("目标框判定点")}
-              </label>
-              <Select
-                id="roi-anchor-select"
-                aria-label={tr("目标框判定点")}
-                value={currentRegionAnchor || LEGACY_ANCHOR_VALUE}
-                onChange={(value: ROIAnchor | typeof LEGACY_ANCHOR_VALUE) => {
-                  setCurrentRegionAnchor(value === LEGACY_ANCHOR_VALUE ? undefined : value);
-                }}
-                style={{ width: '100%' }}
-                disabled={currentRegionMode !== 'post_filter'}
-              >
-                {!currentRegionAnchor && (
-                  <Option value={LEGACY_ANCHOR_VALUE} disabled>
-                    {tr("原有规则（兼容）")}
-                  </Option>
-                )}
-                {ROI_ANCHOR_OPTIONS.map(option => (
-                  <Option key={option.value} value={option.value}>{option.label}</Option>
-                ))}
-              </Select>
+              {!geometryOnly ? (
+                <>
+                  <Select
+                    value={currentRegionMode}
+                    onChange={setCurrentRegionMode}
+                    style={{ width: '100%' }}
+                    disabled={editingIndex >= 0}
+                  >
+                    <Option value="pre_mask">{tr("前置掩码 (检测前屏蔽)")}</Option>
+                    <Option value="post_filter">{tr("后置过滤 (检测后过滤)")}</Option>
+                  </Select>
+                  <label
+                    htmlFor="roi-anchor-select"
+                    style={{ display: 'block', marginTop: 10, marginBottom: 4, color: '#595959' }}
+                  >
+                    {tr("目标框判定点")}
+                  </label>
+                  <Select
+                    id="roi-anchor-select"
+                    aria-label={tr("目标框判定点")}
+                    value={currentRegionAnchor || LEGACY_ANCHOR_VALUE}
+                    onChange={(value: ROIAnchor | typeof LEGACY_ANCHOR_VALUE) => {
+                      setCurrentRegionAnchor(value === LEGACY_ANCHOR_VALUE ? undefined : value);
+                    }}
+                    style={{ width: '100%' }}
+                    disabled={currentRegionMode !== 'post_filter'}
+                  >
+                    {!currentRegionAnchor && (
+                      <Option value={LEGACY_ANCHOR_VALUE} disabled>
+                        {tr("原有规则（兼容）")}
+                      </Option>
+                    )}
+                    {ROI_ANCHOR_OPTIONS.map(option => (
+                      <Option key={option.value} value={option.value}>{option.label}</Option>
+                    ))}
+                  </Select>
+                </>
+              ) : null}
             </div>
 
             <div className="control-divider" />
@@ -625,12 +641,14 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
                           <div style={{ fontWeight: 'bold', fontSize: 13 }}>
                             {region.name}
                           </div>
-                          <Tag color={region.mode === 'pre_mask' ? 'blue' : 'green'}>
-                            {region.mode === 'pre_mask' ? tr("前置掩码") : tr("后置过滤")}
-                          </Tag>
-                          {region.mode === 'post_filter' && (
-                            <Tag>{getROIAnchorLabel(region.anchor)}</Tag>
-                          )}
+                          {!geometryOnly ? (
+                            <>
+                              <Tag color={region.mode === 'pre_mask' ? 'blue' : 'green'}>
+                                {region.mode === 'pre_mask' ? tr("前置掩码") : tr("后置过滤")}
+                              </Tag>
+                              {region.mode === 'post_filter' ? <Tag>{getROIAnchorLabel(region.anchor)}</Tag> : null}
+                            </>
+                          ) : null}
                           <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 4 }}>
                             {region.polygon.length} {tr("个顶点")}
                           </div>
@@ -673,7 +691,7 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
               type="primary"
               icon={<SaveOutlined />}
               onClick={handleSave}
-              disabled={savedRegions.length === 0}
+              disabled={!geometryOnly && savedRegions.length === 0}
               size="large"
               block
             >

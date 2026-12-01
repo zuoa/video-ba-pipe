@@ -1,5 +1,6 @@
 from collections import defaultdict
 from datetime import datetime
+import json
 from threading import Lock
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -10,7 +11,7 @@ from peewee import SqliteDatabase
 import pytest
 
 from app.core import workflow_executor
-from app.core.database_models import PeopleCrossingEvent, PeopleCrossingHourly, User, VideoSource, Workflow
+from app.core.database_models import Algorithm, PeopleCrossingEvent, PeopleCrossingHourly, User, VideoSource, Workflow
 from app.core.people_counting import (
     PeopleCrossingWriter,
     backfill_hourly_crossings,
@@ -20,6 +21,8 @@ from app.core.people_counting import (
     validate_workflow_people_counting,
 )
 from app.core.workflow_executor import WorkflowExecutor
+from app.core.workflow_types import create_node_data
+from app.core.workflow_validation import validate_workflow_tracker_geometry
 from app.user_scripts.common.counting_gates import apply_line_count, line_settings
 from app.user_scripts.common.track_events import apply_event, init_event_state
 from app.user_scripts.templates import object_tracker
@@ -164,6 +167,111 @@ def test_workflow_requires_single_ungated_input():
     assert validate_workflow_people_counting(graph)[0] is False
 
 
+@pytest.mark.parametrize(('algorithm_event', 'old_node_event'), [
+    ('region_cross', 'stay'),
+    ('line_count', 'region_cross'),
+    ('none', 'line_count'),
+    ('region_cross', 'line_count'),
+])
+def test_workflow_uses_algorithm_event_and_node_gate_geometry(monkeypatch, algorithm_event, old_node_event):
+    keeps_legacy_counting = old_node_event == 'line_count'
+    effective_event = old_node_event if keeps_legacy_counting else algorithm_event
+    tracker_roi = {
+        'name': 'Tracker ROI', 'mode': 'post_filter',
+        'polygon': [{'x': 0.2, 'y': 0.2}, {'x': 0.8, 'y': 0.2}, {'x': 0.5, 'y': 0.8}],
+    }
+    upstream_roi = {**tracker_roi, 'name': 'Upstream ROI'}
+    database = SqliteDatabase(':memory:')
+    with database.bind_ctx([Algorithm, User]), database.connection_context():
+        database.create_tables([Algorithm, User])
+        tracker = Algorithm.create(
+            name='Tracker', script_path='templates/object_tracker.py',
+            script_config=json.dumps({
+                'event': algorithm_event, 'cross_mode': 'enter', 'line_buffer_px': 12,
+                'counting_gates': [{**GATE, 'gate_id': 'shared'}],
+            }),
+        )
+        counter_input = {'from': 'detect', 'to': 'counter'}
+        graph = {
+            'nodes': [
+                {'id': 'roi', 'type': 'roi_draw', 'data': {'roiRegions': [upstream_roi]}},
+                {'id': 'detect', 'type': 'algorithm'},
+                {'id': 'counter', 'type': 'algorithm', 'dataId': tracker.id, 'config': {
+                    'event': old_node_event, 'cross_mode': 'exit', 'line_buffer_px': 5, 'counting_gates': [GATE],
+                    'region_cross_rois': [tracker_roi],
+                }},
+            ],
+            'connections': [{'from': 'roi', 'to': 'detect'}, counter_input],
+        }
+        assert validate_workflow_tracker_geometry(graph) == (True, None)
+        counter_input['condition'] = 'detected'
+        assert validate_workflow_tracker_geometry(graph)[0] is (effective_event != 'line_count')
+        counter_input.pop('condition')
+
+        executor = count_executor()
+        executor.workflow = SimpleNamespace(name='People counting')
+        executor.workflow_data = graph
+        executor.nodes = {node['id']: create_node_data(node) for node in graph['nodes']}
+        executor.connections = graph['connections']
+        del executor._find_upstream_roi
+        executor.algorithms = {}
+        executor.algorithm_roi_configs = {}
+        executor.algorithm_datamap = {}
+        executor.algorithm_configs = {}
+        executor.counting_inputs = {}
+        script_factory = Mock()
+        monkeypatch.setattr(workflow_executor, 'ScriptAlgorithm', script_factory)
+
+        executor._load_algorithms()
+
+        effective = script_factory.call_args.args[0]
+        assert effective['event'] == effective_event
+        assert effective['cross_mode'] == ('exit' if keeps_legacy_counting else 'enter')
+        assert effective['line_buffer_px'] == (5 if keeps_legacy_counting else 12)
+        assert effective['counting_gates'] == [GATE]
+        assert executor.counting_inputs == ({'counter': 'detect'} if effective_event == 'line_count' else {})
+        assert executor._find_execution_roi('detect') == [upstream_roi]
+        active_roi = tracker_roi if effective_event == 'region_cross' else upstream_roi
+        assert executor._find_execution_roi('counter') == [active_roi]
+
+        tracker_node_config = graph['nodes'][-1]['config']
+        if keeps_legacy_counting:
+            tracker_node_config.pop('event')
+            executor.counting_inputs.clear()
+            executor._load_algorithms()
+            adopted = script_factory.call_args.args[0]
+            assert adopted['event'] == algorithm_event
+            assert adopted['line_buffer_px'] == 12
+            assert adopted['counting_gates'] == [GATE]
+            assert not executor.counting_inputs
+
+        tracker_node_config['region_cross_rois'] = [{**tracker_roi, 'polygon': []}]
+        assert not validate_workflow_tracker_geometry(graph)[0]
+
+        if effective_event == 'region_cross':
+            executor._process_algorithm = Mock(return_value=None)
+            frame = np.zeros((100, 100, 3), dtype=np.uint8)
+            executor._handle_algorithm_node('counter', {'frame_nv12': frame, 'frame_timestamp': 1})
+            assert executor._process_algorithm.call_args.args[3] == [tracker_roi]
+            tracker_node_config['region_cross_rois'] = []
+            executor._load_algorithms()
+            assert executor._find_execution_roi('counter') == []
+            tracker_node_config.pop('region_cross_rois')
+            executor._load_algorithms()
+            assert executor._find_execution_roi('counter') == [upstream_roi]
+
+
+def test_counting_waits_for_lines_after_algorithm_mode_is_enabled():
+    config = {'event': 'line_count', 'disappear_seconds': None}
+    result = object_tracker.process(
+        np.zeros((100, 100, 3), dtype=np.uint8), config,
+        state=object_tracker.init(config), frame_timestamp=1,
+        upstream_results={'detect': {'detections': [detection(50, 60)]}},
+    )
+    assert result['detections'] == []
+    assert result['metadata']['reason_code'] == 'counting_gates_missing'
+
+
 def count_executor():
     executor = WorkflowExecutor.__new__(WorkflowExecutor)
     executor._state_lock = Lock()
@@ -283,14 +391,22 @@ def test_async_commit_retries_in_background_without_blocking_tracker(monkeypatch
 
 def test_persistent_rollup_reopens_and_enforces_workflow_access(tmp_path):
     path = tmp_path / 'counts.db'
-    models = [User, VideoSource, Workflow, PeopleCrossingEvent]
+    models = [User, VideoSource, Workflow, Algorithm, PeopleCrossingEvent]
     now = datetime.now()
     database = SqliteDatabase(path)
     with database.bind_ctx(models), database.connection_context():
         database.create_tables(models)
         owner = User.create(username='owner', role='user', password_hash='unused', created_at=now)
         visitor = User.create(username='visitor', role='user', password_hash='unused', created_at=now)
-        workflow = Workflow.create(name='counting', created_by=owner.username, created_at=now, updated_at=now)
+        source = VideoSource.create(id=7, name='Entrance', source_code='entrance', source_url='file:///unused.mp4')
+        tracker = Algorithm.create(name='Tracker', script_path='templates/object_tracker.py', script_config='{"event":"none"}')
+        workflow = Workflow.create(
+            name='counting', video_source=source, created_by=owner.username, created_at=now, updated_at=now,
+            workflow_data=json.dumps({'nodes': [{
+                'id': 'counter', 'type': 'algorithm', 'dataId': tracker.id,
+                'config': {**CONFIG, 'counting_gates': [GATE, {**GATE, 'gate_id': 'rear', 'name': '后门'}]},
+            }]}),
+        )
         persist_crossings(workflow.id, 7, 'counter', [event('a'), event('b', 2, 'out', '前门')])
         persist_crossings(workflow.id, 7, 'counter', [event('a'), event('c', 3)])
         persist_crossings(workflow.id, 8, 'counter', [event('d', 2)])
@@ -309,6 +425,8 @@ def test_persistent_rollup_reopens_and_enforces_workflow_access(tmp_path):
         assert response.status_code == 200
         assert response.json['gates'] == [{
             'source_id': 7, 'gate_id': 'main', 'gate_name': '前门', 'in_count': 1, 'out_count': 1,
+        }, {
+            'source_id': 7, 'gate_id': 'rear', 'gate_name': '后门', 'in_count': 0, 'out_count': 0,
         }]
         assert client.get(path, query_string={**params, 'end': 'NaN'}, headers=owner_headers).status_code == 400
 

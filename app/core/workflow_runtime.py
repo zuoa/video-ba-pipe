@@ -158,31 +158,27 @@ def workflow_references_algorithm(workflow_data: dict, algorithm_id: int) -> boo
     return False
 
 
+def extract_algorithm_id_from_node(node: dict) -> Optional[int]:
+    if get_node_type(node) != 'algorithm':
+        return None
+    data = node.get('data')
+    values = [node.get(key) for key in ALGORITHM_ID_KEYS]
+    if isinstance(data, dict):
+        values.extend(data.get(key) for key in ALGORITHM_ID_KEYS)
+    for value in values:
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def extract_algorithm_ids(workflow_data: dict) -> Tuple[int, ...]:
     """Return unique algorithm ids referenced by a workflow in stable order."""
     if not isinstance(workflow_data, dict):
         return ()
-    algorithm_ids = []
-    seen = set()
-    for node in workflow_data.get('nodes', []):
-        if get_node_type(node) != 'algorithm':
-            continue
-        data = node.get('data') if isinstance(node, dict) else None
-        values = [node.get(key) for key in ALGORITHM_ID_KEYS]
-        if isinstance(data, dict):
-            values.extend(data.get(key) for key in ALGORITHM_ID_KEYS)
-        for value in values:
-            if value in (None, ''):
-                continue
-            try:
-                normalized = int(value)
-            except (TypeError, ValueError):
-                continue
-            if normalized not in seen:
-                seen.add(normalized)
-                algorithm_ids.append(normalized)
-            break
-    return tuple(algorithm_ids)
+    algorithm_ids = (extract_algorithm_id_from_node(node) for node in workflow_data.get('nodes', []))
+    return tuple(dict.fromkeys(algorithm_id for algorithm_id in algorithm_ids if algorithm_id is not None))
 
 
 def validate_single_source_node(workflow_data: dict) -> tuple[bool, str]:

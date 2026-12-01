@@ -22,6 +22,7 @@ import { getAlgorithms } from '@/services/api';
 import {
   getAlgorithmDefaultConfidence,
   getTrackerEventFormValues,
+  isObjectTrackerAlgorithm,
   isTrackerAlgorithm,
   trackerEventConfigFromForm,
 } from '../utils/algorithmDefaults';
@@ -142,7 +143,8 @@ const ComponentSidebar: React.FC<ComponentSidebarProps> = ({ onAddNode, videoSou
                         window_mode: algo.window_mode || 'ratio',
                         window_threshold: algo.window_threshold !== undefined ? algo.window_threshold : 0.3,
                       },
-                      ...(isTrackerAlgorithm(algo) ? trackerEventConfigFromForm(getTrackerEventFormValues(algo)) : {}),
+                      ...(isTrackerAlgorithm(algo) && !isObjectTrackerAlgorithm(algo)
+                        ? trackerEventConfigFromForm(getTrackerEventFormValues(algo)) : {}),
                     },
                   });
                 }}

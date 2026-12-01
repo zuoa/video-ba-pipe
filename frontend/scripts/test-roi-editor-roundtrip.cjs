@@ -101,11 +101,12 @@ const counterConfig = {
   backend: 'bytetrack',
   disappear_seconds: 2,
   line_buffer_px: 6,
+  region_cross_rois: [regions[0]],
 };
 const savedCounter = save(load({ id: 'counter', type: 'algorithm', dataId: 12, config: counterConfig }));
 assert.deepEqual(plain(savedCounter.config), counterConfig);
 assert.deepEqual(plain(load(savedCounter).data.config), counterConfig);
-console.log('Counting gate IDs, coordinates and directions survived the workflow round trip');
+console.log('Counting gates and tracker ROI survived the workflow round trip');
 
 const ratioConfig = {
   function_name: 'height_ratio',

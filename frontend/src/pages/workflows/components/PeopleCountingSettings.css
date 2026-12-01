@@ -1,6 +1,5 @@
 .people-counting-settings,
-.people-counting-settings__section,
-.people-counting-settings__advanced {
+.people-counting-settings__section {
   display: grid;
   gap: var(--app-space-3);
 }
@@ -59,12 +58,4 @@
 .people-counting-settings__section p {
   color: var(--app-text-secondary);
   font-size: 13px;
-}
-
-.people-counting-settings__section > .ant-btn {
-  justify-self: start;
-}
-
-.people-counting-settings .ant-input-number {
-  width: 100%;
 }

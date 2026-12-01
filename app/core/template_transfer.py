@@ -1201,8 +1201,8 @@ def _validate_manifest(manifest: Any) -> dict:
 def _validate_imported_workflow(graph: dict) -> None:
     """Run the same graph validators used by normal workflow creation."""
     from app.core.detection_filter import validate_workflow_detection_filter_nodes
-    from app.core.people_counting import validate_workflow_people_counting
     from app.core.time_schedule import validate_workflow_time_schedule_nodes
+    from app.core.workflow_validation import validate_workflow_tracker_geometry
     from app.web.api.workflows import (
         _sanitize_workflow_edge_conditions,
         _validate_count_change_conditions,
@@ -1214,7 +1214,7 @@ def _validate_imported_workflow(graph: dict) -> None:
     validators = (
         _validate_ocr_text_conditions,
         _validate_count_change_conditions,
-        validate_workflow_people_counting,
+        validate_workflow_tracker_geometry,
         validate_workflow_webhook_nodes,
         validate_http_value_conditions,
         validate_workflow_detection_filter_nodes,

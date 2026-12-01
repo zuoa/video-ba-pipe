@@ -86,12 +86,16 @@ from app.core.webhook_notifier import (
     webhook_dispatcher,
 )
 from app.core.public_media_config import build_public_media_url
+from app.core.workflow_configuration import normalize_roi_regions
 from app.core.people_counting import (
     EVENT_LINE_COUNT,
     PeopleCrossingWriter,
     counting_input_node,
+    is_object_tracker_script,
+    merge_tracker_workflow_config,
     persist_crossings,
 )
+from app.user_scripts.common.track_events import EVENT_REGION_CROSS, normalize_event
 
 try:
     from app.core.database_models import (
@@ -653,15 +657,15 @@ class WorkflowExecutor:
                             "label_color": label_config['color'],
                         }
 
-                        # 合并算法固有配置（script_config）
-                        full_config.update(algo.config_dict)
-
                         algorithm_type = algo.ext_config.get('algorithm_type') or 'script'
-                        if algorithm_type in ('vl', 'ocr', 'cascade'):
-                            full_config.update(algo.ext_config)
-
-                        # 合并节点配置（用户在工作流编辑器中配置的，如 models 等）
-                        full_config.update(node_config)
+                        uses_tracker_settings = algorithm_type == 'script' and is_object_tracker_script(algo.script_path)
+                        if uses_tracker_settings:
+                            full_config.update(merge_tracker_workflow_config(algo.config_dict, node_config))
+                        else:
+                            full_config.update(algo.config_dict)
+                            if algorithm_type in ('vl', 'ocr', 'cascade'):
+                                full_config.update(algo.ext_config)
+                            full_config.update(node_config)
                         if (
                             algorithm_type == 'vl'
                             and node_config.get('runtime_timeout_override_enabled') is True
@@ -678,13 +682,18 @@ class WorkflowExecutor:
                             '_preview_mode': bool(getattr(self, 'test_mode', False)),
                         })
                         full_config, effective_confidence_threshold = self._sync_single_model_confidence(full_config)
+                        region_cross_rois = None
+                        if (uses_tracker_settings and normalize_event(full_config.get('event')) == EVENT_REGION_CROSS
+                                and 'region_cross_rois' in node_config):
+                            region_cross_rois = normalize_roi_regions(node_config['region_cross_rois'])
                         counting_source = None
-                        if node_config.get('event') == EVENT_LINE_COUNT:
+                        counting_config = full_config if uses_tracker_settings else node_config
+                        if counting_config.get('event') == EVENT_LINE_COUNT:
                             counting_source = counting_input_node(
                                 node_id, {key: value.node_type for key, value in self.nodes.items()}, self.connections,
                             )
                             full_config['backend'] = (
-                                node_config.get('backend')
+                                counting_config.get('backend')
                                 or full_config.get('backend')
                                 or 'bytetrack'
                             )
@@ -721,6 +730,8 @@ class WorkflowExecutor:
                             'runtime_config': runtime_config,
                             'effective_confidence_threshold': effective_confidence_threshold,
                         }
+                        if region_cross_rois is not None:
+                            self.algorithm_configs[node_id]['region_cross_rois'] = region_cross_rois
 
                         logger.info(
                             f"[Workflow-{self.workflow_id}] 成功加载算法: {algo.name}, "
@@ -1611,6 +1622,12 @@ class WorkflowExecutor:
         # 所有上游分支都没有找到ROI
         return None
 
+    def _find_execution_roi(self, node_id):
+        config = getattr(self, 'algorithm_configs', {}).get(node_id, {})
+        if 'region_cross_rois' in config:
+            return config['region_cross_rois']
+        return self._find_upstream_roi(node_id)
+
     @staticmethod
     def _get_nested_value(payload: Any, path: Optional[str], default=None):
         if path in (None, '', '.'):
@@ -2024,11 +2041,10 @@ class WorkflowExecutor:
                 log_collector.add_warning(node_id, "输入帧为空")
             return None
 
-        # 优先从上游获取ROI配置，只有上游没有ROI时才使用全局context
-        upstream_roi = self._find_upstream_roi(node_id)
-        if upstream_roi is not None:
-            roi_regions = upstream_roi
-            logger.debug(f"[Workflow-{self.workflow_id}] 算法节点 {node_id} 使用上游ROI配置，包含 {len(roi_regions)} 个区域")
+        execution_roi = self._find_execution_roi(node_id)
+        if execution_roi is not None:
+            roi_regions = execution_roi
+            logger.debug(f"[Workflow-{self.workflow_id}] 算法节点 {node_id} 使用 {len(roi_regions)} 个 ROI 区域")
         else:
             # 向后兼容：使用全局context中的ROI配置
             roi_regions = context.get('roi_regions')
@@ -3970,10 +3986,9 @@ class WorkflowExecutor:
             # 准备ROI配置
             effective_roi_regions = []
             if upstream_node_id:
-                # 先查找上游的ROI节点配置
-                upstream_roi = self._find_upstream_roi(upstream_node_id)
-                if upstream_roi is not None:
-                    effective_roi_regions = upstream_roi
+                execution_roi = self._find_execution_roi(upstream_node_id)
+                if execution_roi is not None:
+                    effective_roi_regions = execution_roi
                 else:
                     # 回退到算法节点自身的ROI配置
                     effective_roi_regions = self.algorithm_roi_configs.get(upstream_node_id, [])
@@ -4234,14 +4249,13 @@ class WorkflowExecutor:
             # 获取上游节点 ID（用于可视化）
             upstream_node_id = context.get('upstream_node_id')
 
-            # 准备ROI配置：优先从上游ROI节点获取，其次使用算法节点配置
+            # 使用算法执行时的 ROI 配置绘制标注。
             effective_roi_regions = []
             if upstream_node_id:
-                # 先查找上游的ROI节点配置
-                upstream_roi = self._find_upstream_roi(upstream_node_id)
-                if upstream_roi is not None:
-                    effective_roi_regions = upstream_roi
-                    logger.info(f"[Workflow-{self.workflow_id}] Alert可视化：使用上游ROI节点配置，包含 {len(effective_roi_regions)} 个区域")
+                execution_roi = self._find_execution_roi(upstream_node_id)
+                if execution_roi is not None:
+                    effective_roi_regions = execution_roi
+                    logger.info(f"[Workflow-{self.workflow_id}] Alert可视化：使用执行时的 ROI，包含 {len(effective_roi_regions)} 个区域")
                 else:
                     # 回退到算法节点自身的ROI配置
                     effective_roi_regions = self.algorithm_roi_configs.get(upstream_node_id, [])
@@ -4556,7 +4570,7 @@ class WorkflowExecutor:
                     save_path=absolute,
                     label_color=observed.get('label_color', '#FF0000'),
                     roi_mask=observed.get('roi_mask'),
-                    roi_regions=self._find_upstream_roi(upstream) or [],
+                    roi_regions=self._find_execution_roi(upstream) or [],
                     upstream_node_id=upstream,
                 )
                 if not saved:
@@ -5051,8 +5065,8 @@ class WorkflowExecutor:
             if cached:
                 detections = cached.get('result', {}).get('detections', [])
 
-                upstream_roi = self._find_upstream_roi(node_id)
-                effective_roi = upstream_roi if upstream_roi is not None else self.algorithm_roi_configs.get(node_id, [])
+                execution_roi = self._find_execution_roi(node_id)
+                effective_roi = execution_roi if execution_roi is not None else self.algorithm_roi_configs.get(node_id, [])
                 roi_applied = len(effective_roi) > 0
 
                 result_data = {
@@ -5443,9 +5457,9 @@ class WorkflowExecutor:
         upstream_node_id = context.get('upstream_node_id')
         roi_regions = []
         if upstream_node_id:
-            upstream_roi = self._find_upstream_roi(upstream_node_id)
-            if upstream_roi is not None:
-                roi_regions = upstream_roi
+            execution_roi = self._find_execution_roi(upstream_node_id)
+            if execution_roi is not None:
+                roi_regions = execution_roi
             else:
                 roi_regions = self.algorithm_roi_configs.get(upstream_node_id, [])
 

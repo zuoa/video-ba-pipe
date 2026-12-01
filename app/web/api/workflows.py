@@ -29,7 +29,7 @@ from app.core.http_request_workflow import (
 )
 from app.core.time_schedule import validate_workflow_time_schedule_nodes
 from app.core.detection_filter import validate_workflow_detection_filter_nodes
-from app.core.people_counting import EVENT_LINE_COUNT, summarize_crossings, validate_workflow_people_counting
+from app.core.people_counting import summarize_crossings, workflow_counting_configs
 from app.core.workflow_batch_config import apply_batch_node_changes
 from app.core.workflow_configuration import ConfigurationError
 from app.core.workflow_configuration_service import configure_batch, WorkflowAccessDenied
@@ -49,6 +49,7 @@ from app.core.workflow_validation import (
     _sanitize_workflow_edge_conditions,
     _normalize_algorithm_edge_condition as _normalize_algorithm_edge_condition,
     validate_workflow_configuration,
+    validate_workflow_tracker_geometry,
     _validate_alert_reviews,
 )
 
@@ -175,14 +176,14 @@ def register_workflows_api(app):
         gates = summarize_crossings(id, node_id, start, end, source_id)
         current_source = workflow.video_source_id
         if current_source is not None and source_id in (None, current_source):
-            node = next((n for n in workflow.data_dict.get('nodes', []) if n.get('id') == node_id), {})
-            config = node.get('config') or {}
-            if config.get('event') == EVENT_LINE_COUNT:
+            nodes = [node for node in workflow.data_dict.get('nodes', []) if node.get('id') == node_id]
+            config = workflow_counting_configs(nodes).get(node_id)
+            if config is not None:
                 counted = {gate['gate_id'] for gate in gates if gate['source_id'] == current_source}
                 gates.extend({
                     'source_id': current_source, 'gate_id': gate['gate_id'], 'gate_name': gate['name'],
                     'in_count': 0, 'out_count': 0,
-                } for gate in config.get('counting_gates', []) if gate['gate_id'] not in counted)
+                } for gate in (config.get('counting_gates') or []) if gate['gate_id'] not in counted)
         return jsonify({'gates': gates})
 
     @app.route('/api/workflows', methods=['POST'])
@@ -227,7 +228,7 @@ def register_workflows_api(app):
             is_valid, error_message = _validate_count_change_conditions(workflow_data)
             if not is_valid:
                 return jsonify({'error': error_message}), 400
-            is_valid, error_message = validate_workflow_people_counting(workflow_data)
+            is_valid, error_message = validate_workflow_tracker_geometry(workflow_data)
             if not is_valid:
                 return jsonify({'error': error_message}), 400
             is_valid, error_message, crop_warnings = _validate_ocr_crop_nodes(workflow_data)
@@ -339,7 +340,7 @@ def register_workflows_api(app):
                 is_valid, error_message = _validate_count_change_conditions(workflow_data)
                 if not is_valid:
                     return jsonify({'error': error_message}), 400
-                is_valid, error_message = validate_workflow_people_counting(workflow_data)
+                is_valid, error_message = validate_workflow_tracker_geometry(workflow_data)
                 if not is_valid:
                     return jsonify({'error': error_message}), 400
                 is_valid, error_message, crop_warnings = _validate_ocr_crop_nodes(workflow_data)

@@ -9,11 +9,73 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 import peewee as pw
 
+from app.core.workflow_runtime import (
+    extract_algorithm_id_from_node,
+    extract_source_id_from_workflow_data,
+    get_node_type,
+    is_source_node,
+)
 from app.user_scripts.common.counting_gates import EVENT_LINE_COUNT, line_settings
 
 logger = logging.getLogger(__name__)
 
 HOUR_SECONDS = 3600
+
+TRACKER_ALGORITHM_SETTINGS = frozenset({
+    "event", "cross_mode", "cross_direction", "min_dwell_seconds", "min_displace_px",
+    "max_displace_px", "disappear_seconds", "backend", "counting_labels", "anchor",
+    "anchor_y_ratio", "line_buffer_px", "line_buffer_mode", "line_buffer_ratio",
+    "reentry_cooldown_seconds", "max_step_height_ratio", "max_center_dist_ratio",
+    "reid_model_bundle_id", "appearance_threshold", "reid_memory_seconds", "track_low_thresh",
+})
+
+
+def is_object_tracker_script(script_path):
+    return "object_tracker.py" in (script_path or "")
+
+
+def merge_tracker_workflow_config(script_config, node_config):
+    """Use algorithm settings once the workflow no longer owns a legacy counter."""
+    config = {**script_config}
+    config.pop("counting_gates", None)
+    config.pop("region_cross_rois", None)
+    # Earlier versions saved the entire counting configuration on the node. New
+    # nodes only save geometry, and adopting algorithm settings removes this event.
+    if node_config.get("event") == EVENT_LINE_COUNT:
+        config.update(node_config)
+    else:
+        config.update({key: value for key, value in node_config.items() if key not in TRACKER_ALGORITHM_SETTINGS})
+    return config
+
+
+def workflow_counting_configs(nodes):
+    """Resolve line counting for workflow validation and statistics queries."""
+    from app.core.database_models import Algorithm
+
+    algorithm_nodes = [node for node in nodes if get_node_type(node) == "algorithm"]
+    ids_by_node = {node.get("id"): extract_algorithm_id_from_node(node) for node in algorithm_nodes}
+    algorithm_ids = set(ids_by_node.values()) - {None}
+    trackers = {}
+    if algorithm_ids:
+        trackers = {
+            algorithm.id: algorithm.config_dict
+            for algorithm in Algorithm.select(Algorithm.id, Algorithm.script_config).where(
+                Algorithm.id.in_(algorithm_ids), Algorithm.script_path.contains("object_tracker.py"),
+            )
+        }
+
+    configs = {}
+    for node in algorithm_nodes:
+        node_config = node.get("config") or {}
+        if not isinstance(node_config, dict):
+            node_config = {}
+        node_id = node.get("id")
+        algorithm_id = ids_by_node[node_id]
+        if algorithm_id in trackers:
+            node_config = merge_tracker_workflow_config(trackers[algorithm_id], node_config)
+        if node_config.get("event") == EVENT_LINE_COUNT:
+            configs[node_id] = node_config
+    return configs
 
 
 def bucket_start_for(timestamp: float) -> int:
@@ -38,14 +100,15 @@ def validate_workflow_people_counting(workflow_data):
         return True, None
     nodes = [node for node in workflow_data.get("nodes") or [] if isinstance(node, dict)]
     connections = [edge for edge in workflow_data.get("connections") or [] if isinstance(edge, dict)]
-    node_types = {node.get("id"): node.get("type") for node in nodes}
-    for node in nodes:
-        config = node.get("config") or {}
-        if not isinstance(config, dict) or node.get("type") != "algorithm" or config.get("event") != EVENT_LINE_COUNT:
-            continue
+    node_types = {node.get("id"): get_node_type(node) for node in nodes}
+    unbound_source = (
+        any(is_source_node(node) for node in nodes)
+        and extract_source_id_from_workflow_data(workflow_data) is None
+    )
+    for node_id, config in workflow_counting_configs(nodes).items():
         try:
-            line_settings(config)
-            counting_input_node(node.get("id"), node_types, connections)
+            line_settings(config, allow_empty_gates=unbound_source)
+            counting_input_node(node_id, node_types, connections)
         except ValueError as exc:
             return False, str(exc)
     return True, None

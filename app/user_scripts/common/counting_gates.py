@@ -120,8 +120,10 @@ class LineCountSettings:
         yield self.buffer_px
 
 
-def line_settings(config: dict) -> LineCountSettings:
-    gap = config.get("disappear_seconds", 3)
+def line_settings(config: dict, *, allow_empty_gates: bool = False) -> LineCountSettings:
+    gap = config.get("disappear_seconds")
+    if gap is None:
+        gap = 3
     buffer = config.get("line_buffer_px", 8)
     if not _is_number(gap) or not 0.1 <= gap <= 120:
         raise ValueError("穿越最大观测间隔须为 0.1 至 120 秒")
@@ -167,7 +169,8 @@ def line_settings(config: dict) -> LineCountSettings:
     if not _is_number(max_center_dist) or not 0.0 <= max_center_dist <= 10.0:
         raise ValueError("低帧率续轨中心距倍距须为 0 至 10")
 
-    gates = tuple(normalize_counting_gates(config.get("counting_gates")))
+    raw_gates = config.get("counting_gates")
+    gates = () if allow_empty_gates and raw_gates in (None, []) else tuple(normalize_counting_gates(raw_gates))
     return LineCountSettings(
         gates=gates,
         gap=float(gap),

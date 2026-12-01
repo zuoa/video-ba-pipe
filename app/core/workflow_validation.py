@@ -5,7 +5,8 @@ import re
 
 from app.core.database_models import Algorithm
 from app.core.ocr_algorithm_config import validate_ocr_crop_node_config
-from app.core.workflow_runtime import validate_single_source_node
+from app.core.workflow_configuration import normalize_roi_regions
+from app.core.workflow_runtime import get_node_type, validate_single_source_node
 from app.core.webhook_workflow_config import validate_workflow_webhook_nodes
 from app.core.http_request_workflow import validate_http_value_conditions
 from app.core.detection_filter import validate_workflow_detection_filter_nodes
@@ -326,13 +327,26 @@ def _validate_ocr_crop_nodes(workflow_data):
     return True, None, warnings
 
 
+def validate_workflow_tracker_geometry(workflow_data):
+    for node in workflow_data.get('nodes', []):
+        if get_node_type(node) != 'algorithm':
+            continue
+        config = node.get('config')
+        if isinstance(config, dict) and 'region_cross_rois' in config:
+            try:
+                normalize_roi_regions(config['region_cross_rois'])
+            except ValueError as exc:
+                return False, str(exc)
+    return validate_workflow_people_counting(workflow_data)
+
+
 def validate_workflow_configuration(workflow_data):
     """Run the same complete validation for all field-scoped updates."""
     validators = (
         validate_single_source_node,
         _validate_ocr_text_conditions,
         _validate_count_change_conditions,
-        validate_workflow_people_counting,
+        validate_workflow_tracker_geometry,
         _validate_ocr_crop_nodes,
         validate_workflow_webhook_nodes,
         validate_http_value_conditions,

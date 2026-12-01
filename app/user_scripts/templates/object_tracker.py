@@ -108,8 +108,9 @@ SCRIPT_METADATA = {
                 {"value": "loiter", "label": "徘徊（区域内待够久）"},
                 {"value": "stay", "label": "停留（原地待够久）"},
                 {"value": "region_cross", "label": "穿越热区（按方向）"},
+                {"value": "line_count", "label": "人流统计"},
             ],
-            "description": "热区穿越使用上游 ROI。双向计数线在工作流的追踪节点中配置。",
+            "description": "选择穿越热区或人流统计后，在工作流中为视频源绘制区域或计数线。",
         },
         "max_misses": {
             "type": "int",
@@ -282,10 +283,10 @@ SCRIPT_METADATA = {
             "type": "float",
             "label": "消失后遗忘（秒）",
             "default": 3,
-            "min": 0.5,
+            "min": 0.1,
             "max": 120,
-            "step": 0.5,
-            "visible_when": {"event": ["loiter", "stay", "region_cross"]},
+            "step": 0.1,
+            "visible_when": {"event": ["loiter", "stay", "region_cross", "line_count"]},
             "description": "目标丢失超过该时间后重新计时 / 重新检测穿越",
         },
         "cross_mode": {
@@ -298,7 +299,7 @@ SCRIPT_METADATA = {
                 {"value": "cross", "label": "进入或离开"},
             ],
             "visible_when": {"event": "region_cross"},
-            "description": "热区来自上游 ROI 绘制节点",
+            "description": "在工作流的目标追踪节点中绘制 ROI。",
         },
         "cross_direction": {
             "type": "select",
@@ -312,6 +313,99 @@ SCRIPT_METADATA = {
                 {"value": "bottom_to_top", "label": "从下到上"},
             ],
             "visible_when": {"event": "region_cross"},
+        },
+        "counting_labels": {
+            "type": "string",
+            "label": "统计目标类别",
+            "default": "person",
+            "description": "多个类别用英文逗号分隔。默认 person，人头模型可填 head。",
+            "visible_when": {"event": "line_count"},
+        },
+        "anchor": {
+            "type": "select",
+            "label": "轨迹参考锚点",
+            "default": "bottom_center",
+            "options": [
+                {"value": "bottom_center", "label": "脚底中心（默认）"},
+                {"value": "center", "label": "目标框中心"},
+                {"value": "top_center", "label": "顶部中心"},
+                {"value": "custom", "label": "自定义垂直比例"},
+            ],
+            "description": "平视场景用脚底中心，俯拍或人头检测建议用框中心",
+            "visible_when": {"event": "line_count"},
+        },
+        "anchor_y_ratio": {
+            "type": "float",
+            "label": "锚点垂直比例",
+            "default": 0.85,
+            "min": 0,
+            "max": 1,
+            "step": 0.05,
+            "required": True,
+            "description": "0 为框顶，0.5 为中心，1 为框底",
+            "visible_when": {"event": "line_count", "anchor": "custom"},
+        },
+        "line_buffer_mode": {
+            "type": "select",
+            "label": "缓冲带模式",
+            "default": "pixels",
+            "options": [
+                {"value": "pixels", "label": "固定像素"},
+                {"value": "height_ratio", "label": "按目标框高度比例（抗透视）"},
+                {"value": "frame_ratio", "label": "按画面短边比例（跨分辨率）"},
+            ],
+            "visible_when": {"event": "line_count"},
+        },
+        "line_buffer_px": {
+            "type": "int",
+            "label": "计数线缓冲距离（像素）",
+            "default": 8,
+            "min": 1,
+            "max": 200,
+            "required": True,
+            "description": "目标到达缓冲带另一侧后确认穿越",
+            "visible_when": {"event": "line_count", "line_buffer_mode": "pixels"},
+        },
+        "line_buffer_ratio": {
+            "type": "float",
+            "label": "计数线缓冲比例",
+            "default": 0.15,
+            "min": 0.01,
+            "max": 1,
+            "step": 0.01,
+            "required": True,
+            "description": "相对目标高度或画面短边的比例，推荐 0.10～0.25",
+            "visible_when": {"event": "line_count", "line_buffer_mode": ["height_ratio", "frame_ratio"]},
+        },
+        "reentry_cooldown_seconds": {
+            "type": "float",
+            "label": "同门往返冷却（秒）",
+            "default": 0,
+            "min": 0,
+            "max": 300,
+            "step": 0.5,
+            "description": "冷却期内同一轨迹只计一次。设为 0 可停用冷却。",
+            "visible_when": {"event": "line_count"},
+        },
+        "max_center_dist_ratio": {
+            "type": "float",
+            "label": "低帧率续轨中心距倍距",
+            "default": 1.5,
+            "min": 0,
+            "max": 10,
+            "step": 0.1,
+            "description": "无框重叠时用目标框高度的倍数续轨。设为 0 时仅使用 IoU。",
+            "visible_when": {"event": "line_count"},
+        },
+        "max_step_height_ratio": {
+            "type": "float",
+            "label": "异常瞬移保护倍距",
+            "default": 5,
+            "min": 0,
+            "max": 50,
+            "step": 0.5,
+            "description": "单步位移超过目标框高度的指定倍数时跳过计数。设为 0 可停用保护。",
+            "visible_when": {"event": "line_count"},
         },
     },
     "performance": {
@@ -512,7 +606,7 @@ def _estimate_camera_motion(frame_rgb: np.ndarray, state: dict):
 
 def init(config: dict) -> Dict[str, Any]:
     counting = config.get("event") == EVENT_LINE_COUNT
-    counting_settings = line_settings(config) if counting else None
+    counting_settings = line_settings(config, allow_empty_gates=True) if counting else None
     backend = str(config.get("backend") or ("bytetrack" if counting else "iou"))
     kwargs = _tracker_kwargs(config)
     if counting and counting_settings is not None:
@@ -597,7 +691,9 @@ def process(
     sample_interval = None
     settings = None
     if counting:
-        settings = state.get("line_settings") or line_settings(config)
+        settings = state.get("line_settings") or line_settings(config, allow_empty_gates=True)
+        if not settings.gates:
+            return build_result([], metadata={"execution_state": "skipped", "reason_code": "counting_gates_missing"})
         if not upstream_results:
             return build_result([], metadata={"execution_state": "skipped", "reason": "upstream_unavailable"})
         previous_clock = state.get("last_count_clock")
