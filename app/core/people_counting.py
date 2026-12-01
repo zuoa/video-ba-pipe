@@ -425,6 +425,96 @@ def summarize_crossings(workflow_id, node_id, start, end, source_id=None):
     ]
 
 
+def summarize_people_flow(workflow_ids, day_start, end):
+    """Return seven days of hourly flow, and gate totals for the selected day."""
+    from app.core.database_models import PeopleCrossingEvent as Event
+    from app.core.database_models import PeopleCrossingHourly as Hourly
+
+    day_seconds = 24 * HOUR_SECONDS
+    history_start = day_start - 6 * day_seconds
+    previous_start = day_start - day_seconds
+    previous_end = end - day_seconds
+    counts = defaultdict(lambda: {"in_count": 0, "out_count": 0})
+    gates = {}
+    previous = {"in_count": 0, "out_count": 0}
+
+    def add_gate(row, in_count, out_count, timestamp):
+        key = (row["workflow"], row["source_id"], row["node_id"], row["gate_id"])
+        gate = gates.setdefault(key, {
+            "workflow_id": key[0], "source_id": key[1], "node_id": key[2], "gate_id": key[3],
+            "gate_name": "", "in_count": 0, "out_count": 0, "latest": -math.inf,
+        })
+        gate["in_count"] += in_count
+        gate["out_count"] += out_count
+        if timestamp >= gate["latest"]:
+            gate["gate_name"] = row["gate_name"]
+            gate["latest"] = timestamp
+
+    def add_counts(target, in_count, out_count):
+        target["in_count"] += in_count
+        target["out_count"] += out_count
+
+    def details(start, stop):
+        return Event.select(
+            Event.workflow, Event.source_id, Event.node_id, Event.gate_id, Event.gate_name,
+            Event.occurred_at, Event.direction,
+        ).where(
+            Event.workflow.in_(workflow_ids), Event.occurred_at >= start, Event.occurred_at < stop,
+        ).order_by(Event.occurred_at, Event.event_id).dicts().iterator()
+
+    database = Event._meta.database
+    if database.table_exists(Hourly._meta.table_name):
+        full_end = bucket_start_for(end)
+        previous_full_end = bucket_start_for(previous_end)
+        hourly = Hourly.select().where(Hourly.workflow.in_(workflow_ids))
+        history = hourly.select(
+            Hourly.bucket_start, pw.fn.SUM(Hourly.in_count).alias("in_count"),
+            pw.fn.SUM(Hourly.out_count).alias("out_count"),
+        ).where(
+            Hourly.bucket_start >= history_start, Hourly.bucket_start < day_start,
+        ).group_by(Hourly.bucket_start)
+        for row in history.dicts().iterator():
+            bucket = row["bucket_start"]
+            in_count = int(row["in_count"])
+            out_count = int(row["out_count"])
+            add_counts(counts[bucket], in_count, out_count)
+            if previous_start <= bucket < previous_full_end:
+                add_counts(previous, in_count, out_count)
+
+        for row in hourly.where(
+            Hourly.bucket_start >= day_start, Hourly.bucket_start < full_end,
+        ).dicts().iterator():
+            add_counts(counts[row["bucket_start"]], row["in_count"], row["out_count"])
+            add_gate(row, row["in_count"], row["out_count"], row["updated_at"])
+
+        if previous_full_end < previous_end:
+            for row in details(previous_full_end, previous_end):
+                add_counts(previous, int(row["direction"] == "in"), int(row["direction"] == "out"))
+        detail_start = full_end
+    else:
+        # Databases without the hourly projection still have crossing detail.
+        detail_start = history_start
+
+    if detail_start < end:
+        for row in details(detail_start, end):
+            timestamp = row["occurred_at"]
+            in_count = int(row["direction"] == "in")
+            out_count = int(row["direction"] == "out")
+            add_counts(counts[bucket_start_for(timestamp)], in_count, out_count)
+            if timestamp >= day_start:
+                add_gate(row, in_count, out_count, timestamp)
+            elif previous_start <= timestamp < previous_end:
+                add_counts(previous, in_count, out_count)
+
+    for gate in gates.values():
+        del gate["latest"]
+    return {
+        "hours": [{"start": start, **counts[start]} for start in sorted(counts)],
+        "gates": [gates[key] for key in sorted(gates)],
+        "previous": previous,
+    }
+
+
 def cleanup_expired_crossings(
     retention_days: int,
     *,

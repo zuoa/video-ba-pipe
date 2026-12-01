@@ -561,8 +561,15 @@ def _ensure_people_counting_schema():
                 f"ON {event_table} (occurred_at)"
             )
     hourly_table = PeopleCrossingHourly._meta.table_name
-    if db.table_exists(event_table) and db.table_exists(hourly_table):
-        if PeopleCrossingHourly.select().limit(1).count() == 0 and PeopleCrossingEvent.select().limit(1).count() > 0:
+    if db.table_exists(hourly_table):
+        indexes = db.get_indexes(hourly_table)
+        if not any(tuple(index.columns) == ('workflow_id', 'bucket_start') for index in indexes):
+            db.execute_sql(
+                f"CREATE INDEX IF NOT EXISTS {hourly_table}_workflow_id_bucket_start "
+                f"ON {hourly_table} (workflow_id, bucket_start)"
+            )
+        if (db.table_exists(event_table) and PeopleCrossingHourly.select().limit(1).count() == 0
+                and PeopleCrossingEvent.select().limit(1).count() > 0):
             from app.core.people_counting import backfill_hourly_crossings
             backfill_hourly_crossings()
 

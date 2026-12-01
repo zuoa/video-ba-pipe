@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from threading import Lock
 from types import SimpleNamespace
@@ -27,6 +27,7 @@ from app.user_scripts.common.counting_gates import apply_line_count, line_settin
 from app.user_scripts.common.track_events import apply_event, init_event_state
 from app.user_scripts.templates import object_tracker
 from app.web.api.auth import generate_token
+from app.web.api import people_flow
 from app.web.api.workflows import register_workflows_api
 
 
@@ -429,6 +430,75 @@ def test_persistent_rollup_reopens_and_enforces_workflow_access(tmp_path):
             'source_id': 7, 'gate_id': 'rear', 'gate_name': '后门', 'in_count': 0, 'out_count': 0,
         }]
         assert client.get(path, query_string={**params, 'end': 'NaN'}, headers=owner_headers).status_code == 400
+
+
+@pytest.mark.parametrize('with_rollups', [True, False])
+def test_people_flow_combines_selected_workflows_and_compares_matching_hours(monkeypatch, with_rollups):
+    models = [User, VideoSource, Workflow, Algorithm, PeopleCrossingEvent]
+    if with_rollups:
+        models.append(PeopleCrossingHourly)
+    database = SqliteDatabase(':memory:')
+    report_day = datetime(2026, 11, 20, tzinfo=people_flow.REPORT_TIMEZONE)
+    report_now = report_day + timedelta(hours=10, minutes=30)
+    timestamp = int(report_day.timestamp())
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return report_now.astimezone(tz)
+
+    monkeypatch.setattr(people_flow, 'datetime', FixedDatetime)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        owner = User.create(username='owner', role='user', password_hash='unused', created_at=report_day)
+        source = VideoSource.create(name='入口相机', source_code='entry', source_url='file:///unused.mp4', created_by=owner.username)
+        common = {'created_at': report_day, 'updated_at': report_day, 'created_by': owner.username, 'video_source': source}
+        north = Workflow.create(name='北门', **common)
+        south = Workflow.create(name='南门', **common)
+        tracker = Algorithm.create(name='Tracker', script_path='templates/object_tracker.py', script_config='{"event":"line_count"}')
+        configured = Workflow.create(name='已配置', **common, workflow_data=json.dumps({'nodes': [{
+            'id': 'counter', 'type': 'algorithm', 'dataId': tracker.id, 'config': {'counting_gates': [GATE]},
+        }]}))
+        ignored = Workflow.create(name='其他', **common)
+        hidden = Workflow.create(name='无权访问', **{**common, 'created_by': 'another'})
+        persist_crossings(north.id, source.id, 'counter', [
+            event('north-1', timestamp + 9 * 3600, name='旧名称'),
+            event('north-2', timestamp + 10 * 3600 + 60, name='北门入口'),
+            event('north-future', timestamp + 10 * 3600 + 1860),
+            event('prior-1', timestamp - 86400 + 10 * 3600 + 600, 'out'),
+            event('prior-late', timestamp - 86400 + 10 * 3600 + 1860),
+        ])
+        persist_crossings(south.id, source.id, 'counter', [event('south-1', timestamp + 9 * 3600, 'out', '南门入口')])
+        persist_crossings(hidden.id, source.id, 'counter', [event('hidden-1', timestamp + 9 * 3600)])
+        if with_rollups:
+            PeopleCrossingEvent.delete().where(PeopleCrossingEvent.event_id == 'north-1').execute()
+
+        app = Flask(__name__)
+        app.register_blueprint(people_flow.people_flow_bp)
+        client = app.test_client()
+        headers = {'Authorization': f'Bearer {generate_token(owner.id, owner.username, owner.role)}'}
+        visible = client.get('/api/people-flow/workflows', headers=headers).json['workflows']
+        assert {workflow['id'] for workflow in visible} == {north.id, south.id, configured.id}
+        assert ignored.id not in {workflow['id'] for workflow in visible}
+        assert all(workflow['source'] == {'id': source.id, 'name': source.name, 'source_code': source.source_code} for workflow in visible)
+
+        path = '/api/people-flow/summary'
+        params = {'date': report_day.date().isoformat(), 'workflow_id': [north.id, south.id, north.id]}
+        assert client.get(path, query_string=params).status_code == 401
+        assert client.get(path, query_string={**params, 'workflow_id': [north.id, hidden.id]}, headers=headers).status_code == 403
+        assert client.get(path, query_string={**params, 'date': 'invalid'}, headers=headers).status_code == 400
+        response = client.get(path, query_string=params, headers=headers)
+        assert response.status_code == 200
+        assert response.json['day_start'] == timestamp
+        assert response.json['previous'] == {'in_count': 0, 'out_count': 1}
+        assert response.json['hours'] == [
+            {'start': timestamp - 86400 + 10 * 3600, 'in_count': 1, 'out_count': 1},
+            {'start': timestamp + 9 * 3600, 'in_count': 1, 'out_count': 1},
+            {'start': timestamp + 10 * 3600, 'in_count': 1, 'out_count': 0},
+        ]
+        assert [(gate['workflow_id'], gate['gate_name'], gate['in_count'], gate['out_count']) for gate in response.json['gates']] == [
+            (north.id, '北门入口', 2, 0), (south.id, '南门入口', 0, 1),
+        ]
 
 
 def test_custom_counting_labels_and_center_anchor():

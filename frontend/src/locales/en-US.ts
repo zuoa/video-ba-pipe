@@ -41,6 +41,7 @@ export default {
   'nav.algorithmMenu': 'Open algorithm menu',
   'nav.algorithms': 'Algorithms',
   'nav.workflows': 'Workflow Orchestration',
+  'nav.peopleFlow': 'People Flow',
   'nav.alerts': 'Alerts',
   'nav.faceRecognition': 'Face Recognition',
   'nav.models': 'Models',

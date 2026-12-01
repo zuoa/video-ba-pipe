@@ -2612,7 +2612,9 @@ except ImportError as e:
 # ========== 注册工作流管理API ==========
 try:
     from app.web.api.workflows import register_workflows_api
+    from app.web.api.people_flow import people_flow_bp
     register_workflows_api(app)
+    app.register_blueprint(people_flow_bp)
     app.logger.info("工作流管理API已注册")
 
 except ImportError as e:

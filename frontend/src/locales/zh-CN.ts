@@ -41,6 +41,7 @@ export default {
   'nav.algorithmMenu': '打开算法管理菜单',
   'nav.algorithms': '算法管理',
   'nav.workflows': '算法编排',
+  'nav.peopleFlow': '客流统计',
   'nav.alerts': '告警记录',
   'nav.faceRecognition': '人脸识别',
   'nav.models': '模型管理',

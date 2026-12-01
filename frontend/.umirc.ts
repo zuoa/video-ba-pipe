@@ -45,6 +45,12 @@ export default defineConfig({
       icon: 'DashboardOutlined',
     },
     {
+      name: '客流统计',
+      path: '/people-flow',
+      component: './people-flow',
+      icon: 'TeamOutlined',
+    },
+    {
       name: '工作流',
       path: '/workflows',
       component: './workflows',

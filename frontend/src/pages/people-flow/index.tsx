@@ -1,0 +1,261 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from '@umijs/max';
+import { Alert, Button, DatePicker, Segmented, Select } from 'antd';
+import { FundOutlined, InfoCircleOutlined, LoginOutlined, LogoutOutlined, ReloadOutlined, TeamOutlined } from '@ant-design/icons';
+import dayjs from 'dayjs';
+import { getDateLocale, tr, trf } from '@/i18n/tr';
+import { getFlowSummary, getFlowWorkflows, type FlowSummary, type FlowWorkflow } from '@/services/people-flow';
+import FlowChart, { hourLabel, type FlowPoint } from './FlowChart';
+import FlowMonitor from './FlowMonitor';
+import { FlowHeatmap, GateDistribution } from './FlowReports';
+import './index.css';
+
+const EMPTY_GATES: FlowSummary['gates'] = [];
+const REFRESH_MS = 5000;
+const TIMEZONE = 'Asia/Shanghai';
+
+function todayInReportTimezone() {
+  return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+}
+
+function useSummary(date: string, selected: FlowWorkflow[], live: boolean, revision: number) {
+  const [result, setResult] = useState<{ key: string; summary?: FlowSummary; error: boolean }>();
+  const ids = useMemo(() => selected.map((workflow) => workflow.id).sort((a, b) => a - b).join(','), [selected]);
+  const key = `${date}/${ids}`;
+
+  useEffect(() => {
+    if (!ids) return;
+    const controller = new AbortController();
+    const workflowIds = ids.split(',').map(Number);
+    let timer: number;
+
+    async function refresh() {
+      if (!live || !document.hidden) {
+        try {
+          const summary = await getFlowSummary(date, workflowIds, controller.signal);
+          if (controller.signal.aborted) return;
+          setResult({ key, summary, error: false });
+        } catch {
+          if (controller.signal.aborted) return;
+          setResult((last) => ({ key, summary: last?.key === key ? last.summary : undefined, error: true }));
+        }
+      }
+      if (live) timer = window.setTimeout(refresh, REFRESH_MS);
+    }
+
+    refresh();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [date, ids, key, live, revision]);
+
+  return result?.key === key ? result : undefined;
+}
+
+function dailyMetrics(summary?: FlowSummary) {
+  const points: FlowPoint[] = [];
+  let entered = 0;
+  let exited = 0;
+  let peak = 0;
+  let peakHour = 0;
+  if (summary) {
+    const counts = new Map(summary.hours.map((hour) => [hour.start, hour]));
+    for (let hour = 0; hour < 24; hour += 1) {
+      const start = summary.day_start + hour * 3600;
+      if (start >= summary.end) break;
+      const in_count = counts.get(start)?.in_count ?? 0;
+      const out_count = counts.get(start)?.out_count ?? 0;
+      entered += in_count;
+      exited += out_count;
+      const occupancy = Math.max(0, entered - exited);
+      if (occupancy > peak) {
+        peak = occupancy;
+        peakHour = hour;
+      }
+      points.push({ hour, in_count, out_count, occupancy });
+    }
+  }
+  return { points, entered, exited, peak, peakHour, occupancy: Math.max(0, entered - exited) };
+}
+
+function FlowLegend({ occupancy = false }: { occupancy?: boolean }) {
+  return <div className="people-flow__legend">
+    {occupancy ? <span><i className="people-flow__dot is-occupancy" />{tr('估算在场')}</span> : <>
+      <span><i className="people-flow__dot is-in" />{tr('进入')}</span>
+      <span><i className="people-flow__dot is-out" />{tr('离开')}</span>
+    </>}
+  </div>;
+}
+
+export default function PeopleFlowPage() {
+  const [search, setSearch] = useSearchParams();
+  const [workflows, setWorkflows] = useState<FlowWorkflow[]>();
+  const [workflowError, setWorkflowError] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [today, setToday] = useState(todayInReportTimezone);
+  const [selectedDate, setSelectedDate] = useState<string>();
+  const [trend, setTrend] = useState<'flow' | 'occupancy'>('flow');
+  const [monitorId, setMonitorId] = useState<number>();
+  const selection = search.get('workflows');
+  const date = selectedDate ?? today;
+  const live = date === today;
+  const locale = getDateLocale();
+  const numbers = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const formatChange = useMemo(() => new Intl.NumberFormat(locale, { style: 'percent', signDisplay: 'exceptZero', maximumFractionDigits: 1 }), [locale]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setToday(todayInReportTimezone()), REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getFlowWorkflows(controller.signal).then(({ workflows: available }) => {
+      if (controller.signal.aborted) return;
+      setWorkflows(available);
+      setWorkflowError(false);
+    }).catch(() => {
+      if (!controller.signal.aborted) setWorkflowError(true);
+    });
+    return () => controller.abort();
+  }, [revision]);
+
+  const selected = useMemo(() => {
+    if (!workflows) return [];
+    if (selection === null) return workflows;
+    const ids = new Set(selection.split(',').map(Number));
+    return workflows.filter(({ id }) => ids.has(id));
+  }, [workflows, selection]);
+
+  const result = useSummary(date, selected, live, revision);
+  const summary = result?.summary;
+  const metrics = useMemo(() => dailyMetrics(summary), [summary]);
+  const monitored = selected.find(({ id }) => id === monitorId) ?? selected.find(({ source }) => source) ?? selected[0];
+  const monitorCounts = summary && monitored ? summary.gates.reduce((counts, gate) => {
+    if (gate.workflow_id === monitored.id && (!monitored.source || gate.source_id === monitored.source.id)) {
+      counts.in_count += gate.in_count;
+      counts.out_count += gate.out_count;
+    }
+    return counts;
+  }, { in_count: 0, out_count: 0 }) : undefined;
+  const loading = !workflowError && !result?.error && (!workflows || (!!selected.length && !summary));
+  const refreshedAt = summary ? new Intl.DateTimeFormat(locale, { timeZone: TIMEZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(summary.updated_at * 1000) : '';
+
+  function changeWorkflows(ids: number[]) {
+    const next = new URLSearchParams(search);
+    next.set('workflows', ids.join(','));
+    setSearch(next, { replace: true });
+  }
+
+  function comparison(value: number, previous?: number) {
+    if (previous === undefined) return '—';
+    if (!previous) return value ? tr('前一日为 0') : formatChange.format(0);
+    return formatChange.format((value - previous) / previous);
+  }
+
+  const cards = [
+    { tone: 'is-in', icon: <LoginOutlined />, title: tr('累计进入人数'), value: metrics.entered, unit: tr('人次'),
+      note: tr('较前一日同期'), detail: comparison(metrics.entered, summary?.previous.in_count) },
+    { tone: 'is-out', icon: <LogoutOutlined />, title: tr('累计离开人数'), value: metrics.exited, unit: tr('人次'),
+      note: tr('较前一日同期'), detail: comparison(metrics.exited, summary?.previous.out_count) },
+    { tone: 'is-occupancy', icon: <TeamOutlined />, title: live ? tr('当前在场人数') : tr('日末在场人数'), value: metrics.occupancy, unit: tr('人'),
+      note: tr('净流入估算 · 日初按 0 计') },
+    { tone: 'is-peak', icon: <FundOutlined />, title: tr('峰值在场人数'), value: metrics.peak, unit: tr('人'),
+      note: tr('小时估算'), detail: metrics.peak > 0 ? `${hourLabel(metrics.peakHour)} – ${hourLabel(metrics.peakHour + 1)}` : '—' },
+  ];
+
+  return (
+    <div className="people-flow">
+      <header className="people-flow__header">
+        <div className="people-flow__identity">
+          <div className="people-flow__identity-icon"><TeamOutlined /></div>
+          <div><h1>{tr('客流总览')}</h1><p>{tr('汇总所选编排的进出客流')}</p></div>
+        </div>
+        <div className="people-flow__filters">
+          <DatePicker
+            aria-label={tr('统计日期')}
+            allowClear={false}
+            disabledDate={(day) => day.format('YYYY-MM-DD') > today}
+            value={dayjs(date)}
+            onChange={(day) => setSelectedDate(day && day.format('YYYY-MM-DD') !== today ? day.format('YYYY-MM-DD') : undefined)}
+            renderExtraFooter={() => 'UTC+8'}
+          />
+          <Select
+            aria-label={tr('纳入统计的编排')}
+            className="people-flow__workflow-select"
+            mode="multiple"
+            allowClear
+            maxTagCount="responsive"
+            loading={!workflows && !workflowError}
+            value={selected.map(({ id }) => id)}
+            onChange={changeWorkflows}
+            placeholder={tr('选择客流编排')}
+            optionFilterProp="label"
+            options={workflows?.map(({ id, name, source, is_active }) => ({
+              value: id, label: [name, source?.name, !is_active ? tr('已停用') : null].filter(Boolean).join(' · '),
+            }))}
+          />
+          <Button icon={<ReloadOutlined />} title={tr('立即刷新')} aria-label={tr('立即刷新')} onClick={() => setRevision((value) => value + 1)} />
+        </div>
+        <div className="people-flow__status">
+          <span className={live && summary && !result?.error ? 'is-live' : undefined}>
+            <i />{loading ? tr('正在读取客流…') : result?.error ? tr('更新失败') : live && summary ? tr('每 5 秒刷新') : live ? tr('今日') : tr('历史数据')}
+          </span>
+          <span>{refreshedAt || 'UTC+8'}</span>
+        </div>
+      </header>
+
+      {workflowError || result?.error ? (
+        <Alert className="people-flow__notice" showIcon type="warning" message={workflowError ? tr('客流编排列表读取失败') : summary ? tr('客流更新失败，正在显示上次数据') : tr('客流统计加载失败')} />
+      ) : workflows && !selected.length ? (
+        <Alert className="people-flow__notice" showIcon type="info" message={workflows.length ? tr('请选择要纳入统计的编排') : tr('暂无客流编排，请先在编排中配置双向客流计数线')} action={workflows.length ? undefined : <Link to="/workflows">{tr('进入算法编排')}</Link>} />
+      ) : null}
+
+      <div className="people-flow__metrics" aria-busy={loading}>
+        {cards.map((card) => (
+          <article key={card.title} className={`people-flow__metric ${card.tone}`}>
+            <div className="people-flow__metric-icon" aria-hidden="true">{card.icon}</div>
+            <div>
+              <h2>{card.title}</h2>
+              <div className="people-flow__metric-value"><strong>{summary ? numbers.format(card.value) : '—'}</strong><span>{card.unit}</span></div>
+              <div className="people-flow__metric-note">{card.note}{card.detail && <b>{card.detail}</b>}</div>
+            </div>
+          </article>
+        ))}
+      </div>
+
+      <div className="people-flow__analytics">
+        <section className="people-flow__panel people-flow__trend" aria-busy={loading}>
+          <div className="people-flow__panel-head">
+            <div><h2>{tr('客流变化趋势')}</h2><p>{tr('按小时汇总')}</p></div>
+            <Segmented
+              aria-label={tr('趋势指标')}
+              value={trend}
+              onChange={setTrend}
+              options={[{ label: tr('进出客流'), value: 'flow' }, { label: tr('估算在场'), value: 'occupancy' }]}
+            />
+          </div>
+          <FlowLegend occupancy={trend === 'occupancy'} />
+          <FlowChart key={date} points={metrics.points} mode={trend} numbers={numbers} label={tr('客流变化趋势，使用方向键查看各时段')} />
+          <div className="people-flow__chart-foot">
+            <InfoCircleOutlined />
+            <span>{summary && !metrics.entered && !metrics.exited ? tr('所选编排在这一天暂无穿越记录') : trend === 'occupancy' ? tr('日初按 0 计，以累计净流入估算在场，最低为 0') : tr('人次按计数线穿越记录累计')}</span>
+          </div>
+        </section>
+        <div className="people-flow__reports">
+          <GateDistribution gates={summary?.gates ?? EMPTY_GATES} workflows={selected} entered={summary ? metrics.entered : undefined} numbers={numbers} />
+          <FlowHeatmap summary={summary} dayStart={summary?.day_start ?? Date.parse(`${date}T00:00:00+08:00`) / 1000} numbers={numbers} />
+        </div>
+      </div>
+
+      <div className="people-flow__bottom">
+        <FlowMonitor workflows={selected} workflow={monitored} onChange={setMonitorId} counts={monitorCounts} numbers={numbers} />
+        <section className="people-flow__panel people-flow__hourly">
+          <div className="people-flow__panel-head"><div><h2>{live ? tr('今日客流概况') : tr('当日客流概况')}</h2><p>{tr('各小时进入与离开人次')}</p></div><FlowLegend /></div>
+          <FlowChart key={date} points={metrics.points} mode="bars" numbers={numbers} label={tr('分时进出人次，使用方向键查看各时段')} />
+        </section>
+      </div>
+    </div>
+  );
+}

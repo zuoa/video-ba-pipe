@@ -287,6 +287,7 @@ class PeopleCrossingHourly(BaseModel):
         indexes = (
             (('workflow', 'source_id', 'node_id', 'gate_id', 'bucket_start'), True),
             (('workflow', 'node_id', 'bucket_start'), False),
+            (('workflow', 'bucket_start'), False),
         )
 
 

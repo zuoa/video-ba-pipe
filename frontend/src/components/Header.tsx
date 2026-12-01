@@ -250,6 +250,15 @@ const Header: React.FC = () => {
           </Link>
 
           <Link
+            to="/people-flow"
+            className={`nav-link ${isActive('/people-flow') ? 'active' : ''}`}
+            aria-current={isActive('/people-flow') ? 'page' : undefined}
+          >
+            <TeamOutlined />
+            <span>{t('nav.peopleFlow')}</span>
+          </Link>
+
+          <Link
             to="/alerts"
             className={`nav-link ${isActive('/alerts') ? 'active' : ''}`}
           >
