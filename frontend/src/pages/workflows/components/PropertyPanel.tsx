@@ -1,7 +1,7 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'umi';
-import { Alert, Form, Input, Select, Tabs, Space, Tag, Switch, InputNumber, Typography, List, message } from 'antd';
+import { Alert, Form, Input, Select, Tabs, Space, Tag, Switch, InputNumber, Slider, Typography, List, message } from 'antd';
 import Button from '@/components/common/AppButton';
 import AppEmptyState from '@/components/common/AppEmptyState';
 import DetectionResponseContract from '@/components/external-api/DetectionResponseContract';
@@ -50,6 +50,29 @@ import './PropertyPanel.css';
 const { TextArea } = Input;
 const { Option } = Select;
 const { Text } = Typography;
+
+function ConfidenceInput({ id, value, onChange, ...accessibilityProps }: {
+  id?: string;
+  value?: number | null;
+  onChange?: (value: number | null) => void;
+  'aria-describedby'?: string;
+  'aria-invalid'?: boolean;
+  'aria-required'?: boolean;
+}) {
+  return (
+    <div className="confidence-input">
+      <InputNumber {...accessibilityProps} id={id} min={0} max={1} step={0.01} value={value} onChange={onChange} />
+      <Slider
+        min={0}
+        max={1}
+        step={0.01}
+        value={value ?? 0}
+        onChange={onChange}
+        ariaLabelForHandle={tr("置信度阈值")}
+      />
+    </div>
+  );
+}
 
 const SINGLE_INPUT_FUNCTIONS = new Set(['height_ratio_frame', 'width_ratio_frame', 'area_ratio_frame', 'size_absolute']);
 const DUAL_INPUT_RATIO_FUNCTIONS = new Set(['area_ratio', 'height_ratio', 'width_ratio']);
@@ -370,7 +393,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
           }
         }
       } else if (nodeType === 'algorithm') {
-        formValues.confidence = nodeConfig.confidence ?? node.data.confidence ?? node.data.defaultConfidence ?? 0.5;
+        formValues.confidence = Number(nodeConfig.confidence ?? node.data.confidence ?? node.data.defaultConfidence ?? 0.5);
 
         // 执行配置
         formValues.intervalSeconds = nodeConfig.interval_seconds ?? 1;
@@ -554,6 +577,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
 
       // 然后设置新值
       form.setFieldsValue(formValues);
+      if (nodeType === 'algorithm') {
+        form.setFields([{ name: 'confidence', touched: false }]);
+      }
       setActiveTab(geometryTab || 'basic');
       setRoiDrawerVisible(false);
 
@@ -617,7 +643,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         const confidenceTouched = form.isFieldTouched('confidence');
 
         if (confidenceTouched) {
-          config.confidence = values.confidence ?? node.data.defaultConfidence ?? 0.5;
+          config.confidence = values.confidence;
           config.confidence_override_enabled = true;
         }
         // 保存执行配置
@@ -1302,13 +1328,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
             <Form.Item
               label={isOcrAlgorithm ? tr("文字置信度阈值") : tr("置信度阈值")}
               name="confidence"
+              rules={[{ required: true, type: 'number', min: 0, max: 1, message: tr("值为0-1之间的小数，如0.7表示70%") }]}
             >
-              <Select>
-                <Option value={0.3}>{tr("0.3 (低)")}</Option>
-                <Option value={0.5}>{tr("0.5 (中)")}</Option>
-                <Option value={0.7}>{tr("0.7 (高)")}</Option>
-                <Option value={0.9}>{tr("0.9 (极高)")}</Option>
-              </Select>
+              <ConfidenceInput />
             </Form.Item>
 
             <div className="form-divider" />

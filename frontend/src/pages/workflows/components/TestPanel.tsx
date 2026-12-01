@@ -68,13 +68,14 @@ const TestPanel: React.FC<TestPanelProps> = ({ workflow, nodes = [], edges = [],
   const [showResultModal, setShowResultModal] = useState(false);
 
   const workflowVideoSourceNode = useMemo(() => {
-    return nodes.find(node =>
-      node.type === 'videoSource' || node.data?.type === 'videoSource' || node.data?.type === 'source'
-    );
+    return nodes.find(node => {
+      const type = node.data?.type || node.type;
+      return type === 'videoSource' || type === 'source';
+    });
   }, [nodes]);
 
   const workflowVideoSourceId = useMemo(() => {
-    return workflowVideoSourceNode?.data?.videoSourceId;
+    return workflowVideoSourceNode?.data?.dataId ?? workflowVideoSourceNode?.data?.videoSourceId;
   }, [workflowVideoSourceNode]);
 
   const videoSourceInfo = useMemo(() => {
@@ -186,31 +187,33 @@ const TestPanel: React.FC<TestPanelProps> = ({ workflow, nodes = [], edges = [],
         response = await testWorkflow(workflow.id, testImage as string);
       }
 
-      const isSuccess = response.success !== false && (response.success || response.nodes);
+      const hasNodeResults = Boolean(response.nodes?.length);
+      const isSuccess = response.success !== false && (response.success || hasNodeResults);
+      const resultError = response.error || tr("测试失败");
+      setTestResult(isSuccess ? response : {
+        ...response,
+        success: false,
+        error: resultError,
+        details: response.traceback,
+      });
+      if (hasNodeResults) {
+        setShowResultModal(true);
+      }
       if (isSuccess) {
-        setTestResult(response);
-        if (response.nodes?.length) {
-          setShowResultModal(true);
-        }
-
         const recordId = response.test_record_id;
         const suffix = recordId ? trf("（记录 #__VAR0__）", [recordId]) : '';
         message.success(trf("测试完成__VAR0__", [suffix]));
       } else {
-        setTestResult({
-          success: false,
-          error: response.error || tr("测试失败"),
-          details: response.traceback,
-        });
-        message.error(tr("测试失败: ") + (response.error || tr("未知错误")));
+        message.error(response.error ? tr("测试失败: ") + response.error : resultError);
       }
     } catch (error: any) {
+      const errorMessage = error?.response?.data?.error || error?.message || tr("测试过程中出现错误");
       setTestResult({
         success: false,
-        error: error.message || tr("测试过程中出现错误"),
+        error: errorMessage,
         details: error.stack,
       });
-      message.error(tr("测试失败: ") + error.message);
+      message.error(tr("测试失败: ") + errorMessage);
     } finally {
       setTesting(false);
     }
@@ -544,13 +547,20 @@ const TestPanel: React.FC<TestPanelProps> = ({ workflow, nodes = [], edges = [],
                   icon={<CloseCircleOutlined />}
                   className="result-alert"
                   action={
-                    <Button
-                      type="link"
-                      onClick={() => navigate('/workflow-test-results')}
-                      style={{ color: '#ff4d4f' }}
-                    >
-                      {tr("查看测试结果中心")}
-                    </Button>
+                    <Space>
+                      {testResult.nodes?.length ? (
+                        <Button type="link" onClick={() => setShowResultModal(true)}>
+                          {tr("查看流程图")}
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="link"
+                        onClick={() => navigate('/workflow-test-results')}
+                        style={{ color: '#ff4d4f' }}
+                      >
+                        {tr("查看测试结果中心")}
+                      </Button>
+                    </Space>
                   }
                 />
                 {testResult.details && (

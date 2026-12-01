@@ -134,7 +134,7 @@ def test_verify_reid_parity_gates_fp16_rknn_and_throughput():
 
 
 def test_workflow_test_tracking_summary_aggregation():
-    from app.web.api import workflow_test as wt
+    from app.core import workflow_test_execution as wt
 
     acc = {"t1": wt._new_tracking_accumulator("t1", "Tracker", "botsort_reid")}
     wt._update_tracking_accumulator(acc["t1"], {

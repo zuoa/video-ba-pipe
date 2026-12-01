@@ -36,6 +36,16 @@ from app.config import (
 
 
 _SOURCE_HEALTH_PATH = re.compile(r"^/v1/video-sources/([1-9][0-9]*)/health$")
+# Workflow video replay can outlast a single inference, while the API still needs time to save results.
+_WORKFLOW_TEST_TIMEOUT_SECONDS = max(
+    1.0, float(os.getenv("WEB_REQUEST_TIMEOUT_SECONDS") or "1800") - 10,
+)
+
+
+def _test_job_timeout(job: Dict[str, Any], algorithm_timeout: float) -> float:
+    if job.get("kind") == "workflow":
+        return _WORKFLOW_TEST_TIMEOUT_SECONDS
+    return algorithm_timeout
 
 
 def _untrack_attached_shared_memory(buffer) -> None:
@@ -212,13 +222,15 @@ class AlgorithmTestJobRunner:
                 "error": "算法测试队列已满，请稍后重试",
             }, 429
 
-        deadline = time.monotonic() + self.timeout_seconds
+        deadline = time.monotonic() + _test_job_timeout(job, self.timeout_seconds)
         acquired_execution = False
         result_queue = None
         process = None
         try:
             remaining = deadline - time.monotonic()
-            acquired_execution = self._execution_lock.acquire(timeout=max(0.0, remaining))
+            acquired_execution = self._execution_lock.acquire(
+                timeout=max(0.0, min(remaining, self.timeout_seconds))
+            )
             if not acquired_execution:
                 return {"success": False, "error": "算法测试等待超时"}, 504
             if self._closed:
@@ -475,7 +487,7 @@ def submit_algorithm_test(job: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
             url,
             json=job,
             headers={"X-Algorithm-Test-Token": ALGORITHM_TEST_WORKER_TOKEN},
-            timeout=ALGORITHM_TEST_TIMEOUT_SECONDS + 5,
+            timeout=_test_job_timeout(job, ALGORITHM_TEST_TIMEOUT_SECONDS) + 5,
             proxies=_worker_proxies(url),
         )
     except requests.Timeout:

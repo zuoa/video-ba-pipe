@@ -336,6 +336,7 @@ class WorkflowExecutor:
         self.buffer = None
         self.recording_buffer = None
         self.algorithms = {}
+        self.algorithm_load_errors = {}
         self.algorithm_configs = {}
         self.algorithm_datamap = {}
         self.algorithm_roi_configs = {}
@@ -738,6 +739,8 @@ class WorkflowExecutor:
                             f"类型: {algorithm_type}, 节点ID: {node_id}"
                         )
                     except Exception as e:
+                        if self.test_mode:
+                            self.algorithm_load_errors[node_id] = f"加载算法失败: {e}"
                         logger.error(f"[Workflow-{self.workflow_id}] 加载算法节点 {node_id} 失败: {e}")
                         import traceback
                         traceback.print_exc()
@@ -2031,6 +2034,10 @@ class WorkflowExecutor:
         metadata['writer_stats'] = writer.stats()
 
     def _handle_algorithm_node(self, node_id, context):
+        if self.test_mode and node_id not in self.algorithms:
+            load_error = getattr(self, 'algorithm_load_errors', {}).get(node_id)
+            raise RuntimeError(load_error or "算法节点未绑定可用算法")
+
         frame_nv12 = context.get('frame_nv12')
         frame_timestamp = context.get('frame_timestamp')
         frame_monotonic = context.get('frame_monotonic')
@@ -4960,7 +4967,11 @@ class WorkflowExecutor:
         # 构建节点结果列表
         results = []
         seen = set()
-        for node_id in executed_nodes_snapshot:
+        failed_nodes = [
+            node_id for node_id, status in execution_results_snapshot.items()
+            if status.get('success') is False
+        ]
+        for node_id in dict.fromkeys(executed_nodes_snapshot + failed_nodes):
             node = self.nodes.get(node_id)
             if not node:
                 continue
@@ -4975,7 +4986,7 @@ class WorkflowExecutor:
                 'node_type': node.node_type,
                 'success': exec_status.get('success', True),
                 'execution_time': exec_status.get('execution_time', 0),
-                'data': self._build_node_result_data(node_id, node, context)
+                'data': self._build_node_result_data(node_id, node, context) if exec_status.get('success', True) else {},
             }
 
             # 添加错误信息（如果有）
@@ -5028,6 +5039,10 @@ class WorkflowExecutor:
             'logs': log_collector.logs if log_collector else [],
             'all_passed': len(results) > 0 and all(r.get('success', True) for r in results)
         }
+        if failed_nodes:
+            node_id = failed_nodes[0]
+            node_name = self._get_workflow_node_name(node_id, node_id)
+            final_result['error'] = f"{node_name}: {execution_results_snapshot[node_id].get('error') or '节点执行失败'}"
 
         return final_result
 

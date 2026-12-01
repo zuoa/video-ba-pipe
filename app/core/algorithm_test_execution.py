@@ -392,6 +392,10 @@ def execute_face_enrollment_batch(
 
 def execute_algorithm_test_job(job: Dict[str, Any]) -> Dict[str, Any]:
     kind = job.get("kind")
+    if kind == "workflow":
+        from app.core.workflow_test_execution import execute_workflow_test
+
+        return execute_workflow_test(job.get("workflow_id"), job.get("media_type"), job.get("media_path"))
     if kind == 'reid_model_validate':
         try:
             bundle_id = int(job.get('bundle_id'))

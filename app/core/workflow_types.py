@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from typing import Optional, Any, Dict, List, Type
 
+from app.core.workflow_runtime import extract_algorithm_id_from_node
+
 
 @dataclass
 class NodeInput:
@@ -232,19 +234,20 @@ def create_node_data(node_dict: Dict) -> NodeContext:
     if not node_class:
         raise ValueError(f"Unknown node type: {node_type}")
 
-    data_id_raw = node_dict.get('dataId') or data.get('dataId')
-    data_id = int(data_id_raw) if data_id_raw is not None else None
-
     if node_type == 'algorithm':
-        config = node_dict.get('config', {})
+        config = node_dict.get('config') or {}
         return node_class(
             node_type=node_type,
             node_id=node_id,
-            data_id=data_id,
+            data_id=extract_algorithm_id_from_node(node_dict),
             interval_seconds=config.get('interval_seconds'),
             config=config
         )
-    elif node_type == 'function':
+
+    data_id_raw = node_dict.get('dataId') or data.get('dataId')
+    data_id = int(data_id_raw) if data_id_raw is not None else None
+
+    if node_type == 'function':
         config = node_dict.get('config', {})
         return node_class(
             node_type=node_type,

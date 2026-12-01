@@ -109,6 +109,16 @@
   margin-bottom: 0;
 }
 
+.confidence-input {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.confidence-input .ant-slider {
+  flex: 1;
+}
+
 .property-form .ant-form-item-label > label {
   font-size: 14px;
   font-weight: 600;
