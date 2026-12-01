@@ -15,6 +15,15 @@ from multiprocessing import resource_tracker
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.core.runtime_threads import (
+    apply_worker_thread_defaults,
+    configure_opencv_threads,
+)
+
+# Must run before importing numpy/cv2/torch so OpenBLAS/OpenMP/OpenCV do not
+# spawn N-core spin-waiting thread pools inside every source host process.
+apply_worker_thread_defaults()
+
 from app import logger
 from app.config import (
     ANALYSIS_BUFFER_SECONDS,
@@ -455,6 +464,7 @@ class SourceWorkflowHost:
 
 
 def main(args):
+    configure_opencv_threads()
     host = SourceWorkflowHost(args.source_id)
     signal.signal(signal.SIGINT, host.signal_handler)
     signal.signal(signal.SIGTERM, host.signal_handler)

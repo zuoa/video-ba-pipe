@@ -516,8 +516,11 @@ class Orchestrator:
     def _source_host_inference_environment(
         self, config: InferenceResourceConfig | None = None
     ) -> dict:
+        from app.core.runtime_threads import apply_worker_thread_defaults
+
         config = config or self.effective_inference_config
         environment = os.environ.copy()
+        apply_worker_thread_defaults(environment)
         environment.update({
             "SHARED_INFERENCE_ENABLED": (
                 "true" if config.shared_inference_enabled else "false"
@@ -1979,9 +1982,14 @@ class Orchestrator:
             recording_fps=self.recording_config.recording_fps,
         )
         logger.debug(' '.join(decoder_args))
+        from app.core.runtime_threads import apply_worker_thread_defaults
+
+        decoder_env = os.environ.copy()
+        apply_worker_thread_defaults(decoder_env)
         decoder_p = subprocess.Popen(
             decoder_args,
             cwd=APP_DIR,
+            env=decoder_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             universal_newlines=True,

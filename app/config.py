@@ -431,6 +431,8 @@ RECORDING_BUFFER_DURATION = int(
 )
 RECORDING_JPEG_QUALITY = int(os.getenv('RECORDING_JPEG_QUALITY', '85'))
 RECORDING_COMPRESSED_MAX_BYTES = int(os.getenv('RECORDING_COMPRESSED_MAX_BYTES', str(512 * 1024)))
+RECORDING_MAX_CONCURRENT = max(1, int(os.getenv('RECORDING_MAX_CONCURRENT', '2')))
+RECORDING_FFMPEG_THREADS = max(1, int(os.getenv('RECORDING_FFMPEG_THREADS', '2')))
 
 # ============ 告警抑制配置 ============
 # 告警抑制时长（秒）- 同一任务的同一算法在此时间内不会重复预警

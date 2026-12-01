@@ -255,3 +255,64 @@ def test_ensure_browser_compatible_transcodes_mpeg4(tmp_path):
     assert probe_mp4_video_codec(str(source)) == 'mpeg4'
     assert ensure_browser_compatible_mp4(str(source), ffmpeg_path=ffmpeg_path) is True
     assert probe_mp4_video_codec(str(source)) == 'h264'
+
+
+def test_ffmpeg_software_encoder_caps_threads(monkeypatch):
+    monkeypatch.setenv('RECORDING_FFMPEG_THREADS', '3')
+    sw_cmd = build_ffmpeg_raw_encode_command(
+        ffmpeg_path='/usr/bin/ffmpeg',
+        output_path='/tmp/alert.mp4',
+        fps=5,
+        frame_size=(640, 360),
+        encoder='libx264',
+    )
+    assert '-threads' in sw_cmd
+    assert sw_cmd[sw_cmd.index('-threads') + 1] == '3'
+
+    hw_cmd = build_ffmpeg_raw_encode_command(
+        ffmpeg_path='/usr/bin/ffmpeg',
+        output_path='/tmp/alert.mp4',
+        fps=5,
+        frame_size=(640, 360),
+        encoder='h264_nvenc',
+    )
+    assert '-threads' not in hw_cmd
+
+
+def test_video_recorder_enforces_max_concurrent_tasks(tmp_path, monkeypatch):
+    import threading
+
+    release = threading.Event()
+    started_ids = []
+
+    recorder = VideoRecorder(
+        buffer=SimpleNamespace(pixel_format='rgb24'),
+        save_dir=str(tmp_path),
+        fps=3,
+        max_concurrent_tasks=2,
+    )
+
+    def fake_record_thread(alert_id, recording_info):
+        started_ids.append(alert_id)
+        recording_info['status'] = 'recording'
+        release.wait(timeout=5.0)
+        recording_info['status'] = 'completed'
+
+    monkeypatch.setattr(recorder, '_record_video_thread', fake_record_thread)
+
+    path1 = recorder.start_recording(source_id=1, alert_id=101, trigger_time=1000.0, pre_seconds=1, post_seconds=1)
+    path2 = recorder.start_recording(source_id=1, alert_id=102, trigger_time=1001.0, pre_seconds=1, post_seconds=1)
+    path3 = recorder.start_recording(source_id=1, alert_id=103, trigger_time=1002.0, pre_seconds=1, post_seconds=1)
+
+    assert path1 is not None
+    assert path2 is not None
+    assert path3 is None
+
+    release.set()
+    recorder.shutdown(wait_timeout=5.0)
+    assert sorted(started_ids) == [101, 102]
+
+    path4 = recorder.start_recording(source_id=1, alert_id=104, trigger_time=1003.0, pre_seconds=1, post_seconds=1)
+    assert path4 is not None
+    recorder.shutdown(wait_timeout=5.0)
+

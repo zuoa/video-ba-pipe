@@ -562,6 +562,8 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
 
         // 读取 MQ 输出开关（默认开启）
         formValues.publishToMq = node.data.publishToMq !== false;
+        // 读取告警录像开关（默认开启）
+        formValues.recordVideo = node.data.recordVideo !== false && node.data.record_video !== false;
 
         const vlValidation = node.data.vlValidation;
         formValues.vlValidationEnable = vlConfigReady && vlValidation?.enable === true;
@@ -812,6 +814,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
 
         // 保存 MQ 输出开关（默认开启）
         updatedData.publishToMq = values.publishToMq !== false;
+        // 保存告警录像开关（默认开启）
+        updatedData.recordVideo = values.recordVideo !== false;
+        delete updatedData.record_video;
 
         // 清理临时字段
         delete updatedData.triggerConditionEnable;
@@ -3067,6 +3072,15 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
                 label={tr("输出到消息通道")}
                 name="publishToMq"
                 extra={tr("开启后，该节点告警在真正触发（通过触发条件、抑制期、VL 核验）后会异步投递到系统设置中选择的 MQTT、RabbitMQ 或 HTTP API。关闭后告警记录与录像不受影响。")}
+                valuePropName="checked"
+              >
+                <Switch />
+              </Form.Item>
+
+              <Form.Item
+                label={tr("录制告警视频")}
+                name="recordVideo"
+                extra={tr("开启后，在全局已启用告警录像且录制缓冲可用时，该节点触发告警会自动录制前后短视频。高频告警节点关闭此项可避免并发转码占满 CPU。")}
                 valuePropName="checked"
               >
                 <Switch />

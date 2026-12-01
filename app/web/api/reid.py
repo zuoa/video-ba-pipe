@@ -12,6 +12,7 @@ import threading
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import requests
 from flask import Blueprint, jsonify, request
@@ -40,19 +41,24 @@ from app.core.algorithm_test_service import (
     submit_algorithm_test,
 )
 from app.core.reid_defaults import (
+    ADDITIONAL_REID_MODELS,
     DEFAULT_REID_CONTRACT_ID,
     DEFAULT_REID_EMBEDDING_DIMENSION,
     DEFAULT_REID_INPUT_SIZE,
     DEFAULT_REID_LICENSE_URL,
     DEFAULT_REID_NAME,
     DEFAULT_REID_PREPROCESS,
+    DEFAULT_REID_RKNN_SOURCE,
     DEFAULT_REID_SOURCE,
     DEFAULT_REID_VERSION,
 )
 from app.core.reid_inference import (
     SUPPORTED_REID_RUNTIMES,
     ReIdInferenceError,
+    reid_runtime_extensions,
+    rockchip_reid_soc,
     select_reid_artifact,
+    supported_reid_runtimes,
     verified_reid_artifact,
 )
 from app.web.api.auth import current_username, require_admin, require_auth
@@ -66,6 +72,7 @@ _IMPORT_LEASE_SECONDS = max(
     300, int(HF_DOWNLOAD_TIMEOUT_SECONDS) + 60, int(ALGORITHM_TEST_TIMEOUT_SECONDS) + 60,
 )
 _ACTIVE_IMPORT_STATUSES = ('pending', 'running', 'validating')
+_BUNDLED_MODEL_DIR = Path(__file__).resolve().parents[2] / 'assets' / 'reid'
 
 
 @reid_bp.before_request
@@ -178,6 +185,13 @@ def _is_default_import(job):
     return isinstance(source, dict) and source.get('install_default') is True
 
 
+def _is_catalog_install(job):
+    source = job.source
+    return isinstance(source, dict) and (
+        source.get('install_default') is True or source.get('install_catalog') is True
+    )
+
+
 def _serialize_bundle(bundle):
     artifacts_data = [
         _serialize_artifact(artifact)
@@ -189,12 +203,10 @@ def _serialize_bundle(bundle):
     is_default = bundle.contract_id == DEFAULT_REID_CONTRACT_ID
     job_history = bundle.import_jobs.order_by(ReIdModelImportJob.created_at.desc(), ReIdModelImportJob.id.desc())
     jobs = list(job_history.limit(3))
-    if is_default and not any(_is_default_import(job) for job in jobs):
-        default_job = next((
-            job for job in job_history.offset(3).iterator() if _is_default_import(job)
-        ), None)
-        if default_job is not None:
-            jobs.append(default_job)
+    if bundle.contract_id in _builtin_catalog() and not any(_is_catalog_install(job) for job in jobs):
+        install_job = next((job for job in job_history.offset(3).iterator() if _is_catalog_install(job)), None)
+        if install_job is not None:
+            jobs.append(install_job)
     return {
         'id': bundle.id,
         'portable_id': bundle.portable_id,
@@ -231,6 +243,7 @@ def _serialize_job(job):
         'bundle_id': job.bundle_id,
         'artifact_id': job.artifact_id,
         'is_default_install': _is_default_import(job),
+        'is_catalog_install': _is_catalog_install(job),
         'status': job.status,
         'progress': job.progress,
         'error': job.error_message,
@@ -239,16 +252,26 @@ def _serialize_job(job):
     }
 
 
+_ONNX_EP_DEFAULT_DEVICE = {
+    'onnxruntime-cuda': 'cuda',
+    'onnxruntime-cann': 'ascend',
+    'onnxruntime-openvino': 'openvino',
+    'onnxruntime-coreml': 'coreml',
+    'onnxruntime-dml': 'dml',
+}
+
+
 def _validate_platform(runtime, architecture, device):
     runtime = str(runtime or '').strip().lower()
-    if runtime not in SUPPORTED_REID_RUNTIMES:
+    if runtime not in supported_reid_runtimes():
         raise ValueError('ReID 推理运行时无效')
-    # CUDA is an execution provider for the same portable ONNX artifact. The
-    # device tag distinguishes it from the CPU copy, matching face bundles.
-    if runtime == 'onnxruntime-cuda':
+    # Accelerator ONNX execution providers share the same portable ONNX artifact.
+    # The device tag distinguishes them from the CPU copy, matching face bundles.
+    if runtime in _ONNX_EP_DEFAULT_DEVICE:
+        default_device = _ONNX_EP_DEFAULT_DEVICE[runtime]
         runtime = 'onnxruntime'
         if str(device or 'any').strip().lower() in {'any', 'all', '*'}:
-            device = 'cuda'
+            device = default_device
     architecture = str(architecture or 'any').strip().lower()
     device = str(device or 'any').strip().lower()
     pattern = re.compile(r'^[a-z0-9][a-z0-9_-]{0,31}$')
@@ -258,11 +281,7 @@ def _validate_platform(runtime, architecture, device):
 
 
 def _extension_for_runtime(runtime):
-    return {
-        'onnxruntime': {'.onnx'}, 'onnxruntime-cuda': {'.onnx'},
-        'tensorrt': {'.onnx'}, 'rknn': {'.rknn'},
-        'torchscript': {'.pt', '.pth'},
-    }[runtime]
+    return reid_runtime_extensions(runtime)
 
 
 def _publish_file(bundle, source_path, *, filename, runtime, architecture, device,
@@ -334,7 +353,47 @@ def _load_catalog():
         value = json.loads(Path(REID_MODEL_CATALOG_PATH).read_text(encoding='utf-8'))
     except (OSError, json.JSONDecodeError):
         return []
-    return value if isinstance(value, list) else []
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _builtin_catalog():
+    default_model = {
+        'id': DEFAULT_REID_CONTRACT_ID,
+        'contract_id': DEFAULT_REID_CONTRACT_ID,
+        'name': DEFAULT_REID_NAME,
+        'profile': 'lightweight',
+        'source_url': DEFAULT_REID_LICENSE_URL,
+        'file_size': 907169,
+        'artifacts': (DEFAULT_REID_SOURCE, DEFAULT_REID_RKNN_SOURCE),
+    }
+    return {entry['contract_id']: entry for entry in (default_model, *ADDITIONAL_REID_MODELS)}
+
+
+def _select_catalog_source(entry, capabilities):
+    rockchip = capabilities.get('is_rockchip')
+    soc = rockchip_reid_soc(capabilities)
+    candidates = []
+    for artifact in entry['artifacts']:
+        source = {
+            'type': 'huggingface', 'runtime': 'onnxruntime', 'architecture': 'any', 'device': 'any',
+            'file_size': entry['file_size'], **artifact,
+        }
+        runtime, architecture, device = _validate_platform(
+            source['runtime'], source['architecture'], source['device'],
+        )
+        if rockchip and (runtime != 'rknn' or device != soc):
+            continue
+        if not rockchip and runtime == 'rknn':
+            continue
+        if source['type'] == 'bundled' and not (_BUNDLED_MODEL_DIR / source['filename']).is_file():
+            continue
+        candidates.append(SimpleNamespace(
+            enabled=True, runtime=runtime, architecture=architecture, device=device, source=source,
+        ))
+    runtime, artifact, _ = select_reid_artifact(
+        SimpleNamespace(enabled=True, artifacts=candidates), 'auto', capabilities,
+    )
+    return runtime, artifact.source
 
 
 def _normalize_import_source(source):
@@ -415,15 +474,32 @@ def _download_artifact(job, source, url, filename, expected):
             pass
 
 
-def _cached_default_artifact(bundle):
+def _import_bundled_artifact(bundle, source):
+    filename = secure_filename(source['filename'])
+    runtime, architecture, device = _validate_platform(
+        source['runtime'], source['architecture'], source['device'],
+    )
+    with tempfile.TemporaryDirectory(prefix='reid-import-') as directory:
+        staged = Path(directory) / filename
+        shutil.copyfile(_BUNDLED_MODEL_DIR / filename, staged)
+        return _publish_file(
+            bundle, staged, filename=filename, runtime=runtime, architecture=architecture,
+            device=device, metadata=source['metadata'], expected_sha256=source['sha256'],
+        )
+
+
+def _cached_catalog_artifact(bundle, source):
+    runtime, architecture, device = _validate_platform(
+        source['runtime'], source['architecture'], source['device'],
+    )
     artifact = ReIdModelArtifact.get_or_none(
         (ReIdModelArtifact.bundle == bundle.id)
-        & (ReIdModelArtifact.runtime == DEFAULT_REID_SOURCE['runtime'])
-        & (ReIdModelArtifact.architecture == DEFAULT_REID_SOURCE['architecture'])
-        & (ReIdModelArtifact.device == DEFAULT_REID_SOURCE['device'])
-        & (ReIdModelArtifact.artifact_sha256 == DEFAULT_REID_SOURCE['sha256'])
+        & (ReIdModelArtifact.runtime == runtime)
+        & (ReIdModelArtifact.architecture == architecture)
+        & (ReIdModelArtifact.device == device)
+        & (ReIdModelArtifact.artifact_sha256 == source['sha256'])
     )
-    if artifact is None or artifact.metadata != DEFAULT_REID_SOURCE['metadata']:
+    if artifact is None or artifact.metadata != source.get('metadata', {}):
         return None
     try:
         verified_reid_artifact(bundle, artifact, artifact.runtime)
@@ -443,16 +519,23 @@ def _run_import(job_id):
         if updated != 1:
             return
         job = ReIdModelImportJob.get_by_id(job_id)
-        source, url, filename, expected = _resolve_import_source(job.source)
-        install_default = source.get('install_default') is True
-        artifact = _cached_default_artifact(job.bundle) if install_default else None
+        source = job.source
+        install_catalog = _is_catalog_install(job)
+        artifact = _cached_catalog_artifact(job.bundle, source) if install_catalog else None
         if artifact is None:
-            artifact = _download_artifact(job, source, url, filename, expected)
-        if install_default:
+            if install_catalog and source.get('type') == 'bundled':
+                artifact = _import_bundled_artifact(job.bundle, source)
+            else:
+                source, url, filename, expected = _resolve_import_source(source)
+                artifact = _download_artifact(job, source, url, filename, expected)
+        if install_catalog:
             ReIdModelImportJob.update(
                 status='validating', progress=95, artifact=artifact, updated_at=datetime.now()
             ).where(ReIdModelImportJob.id == job_id).execute()
-            body, status = _validate_bundle(job.bundle, 'auto', fallback_artifact=artifact)
+            body, status = _validate_bundle(
+                job.bundle, 'auto', fallback_artifact=artifact,
+                artifact_id=artifact.id if source.get('install_catalog') else None,
+            )
             if status != 200 or not body.get('ready'):
                 raise ReIdInferenceError(body.get('error') or 'ReID 模型试运行未通过')
         ReIdModelImportJob.update(
@@ -500,7 +583,18 @@ def _recover_stale_import_job(job):
 
 @reid_bp.get('/model-catalog')
 def model_catalog():
-    return jsonify({'success': True, 'entries': _load_catalog()})
+    models = [{
+        'id': entry['id'],
+        'contract_id': entry['contract_id'],
+        'name': entry['name'],
+        'profile': entry['profile'],
+        'is_default': entry['contract_id'] == DEFAULT_REID_CONTRACT_ID,
+        'source_url': entry['source_url'],
+        'file_size': entry['file_size'],
+        'input_size': DEFAULT_REID_INPUT_SIZE,
+        'embedding_dimension': DEFAULT_REID_EMBEDDING_DIMENSION,
+    } for entry in _builtin_catalog().values()]
+    return jsonify({'success': True, 'entries': _load_catalog(), 'models': models})
 
 
 def _new_import_job(bundle, source):
@@ -516,39 +610,76 @@ def install_default_model():
     guard = _admin_guard()
     if guard is not None:
         return guard
+    entry = _builtin_catalog()[DEFAULT_REID_CONTRACT_ID]
+    capabilities, _error, _status = _worker_capabilities()
+    if capabilities and capabilities.get('is_rockchip'):
+        return _install_for_worker(entry, capabilities)
+    return _install_catalog_model(entry, DEFAULT_REID_SOURCE, legacy_default=True)
 
+
+@reid_bp.post('/model-catalog/<model_id>/install')
+def install_catalog_model(model_id):
+    guard = _admin_guard()
+    if guard is not None:
+        return guard
+    entry = next((entry for entry in _builtin_catalog().values() if entry['id'] == model_id), None)
+    if entry is None:
+        return jsonify({'success': False, 'error': '推荐目录中不存在该 ReID 模型'}), 404
+    capabilities, error, status = _worker_capabilities()
+    if error:
+        return jsonify({'success': False, 'error': error}), status
+    return _install_for_worker(entry, capabilities)
+
+
+def _install_for_worker(entry, capabilities):
+    try:
+        runtime, source = _select_catalog_source(entry, capabilities)
+    except ReIdInferenceError as exc:
+        return jsonify({'success': False, 'error': str(exc)}), 409
+    return _install_catalog_model(entry, source, runtime)
+
+
+def _install_catalog_model(entry, source, runtime=None, *, legacy_default=False):
+    is_default = entry['contract_id'] == DEFAULT_REID_CONTRACT_ID
     sqlite = isinstance(db, SqliteDatabase)
     transaction = db.atomic('IMMEDIATE') if sqlite else db.atomic()
     try:
         with transaction:
             now = datetime.now()
             bundle, created = ReIdModelBundle.get_or_create(
-                contract_id=DEFAULT_REID_CONTRACT_ID,
+                contract_id=entry['contract_id'],
                 defaults={
-                    'name': DEFAULT_REID_NAME, 'version': DEFAULT_REID_VERSION,
+                    'name': entry['name'], 'version': DEFAULT_REID_VERSION,
                     'input_size': DEFAULT_REID_INPUT_SIZE,
                     'embedding_dimension': DEFAULT_REID_EMBEDDING_DIMENSION,
                     'preprocess_json': json.dumps(DEFAULT_REID_PREPROCESS),
-                    'license_name': 'MIT', 'license_url': DEFAULT_REID_LICENSE_URL,
+                    'license_name': 'MIT', 'license_url': entry['source_url'],
                     'created_at': now, 'updated_at': now, 'created_by': current_username('admin'),
                 },
             )
             if not sqlite and not created:
                 bundle = ReIdModelBundle.select().where(ReIdModelBundle.id == bundle.id).for_update().get()
             if not bundle.enabled:
-                return jsonify({'success': False, 'error': '请先启用系统默认 ReID 模型包'}), 409
+                return jsonify({'success': False, 'error': '请先启用该 ReID 模型包'}), 409
 
             active = bundle.import_jobs.where(ReIdModelImportJob.status.in_(_ACTIVE_IMPORT_STATUSES))
-            job = next((item for item in active if _is_default_import(item)), None)
+            job = next((item for item in active if _is_catalog_install(item)), None)
             if job is not None:
                 job = _recover_stale_import_job(job)
             else:
-                artifact = _cached_default_artifact(bundle)
-                if artifact and artifact.enabled and artifact.validation_status == 'passed':
+                artifact = _cached_catalog_artifact(bundle, source)
+                if artifact and not artifact.enabled and not legacy_default:
+                    return jsonify({'success': False, 'error': '请先启用该 ReID 模型文件'}), 409
+                if (
+                    artifact and artifact.enabled and artifact.validation_status == 'passed'
+                    and (runtime is None or artifact.validation_runtime == runtime)
+                ):
                     return jsonify({'success': True, 'bundle': _serialize_bundle(bundle), 'job': None})
-                job = _new_import_job(bundle, {**DEFAULT_REID_SOURCE, 'install_default': True})
+                job = _new_import_job(bundle, {
+                    **source, 'install_default': is_default, 'install_catalog': not legacy_default,
+                })
     except IntegrityError:
-        return jsonify({'success': False, 'error': '系统默认 ReID 模型与现有模型包冲突'}), 409
+        return jsonify({'success': False, 'error': '推荐 ReID 模型与现有模型包冲突'}), 409
 
     payload = {'success': True, 'bundle': _serialize_bundle(bundle), 'job': _serialize_job(job)}
     if job.status == 'pending':
@@ -577,8 +708,10 @@ def model_bundles():
     if not name:
         return jsonify({'success': False, 'error': '模型名称不能为空'}), 400
     contract_id = str(data.get('contract_id') or '').strip() or f'reid-{uuid.uuid4().hex}'
-    if contract_id == DEFAULT_REID_CONTRACT_ID or (name, str(data.get('version') or 'v1.0')) == (
-        DEFAULT_REID_NAME, DEFAULT_REID_VERSION,
+    catalog = _builtin_catalog()
+    if contract_id in catalog or (
+        str(data.get('version') or 'v1.0') == DEFAULT_REID_VERSION
+        and any(name == entry['name'] for entry in catalog.values())
     ):
         return jsonify({'success': False, 'error': '此标识由系统预置 ReID 模型使用'}), 400
     try:
@@ -707,6 +840,7 @@ def create_import(bundle_id):
     except ValueError as exc:
         return jsonify({'success': False, 'error': str(exc)}), 400
     source.pop('install_default', None)
+    source.pop('install_catalog', None)
     job = _new_import_job(bundle, source)
     _ensure_import_worker(job.id)
     return jsonify({'success': True, 'job': _serialize_job(job)}), 202
@@ -740,19 +874,24 @@ def mutate_artifact(bundle_id, artifact_id):
     return jsonify({'success': True, 'artifact': _serialize_artifact(artifact), 'bundle': _serialize_bundle(bundle)})
 
 
-def _validate_bundle(bundle, requested_runtime, *, fallback_artifact=None):
-    body, status = submit_algorithm_test({
+def _validate_bundle(bundle, requested_runtime, *, fallback_artifact=None, artifact_id=None):
+    job = {
         'kind': 'reid_model_validate',
         'bundle_id': bundle.id,
         'runtime': requested_runtime,
-    })
+    }
+    if artifact_id is not None:
+        job['artifact_id'] = artifact_id
+    body, status = submit_algorithm_test(job)
     now = datetime.now()
     target_artifact = None
-    artifact_id = body.get('artifact_id')
+    reported_id = body.get('artifact_id')
     artifact_hash = body.get('artifact_hash')
-    if artifact_id is not None:
+    if artifact_id is not None and reported_id is not None and reported_id != artifact_id:
+        return {'success': False, 'error': '推理 Worker 检查了其他 ReID 模型文件，请重试'}, 409
+    if reported_id is not None:
         target_artifact = ReIdModelArtifact.get_or_none(
-            (ReIdModelArtifact.id == artifact_id) & (ReIdModelArtifact.bundle == bundle.id)
+            (ReIdModelArtifact.id == reported_id) & (ReIdModelArtifact.bundle == bundle.id)
         )
     elif artifact_hash:
         target_artifact = ReIdModelArtifact.get_or_none(
@@ -766,7 +905,7 @@ def _validate_bundle(bundle, requested_runtime, *, fallback_artifact=None):
             .order_by(ReIdModelArtifact.id.asc())
             .first()
         )
-    if (artifact_id is not None or artifact_hash) and (
+    if (reported_id is not None or artifact_hash) and (
         target_artifact is None or (artifact_hash and target_artifact.artifact_sha256 != artifact_hash)
     ):
         return {'success': False, 'error': 'ReID 模型文件已变更，请重新检查'}, 409
@@ -813,22 +952,30 @@ def get_import(job_id):
     return jsonify({'success': True, 'job': _serialize_job(job)})
 
 
-@reid_bp.get('/runtime')
-def runtime_info():
+def _worker_capabilities():
     worker_payload, worker_status = fetch_runtime_capabilities()
     capabilities = worker_payload.get('face')
     if worker_status != 200 or not isinstance(capabilities, dict):
-        return jsonify({
-            'success': False,
-            'error': worker_payload.get('error') or '推理 Worker 运行时信息不可用',
-        }), worker_status if worker_status != 200 else 502
+        error = worker_payload.get('error') or '推理 Worker 运行时信息不可用'
+        return None, error, worker_status if worker_status != 200 else 502
+    return capabilities, None, 200
+
+
+@reid_bp.get('/runtime')
+def runtime_info():
+    capabilities, error, status = _worker_capabilities()
+    if error:
+        return jsonify({'success': False, 'error': error}), status
     available = []
+    entries = _builtin_catalog()
     for bundle in ReIdModelBundle.select().where(ReIdModelBundle.enabled):
         result = {'bundle_id': bundle.id}
         try:
             runtime, artifact, _ = select_reid_artifact(bundle, 'auto', capabilities)
             verified_reid_artifact(bundle, artifact, runtime)
             result['runtime'] = runtime
+            if bundle.contract_id in entries:
+                result['artifact_id'] = artifact.id
         except Exception as exc:
             result['error'] = str(exc)
         if bundle.contract_id == DEFAULT_REID_CONTRACT_ID:
@@ -839,4 +986,18 @@ def runtime_info():
             except Exception as exc:
                 result['default_error'] = str(exc)
         available.append(result)
-    return jsonify({'success': True, 'capabilities': capabilities, 'bundles': available})
+    catalog = {}
+    for entry in entries.values():
+        try:
+            runtime, source = _select_catalog_source(entry, capabilities)
+            catalog[entry['id']] = {
+                'runtime': runtime, 'filename': source['filename'], 'file_size': source['file_size'],
+            }
+        except ReIdInferenceError as exc:
+            catalog[entry['id']] = {'error': str(exc)}
+    return jsonify({
+        'success': True,
+        'capabilities': {**capabilities, 'rockchip_soc': rockchip_reid_soc(capabilities)},
+        'bundles': available,
+        'catalog': catalog,
+    })

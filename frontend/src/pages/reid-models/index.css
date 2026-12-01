@@ -48,13 +48,57 @@
   font-size: 11px;
 }
 
-.reid-page__empty {
-  margin-bottom: 16px;
+.reid-catalog {
+  margin-bottom: 24px;
+}
+
+.reid-catalog__header,
+.reid-catalog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.reid-catalog__header {
+  margin-bottom: 12px;
+}
+
+.reid-catalog__header h2 {
+  margin: 0;
+  color: var(--app-text);
+  font-size: 16px;
+}
+
+.reid-catalog__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 264px), 1fr));
+  gap: 12px;
+}
+
+.reid-catalog__model {
   border-color: var(--app-line-soft);
 }
 
-.reid-page__empty .ant-empty {
-  margin-block: 28px;
+.reid-catalog__model .ant-card-body {
+  display: flex;
+  height: 100%;
+  flex-direction: column;
+  padding: 16px;
+}
+
+.reid-catalog__name {
+  margin-bottom: 6px;
+}
+
+.reid-catalog__runtime {
+  margin: 8px 0 12px;
+  min-height: 22px;
+}
+
+.reid-catalog__actions {
+  margin-top: auto;
 }
 
 .reid-model-card {

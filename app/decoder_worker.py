@@ -7,6 +7,15 @@ import sys
 import time
 from multiprocessing import resource_tracker
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app.core.runtime_threads import (
+    apply_worker_thread_defaults,
+    configure_opencv_threads,
+)
+
+apply_worker_thread_defaults()
+
 from app import logger
 from app.config import (
     SNAPSHOT_ENABLED,
@@ -865,6 +874,7 @@ def _redirect_logs_to_decoder_files():
 def main(args):
     """主函数"""
 
+    configure_opencv_threads()
     _redirect_logs_to_decoder_files()
 
     logger.info("启动 DECODER 工作进程")

@@ -30,6 +30,7 @@ from app.config import (
     RECORDING_BUFFER_DURATION,
     RECORDING_COMPRESSED_MAX_BYTES,
     RECORDING_JPEG_QUALITY,
+    RECORDING_MAX_CONCURRENT,
     ALERT_SUPPRESSION_DURATION,
     LOG_SAVE_PATH,
     DETECTION_JSONL_LOG_ENABLED,
@@ -1026,6 +1027,7 @@ class WorkflowExecutor:
                     save_dir=VIDEO_SAVE_PATH,
                     fps=self.recording_config.recording_fps,
                     max_disk_used_percent=self.recording_config.stop_recording_percent,
+                    max_concurrent_tasks=RECORDING_MAX_CONCURRENT,
                 )
                 logger.info(
                     f"[WorkflowWorker:{os.getpid()}] 视频录制功能已启用 "
@@ -4373,7 +4375,8 @@ class WorkflowExecutor:
 
             # 先取得并保存录像路径，再创建 outbox。事务提交前 delivery worker
             # 看不到任务，因此 URL 模式不会发布缺少 alert_video_url 的半成品消息。
-            if self.video_recorder and storage_pressure is not None and storage_pressure.allow_recording:
+            record_video_enabled = getattr(alert_node, 'record_video', True)
+            if self.video_recorder and record_video_enabled and storage_pressure is not None and storage_pressure.allow_recording:
                 try:
                     video_path = self.video_recorder.start_recording(
                         source_id=self.video_source.id,
@@ -4382,12 +4385,17 @@ class WorkflowExecutor:
                         pre_seconds=self.recording_config.pre_alert_seconds,
                         post_seconds=self.recording_config.post_alert_seconds
                     )
-                    alert.alert_video = video_path
-                    alert.save(only=[Alert.alert_video])
-                    logger.info(f"[Workflow-{self.workflow_id}] 已启动视频录制任务: {video_path}")
+                    if video_path:
+                        alert.alert_video = video_path
+                        alert.save(only=[Alert.alert_video])
+                        logger.info(f"[Workflow-{self.workflow_id}] 已启动视频录制任务: {video_path}")
+                    else:
+                        logger.warning(
+                            f"[Workflow-{self.workflow_id}] 视频录制并发达到上限，已跳过告警 {alert.id} 录像"
+                        )
                 except Exception as rec_err:
                     logger.error(f"[Workflow-{self.workflow_id}] 启动视频录制失败: {rec_err}", exc_info=True)
-            elif self.video_recorder and storage_pressure is not None:
+            elif self.video_recorder and record_video_enabled and storage_pressure is not None:
                 logger.warning(
                     f"[Workflow-{self.workflow_id}] 磁盘使用率 {storage_pressure.used_percent:.1f}% "
                     "已达到停录像水位，本次告警不录像"

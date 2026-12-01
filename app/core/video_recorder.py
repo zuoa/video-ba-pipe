@@ -13,6 +13,7 @@ from typing import List, Tuple, Optional
 import numpy as np
 
 from app import logger
+from app.config import RECORDING_FFMPEG_THREADS, RECORDING_MAX_CONCURRENT
 from app.core.cv2_compat import cv2, require_cv2
 from app.core.frame_utils import (
     detect_frame_pixel_format,
@@ -32,6 +33,19 @@ BROWSER_H264_ENCODERS = (
     'h264_rkmpp',
 )
 OPENCV_H264_FOURCCS = ('avc1', 'H264', 'X264')
+SOFTWARE_H264_ENCODERS = frozenset({'libx264', 'libopenh264'})
+
+
+def _resolve_ffmpeg_threads(threads: Optional[int] = None) -> int:
+    if threads is not None:
+        return max(1, int(threads))
+    raw = os.getenv('RECORDING_FFMPEG_THREADS')
+    if raw is not None and str(raw).strip():
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return max(1, int(RECORDING_FFMPEG_THREADS))
 
 
 def even_frame_size(width: int, height: int) -> Tuple[int, int]:
@@ -43,8 +57,13 @@ def even_frame_size(width: int, height: int) -> Tuple[int, int]:
     return even_width, even_height
 
 
-def build_ffmpeg_h264_output_args(encoder: str) -> List[str]:
+def build_ffmpeg_h264_output_args(
+    encoder: str,
+    threads: Optional[int] = None,
+) -> List[str]:
     args = ['-an', '-c:v', encoder]
+    if encoder in SOFTWARE_H264_ENCODERS:
+        args.extend(['-threads', str(_resolve_ffmpeg_threads(threads))])
     if encoder == 'libx264':
         args.extend(['-preset', 'veryfast', '-profile:v', 'baseline', '-level', '3.1'])
     elif encoder == 'h264_nvenc':
@@ -329,39 +348,62 @@ class VideoRecorder:
         save_dir: str,
         fps: int = 10,
         max_disk_used_percent: float = 80.0,
+        max_concurrent_tasks: Optional[int] = None,
     ):
         """
         初始化视频录制器
-        
+
         Args:
             buffer: VideoRingBuffer实例
             save_dir: 视频保存目录
             fps: 输出视频的帧率
+            max_disk_used_percent: 磁盘使用率阈值
+            max_concurrent_tasks: 单个录制器允许的最大并发录制任务数
         """
         self.buffer = buffer
         self.save_dir = save_dir
         self.fps = fps
         self.max_disk_used_percent = float(max_disk_used_percent)
+        if max_concurrent_tasks is None:
+            raw_limit = os.getenv('RECORDING_MAX_CONCURRENT')
+            try:
+                resolved_limit = int(raw_limit) if raw_limit and str(raw_limit).strip() else int(RECORDING_MAX_CONCURRENT)
+            except ValueError:
+                resolved_limit = int(RECORDING_MAX_CONCURRENT)
+            self.max_concurrent_tasks = max(1, resolved_limit)
+        else:
+            self.max_concurrent_tasks = max(1, int(max_concurrent_tasks))
         self._last_disk_check_at = float('-inf')
         self._last_disk_allowed = True
         self._output_frame_size: Optional[Tuple[int, int]] = None
         self.recording_tasks = {}  # 记录正在进行的录制任务
         self.lock = threading.Lock()
-        
+
         os.makedirs(save_dir, exist_ok=True)
-    
+
+    def _active_task_count_locked(self) -> int:
+        active = 0
+        for info in self.recording_tasks.values():
+            if info.get('status') in ('completed', 'failed'):
+                continue
+            thread = info.get('thread')
+            if thread is not None and not thread.is_alive():
+                continue
+            active += 1
+        return active
+
     def start_recording(
-        self, 
+        self,
         source_id: int,
         alert_id: int,
         trigger_time: float,
         pre_seconds: float,
         post_seconds: float,
         output_filename: Optional[str] = None
-    ) -> str:
+    ) -> Optional[str]:
         """
         开始录制视频（异步）
-        
+
         Args:
             source_id: 视频源ID
             alert_id: 预警ID
@@ -369,9 +411,9 @@ class VideoRecorder:
             pre_seconds: 录制触发前N秒
             post_seconds: 录制触发后M秒
             output_filename: 输出文件名（可选，默认自动生成）
-            
+
         Returns:
-            视频文件相对路径
+            视频文件相对路径；若超过并发上限则返回 None
         """
         self.cleanup_completed_tasks(max_age_seconds=300)
 
@@ -379,32 +421,38 @@ class VideoRecorder:
         if output_filename is None:
             timestamp_str = time.strftime('%Y%m%d_%H%M%S', time.localtime(trigger_time))
             output_filename = f"alert_{alert_id}_{timestamp_str}.mp4"
-        
+
         # 构建完整路径
         output_path = os.path.join(self.save_dir, str(source_id), output_filename)
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        
-        # 检查是否已有相同的录制任务
+
+        # 检查是否已有相同的录制任务或已达到并发上限
         with self.lock:
             if alert_id in self.recording_tasks:
                 logger.warning(f"录制任务 {alert_id} 已存在，跳过")
                 return self.recording_tasks[alert_id]['relative_path']
-        
-        # 创建录制任务信息
-        recording_info = {
-            'alert_id': alert_id,
-            'trigger_time': trigger_time,
-            'pre_seconds': pre_seconds,
-            'post_seconds': post_seconds,
-            'output_path': output_path,
-            'relative_path': f"{source_id}/{output_filename}",
-            'status': 'starting',
-            'thread': None
-        }
-        
-        with self.lock:
+
+            active_count = self._active_task_count_locked()
+            if active_count >= self.max_concurrent_tasks:
+                logger.warning(
+                    f"录制并发数已达上限 ({active_count}/{self.max_concurrent_tasks})，"
+                    f"跳过告警 {alert_id} 的视频录制以保护 CPU"
+                )
+                return None
+
+            # 创建录制任务信息
+            recording_info = {
+                'alert_id': alert_id,
+                'trigger_time': trigger_time,
+                'pre_seconds': pre_seconds,
+                'post_seconds': post_seconds,
+                'output_path': output_path,
+                'relative_path': f"{source_id}/{output_filename}",
+                'status': 'starting',
+                'thread': None
+            }
             self.recording_tasks[alert_id] = recording_info
-        
+
         # 启动异步录制线程
         thread = threading.Thread(
             target=self._record_video_thread,
@@ -413,9 +461,9 @@ class VideoRecorder:
         )
         recording_info['thread'] = thread
         thread.start()
-        
+
         logger.info(f"启动录制任务 {alert_id}，输出: {output_path}")
-        
+
         return recording_info['relative_path']
     
     def _record_video_thread(self, alert_id: int, recording_info: dict):
@@ -889,16 +937,17 @@ class VideoRecorderManager:
         fps: int = 10,
         recorder_key=None,
         max_disk_used_percent: float = 80.0,
+        max_concurrent_tasks: Optional[int] = None,
     ) -> VideoRecorder:
         """
         获取或创建指定视频源的录制器
-        
+
         Args:
             source_id: 视频源ID
             buffer: VideoRingBuffer实例
             save_dir: 保存目录
             fps: 视频帧率
-            
+
         Returns:
             VideoRecorder实例
         """
@@ -909,8 +958,9 @@ class VideoRecorderManager:
                 save_dir,
                 fps,
                 max_disk_used_percent=max_disk_used_percent,
+                max_concurrent_tasks=max_concurrent_tasks,
             )
-        
+
         return self.recorders[key]
     
     def cleanup_recorder(self, recorder_key, wait_timeout: float = 10.0):

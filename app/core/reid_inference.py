@@ -9,18 +9,50 @@ from __future__ import annotations
 import hashlib
 import os
 import platform
+import re
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from app.core.cv2_compat import cv2
-from app.core.face_inference import create_runner, runtime_capabilities
+from app.core.face_inference import (
+    ONNX_PORTABLE_RUNTIMES,
+    ONNX_PROVIDER_BY_RUNTIME,
+    _ort_has_provider,
+    create_runner,
+    face_runtime_extensions,
+    register_face_runner,
+    runtime_capabilities,
+    supported_face_runtimes,
+)
 
 
 SUPPORTED_REID_RUNTIMES = (
-    'onnxruntime', 'onnxruntime-cuda', 'tensorrt', 'torchscript', 'rknn',
+    'onnxruntime',
+    'onnxruntime-cuda',
+    'onnxruntime-cann',
+    'onnxruntime-openvino',
+    'onnxruntime-coreml',
+    'onnxruntime-dml',
+    'tensorrt',
+    'torchscript',
+    'rknn',
 )
+_BUILTIN_REID_RUNTIMES = frozenset(SUPPORTED_REID_RUNTIMES)
+
+register_reid_runner = register_face_runner
+reid_runtime_extensions = face_runtime_extensions
+
+
+def supported_reid_runtimes() -> Tuple[str, ...]:
+    """Return built-in plus registered plugin runtimes accepted by ReID."""
+    plugin_runtimes, _errors = supported_face_runtimes()
+    combined = list(SUPPORTED_REID_RUNTIMES)
+    for name in plugin_runtimes:
+        if name not in combined:
+            combined.append(name)
+    return tuple(combined)
 
 
 class ReIdInferenceError(RuntimeError):
@@ -49,6 +81,12 @@ def _l2_normalize(value: np.ndarray) -> np.ndarray:
     return result
 
 
+def rockchip_reid_soc(capabilities: Dict[str, Any]) -> Optional[str]:
+    compatible = str(capabilities.get('compatible') or '').lower()
+    match = re.search(r'\brockchip,(rk\d{4})[a-z0-9]*\b', compatible)
+    return match.group(1) if match else None
+
+
 def _artifact_score(artifact, runtime_name: str, capabilities: Dict[str, Any]) -> int:
     machine = str(capabilities.get('machine') or platform.machine()).lower()
     aliases = {
@@ -60,12 +98,25 @@ def _artifact_score(artifact, runtime_name: str, capabilities: Dict[str, Any]) -
         return -1
     device = str(artifact.device or 'any').lower()
     generic = {'any', 'all', '*'}
+    if runtime_name not in _BUILTIN_REID_RUNTIMES:
+        score = (4 if architecture not in generic else 0) + (2 if device not in generic else 0)
+        if str(artifact.runtime).lower() == runtime_name:
+            score += 8
+        return score
     if runtime_name == 'rknn':
-        wanted = {'rk3588', 'rockchip', 'npu'}
+        wanted = {rockchip_reid_soc(capabilities) or 'rk3588', 'rockchip', 'npu'}
+    elif runtime_name == 'onnxruntime-cann':
+        wanted = {'npu', 'ascend', 'cann'}
+    elif runtime_name == 'onnxruntime-openvino':
+        wanted = {'npu', 'openvino', 'intel', 'gpu', 'cpu'}
+    elif runtime_name == 'onnxruntime-coreml':
+        wanted = {'npu', 'ane', 'coreml', 'apple', 'mps', 'gpu'}
+    elif runtime_name == 'onnxruntime-dml':
+        wanted = {'dml', 'directml', 'gpu', 'npu'}
     elif runtime_name in {'tensorrt', 'onnxruntime-cuda'}:
         wanted = {'cuda', 'nvidia', 'gpu', 'jetson', 'orin', 'orin-nx'}
     elif runtime_name == 'torchscript':
-        wanted = {'cuda', 'nvidia', 'gpu', 'jetson', 'orin', 'orin-nx', 'cpu'}
+        wanted = {'cuda', 'nvidia', 'gpu', 'jetson', 'orin', 'orin-nx', 'mps', 'cpu'}
     else:
         wanted = {'cpu'}
     if device not in wanted | generic:
@@ -77,6 +128,8 @@ def _artifact_score(artifact, runtime_name: str, capabilities: Dict[str, Any]) -
     ):
         return -1
     score = (4 if architecture not in generic else 0) + (2 if device not in generic else 0)
+    if str(artifact.runtime).lower() == runtime_name:
+        score += 8
     if (
         runtime_name == 'torchscript'
         and capabilities.get('torch_cuda_available')
@@ -92,6 +145,7 @@ def select_reid_artifact(
     capabilities: Optional[Dict[str, Any]] = None,
     *,
     require_validated: bool = False,
+    artifact_id: Optional[int] = None,
 ):
     if not bundle.enabled:
         raise ReIdInferenceError('ReID 模型包已禁用')
@@ -105,34 +159,47 @@ def select_reid_artifact(
             available.add('torchscript')
         if capabilities.get('onnx_cuda_available'):
             available.add('onnxruntime-cuda')
-        if capabilities.get('tensorrt_available'):
+        if capabilities.get('tensorrt_available') or capabilities.get('tensorrt_native_available'):
             available.add('tensorrt')
     requested = str(requested_backend or 'auto').strip().lower()
     requested = {'onnx': 'onnxruntime', 'rknnlite': 'rknn', 'torch': 'torchscript'}.get(
         requested, requested
     )
     if requested == 'auto':
+        custom_plugins = sorted(rt for rt in available if rt not in _BUILTIN_REID_RUNTIMES)
         order = [
-            capabilities.get('preferred_backend'), 'rknn', 'tensorrt',
-            'onnxruntime-cuda', 'torchscript', 'onnxruntime',
+            capabilities.get('preferred_backend'),
+            'rknn',
+            'onnxruntime-cann',
+            'tensorrt',
+            'onnxruntime-cuda',
+            'onnxruntime-openvino',
+            'onnxruntime-coreml',
+            'onnxruntime-dml',
+            *custom_plugins,
+            'torchscript',
+            'onnxruntime',
         ]
         order = [item for item in dict.fromkeys(order) if item and item in available]
         if not order:
             raise ReIdInferenceError('当前平台没有可用的 ReID 推理运行时')
     else:
-        if requested not in SUPPORTED_REID_RUNTIMES:
+        if requested not in supported_reid_runtimes():
             raise ReIdInferenceError(f'不支持的 ReID 运行时: {requested}')
         if requested not in available:
             raise ReIdInferenceError(f'当前平台未安装或无法使用 ReID 运行时: {requested}')
         order = [requested]
-    stored_alias = {'onnxruntime-cuda': 'onnxruntime'}
-    enabled = [item for item in bundle.artifacts if item.enabled]
+    enabled = [item for item in bundle.artifacts if item.enabled and (artifact_id is None or item.id == artifact_id)]
     matched_platform = False
     for runtime_name in order:
-        stored = stored_alias.get(runtime_name, runtime_name)
+        stored_runtimes = (
+            (runtime_name, 'onnxruntime')
+            if runtime_name in ONNX_PORTABLE_RUNTIMES and runtime_name != 'onnxruntime'
+            else (runtime_name,)
+        )
         candidates = [
             (_artifact_score(item, runtime_name, capabilities), item)
-            for item in enabled if str(item.runtime).lower() == stored
+            for item in enabled if str(item.runtime).lower() in stored_runtimes
         ]
         candidates = [pair for pair in candidates if pair[0] >= 0]
         matched_platform = matched_platform or bool(candidates)
@@ -163,6 +230,7 @@ def verified_reid_artifact(bundle, artifact, selected_backend: str):
     metadata.update(dict(artifact.metadata or {}))
     metadata.setdefault('input_size', bundle.input_size)
     metadata.setdefault('embedding_dimension', int(bundle.embedding_dimension))
+    metadata.setdefault('artifact_sha256', digest.hexdigest())
     # The normalized artifact column is the authoritative placement contract;
     # do not allow free-form metadata to silently contradict it.
     device = str(artifact.device or 'any').lower()
@@ -172,11 +240,9 @@ def verified_reid_artifact(bundle, artifact, selected_backend: str):
         elif device in {'any', 'all', '*'}:
             device = 'auto'
     metadata['device'] = device
-    if 'providers' not in metadata:
-        if selected_backend == 'onnxruntime':
-            metadata['providers'] = ['CPUExecutionProvider']
-        elif selected_backend == 'onnxruntime-cuda':
-            metadata['providers'] = ['CUDAExecutionProvider', 'CPUExecutionProvider']
+    if 'providers' not in metadata and selected_backend in ONNX_PROVIDER_BY_RUNTIME:
+        if selected_backend != 'tensorrt' or _ort_has_provider('TensorrtExecutionProvider'):
+            metadata['providers'] = list(ONNX_PROVIDER_BY_RUNTIME[selected_backend])
     return path, metadata
 
 
@@ -269,15 +335,16 @@ class ReIdWorkerBackend:
     name = 'reid_embedding'
 
     def __init__(self, bundle, backend: str = 'auto', config: Optional[Dict[str, Any]] = None,
-                 *, require_validated: bool = False):
+                 *, require_validated: bool = False, artifact_id: Optional[int] = None):
         started = time.monotonic()
         self.bundle = bundle
         self.backend, artifact, self.capabilities = select_reid_artifact(
-            bundle, backend, require_validated=require_validated,
+            bundle, backend, require_validated=require_validated, artifact_id=artifact_id,
         )
         path, metadata = verified_reid_artifact(bundle, artifact, self.backend)
         self.embedder = ReIdEmbedder(path, self.backend, metadata)
         self.model = self.embedder
+        self.device = getattr(self.embedder.runner, 'device', None) or self.backend
         self.config = dict(config or {})
         self.contract_id = bundle.contract_id
         self.artifact_id = getattr(artifact, 'id', None)
@@ -315,6 +382,7 @@ class ReIdWorkerBackend:
         ]
         return [], details, {
             'backend': self.backend,
+            'device': getattr(self, 'device', None),
             'model_contract': self.contract_id,
             'artifact_hash': self.artifact_hash,
             'requested_count': len(boxes),
@@ -349,6 +417,7 @@ class ReIdWorkerBackend:
             ]
             results.append(([], details, {
                 'backend': self.backend,
+                'device': getattr(self, 'device', None),
                 'model_contract': self.contract_id,
                 'artifact_hash': self.artifact_hash,
                 'requested_count': len(boxes),

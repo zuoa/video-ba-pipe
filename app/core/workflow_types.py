@@ -169,6 +169,12 @@ class AlertNodeData(NodeContext):
     默认 True；关闭后该节点告警不会异步投递（全局开关及通道由系统设置控制）。
     """
 
+    record_video: bool = True
+    """
+    是否在该节点触发告警时录制告警视频（前提是全局开启录像且录制缓冲可用）。
+    默认 True；高频告警节点可单独关闭以避免并发 FFmpeg 编码打满 CPU。
+    """
+
 OutputNodeData = AlertNodeData  # Output节点与Alert节点配置相同
 
 @dataclass
@@ -356,6 +362,12 @@ def create_node_data(node_dict: Dict) -> NodeContext:
         if publish_to_mq is None:
             publish_to_mq = True
 
+        record_video = data.get('recordVideo')
+        if record_video is None:
+            record_video = data.get('record_video')
+        if record_video is None:
+            record_video = True
+
         return node_class(
             node_type=node_type,
             node_id=node_id,
@@ -367,7 +379,8 @@ def create_node_data(node_dict: Dict) -> NodeContext:
             suppression=suppression,
             review=review,
             vl_validation=vl_validation,
-            publish_to_mq=publish_to_mq
+            publish_to_mq=publish_to_mq,
+            record_video=bool(record_video)
         )
     else:
         return node_class(

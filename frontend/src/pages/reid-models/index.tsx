@@ -1,7 +1,7 @@
 import { getDateLocale, tr, trf } from '@/i18n/tr';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert, Card, Col, Collapse, Descriptions, Empty, Form, Input, InputNumber,
+  Alert, Card, Col, Collapse, Descriptions, Form, Input, InputNumber,
   List, Modal, Row, Segmented, Select, Space, Switch, Tag, Tooltip, Upload, message,
 } from 'antd';
 import {
@@ -11,7 +11,7 @@ import {
 import Button from '@/components/common/AppButton';
 import { PageHeader, useAppConfirm } from '@/components/common';
 import {
-  ReIdDefaultModel,
+  ReIdCatalogModel,
   ReIdImportJob,
   ReIdModelArtifact,
   ReIdModelBundle,
@@ -20,10 +20,11 @@ import {
   deleteReIdModelArtifact,
   deleteReIdModelBundle,
   getReIdModelBundles,
+  getReIdModelCatalog,
   getReIdImportJob,
   getReIdRuntime,
   importReIdModelArtifact,
-  installDefaultReIdModel,
+  installReIdCatalogModel,
   updateReIdModelArtifact,
   updateReIdModelBundle,
   uploadReIdModelArtifact,
@@ -46,10 +47,24 @@ const DEFAULT_MODEL = {
 const RUNTIMES = [
   { value: 'onnxruntime', label: 'ONNX Runtime' },
   { value: 'onnxruntime-cuda', label: 'ONNX Runtime CUDA' },
-  { value: 'tensorrt', label: 'TensorRT EP' },
+  { value: 'onnxruntime-cann', label: 'ONNX Runtime CANN (Ascend NPU)' },
+  { value: 'onnxruntime-openvino', label: 'ONNX Runtime OpenVINO' },
+  { value: 'onnxruntime-coreml', label: 'ONNX Runtime CoreML' },
+  { value: 'onnxruntime-dml', label: 'ONNX Runtime DirectML' },
+  { value: 'tensorrt', label: 'TensorRT' },
   { value: 'torchscript', label: 'TorchScript' },
-  { value: 'rknn', label: 'RKNNLite' },
+  { value: 'rknn', label: 'RKNNLite (Rockchip NPU)' },
 ];
+
+const ONNX_COMPATIBLE_RUNTIMES = new Set([
+  'onnxruntime',
+  'onnxruntime-cuda',
+  'onnxruntime-cann',
+  'onnxruntime-openvino',
+  'onnxruntime-coreml',
+  'onnxruntime-dml',
+  'tensorrt',
+]);
 
 const RUNTIME_OPTIONS = [
   { value: 'auto', label: tr("按文件格式自动选择") },
@@ -59,6 +74,7 @@ const RUNTIME_OPTIONS = [
 function runtimeFromFilename(filename: string): string | null {
   const extension = filename.trim().toLowerCase().split('.').pop();
   if (extension === 'onnx') return 'onnxruntime';
+  if (extension === 'engine' || extension === 'plan') return 'tensorrt';
   if (extension === 'pt' || extension === 'pth') return 'torchscript';
   if (extension === 'rknn') return 'rknn';
   return null;
@@ -68,7 +84,7 @@ function selectedRuntime(filename: string, requested?: string): string | null {
   const inferred = runtimeFromFilename(filename);
   if (!inferred) return null;
   if (!requested || requested === 'auto') return inferred;
-  if (inferred === 'onnxruntime' && ['onnxruntime', 'onnxruntime-cuda', 'tensorrt'].includes(requested)) return requested;
+  if (inferred === 'onnxruntime' && ONNX_COMPATIBLE_RUNTIMES.has(requested)) return requested;
   return inferred === requested ? requested : null;
 }
 
@@ -103,11 +119,110 @@ function importStatus(job: ReIdImportJob) {
   switch (job.status) {
     case 'pending': return tr("等待下载");
     case 'validating': return tr("正在试运行");
-    case 'completed': return job.is_default_install ? tr("试运行通过") : tr("已完成");
+    case 'completed': return job.is_catalog_install ? tr("试运行通过") : tr("已完成");
     case 'failed': return job.artifact_id ? tr("检查失败") : tr("下载失败");
     default: return trf("下载中 __VAR0__%", [job.progress]);
   }
 }
+
+function platformLabel(capabilities: ReIdRuntimeStatus['capabilities']) {
+  const platform = capabilities.is_rockchip ? capabilities.rockchip_soc?.toUpperCase() || 'Rockchip'
+    : capabilities.is_jetson ? 'Jetson'
+    : capabilities.available_runtimes.includes('onnxruntime-cann') ? 'Ascend NPU'
+    : capabilities.available_runtimes.some((name) => name === 'tensorrt' || name === 'onnxruntime-cuda') ? 'NVIDIA'
+    : capabilities.available_runtimes.includes('onnxruntime-openvino') ? 'Intel OpenVINO'
+    : capabilities.system === 'Darwin' ? 'macOS'
+    : capabilities.system;
+  return [platform, capabilities.machine].filter(Boolean).join(' · ');
+}
+
+const CATALOG_PROFILES = {
+  lightweight: () => tr("轻量模型，优先用于 CPU 和多路视频。"),
+  generalization: () => tr("通用模型，适合光照变化较大的机位。"),
+  transformer: () => tr("大型 Transformer，适合有 GPU 的设备评估。"),
+};
+
+interface RecommendedModelsProps {
+  models: ReIdCatalogModel[];
+  bundles: ReIdModelBundle[];
+  runtime: ReIdRuntimeStatus | null;
+  loadingBundles: boolean;
+  pending: ReadonlySet<string>;
+  onInstall: (id: string) => void;
+}
+
+const RecommendedModels = ({
+  models, bundles, runtime, loadingBundles, pending, onInstall,
+}: RecommendedModelsProps) => (
+  <section className="reid-catalog" aria-labelledby="reid-catalog-title">
+    <div className="reid-catalog__header">
+      <h2 id="reid-catalog-title">{tr("推荐模型")}</h2>
+      <span className="reid-muted">
+        {runtime
+          ? trf("推理 Worker：__VAR0__", [platformLabel(runtime.capabilities)])
+          : tr("等待确认推理 Worker 平台")}
+      </span>
+    </div>
+    <div className="reid-catalog__grid">
+      {models.map((model) => {
+        const bundle = bundles.find((item) => item.contract_id === model.contract_id);
+        const job = bundle?.import_jobs.find((item) => item.is_catalog_install);
+        const active = job && isActiveImport(job);
+        const match = runtime?.catalog?.[model.id];
+        const readiness = runtime?.bundles.find((item) => item.bundle_id === bundle?.id);
+        const artifact = bundle?.artifacts.find((item) => item.id === readiness?.artifact_id);
+        const isRockchip = runtime?.capabilities.is_rockchip;
+        const installed = artifact?.validation_status === 'passed'
+          && artifact.validation_runtime === readiness?.runtime
+          && (!isRockchip || readiness?.runtime === 'rknn');
+        const runtimeName = installed ? readiness?.runtime : match?.runtime;
+        const runtimeLabel = runtimeName === 'onnxruntime' ? 'ONNX Runtime CPU'
+          : RUNTIMES.find((item) => item.value === runtimeName)?.label || runtimeName;
+        const fileSize = installed ? artifact.file_size : match?.file_size;
+        const retryValidation = Boolean(job?.artifact_id && bundle?.artifacts.some((item) => item.id === job.artifact_id));
+        const downloadLabel = job?.status === 'failed'
+          ? retryValidation ? tr("重试试运行") : tr("重试下载")
+          : runtimeName === 'rknn' ? tr("安装 RKNN 并检查") : tr("下载并检查");
+
+        return (
+          <Card key={model.id} size="small" className="reid-catalog__model">
+            <Space wrap size={6} className="reid-catalog__name">
+              <strong>{model.name}</strong>
+              {model.is_default ? <Tag color="blue">{tr("系统默认模型")}</Tag> : null}
+            </Space>
+            <p className="reid-model-card__desc">{CATALOG_PROFILES[model.profile]()}</p>
+            <div className="reid-mono">
+              {model.input_size} · {model.embedding_dimension}D
+              {fileSize ? ` · ${+(fileSize / 1e6).toFixed(1)} MB` : null}
+            </div>
+            <div className="reid-catalog__runtime" aria-live="polite">
+              {active ? <Tag color="processing">{importStatus(job)}</Tag>
+                : bundle && !bundle.enabled ? <Tag>{tr("已停用")}</Tag>
+                : installed ? <Tag color="success">{tr("检查通过")} · {runtimeLabel}</Tag>
+                : runtimeLabel ? <Tooltip title={match?.filename}><Tag color="blue">{runtimeLabel}</Tag></Tooltip>
+                : match?.error ? (
+                  <Tooltip title={match.error}>
+                    <Tag>{isRockchip ? tr("当前芯片无可用 RKNN 制品") : tr("当前平台无可下载制品")}</Tag>
+                  </Tooltip>
+                ) : null}
+            </div>
+            <div className="reid-catalog__actions">
+              <a href={model.source_url} target="_blank" rel="noreferrer">{tr("模型来源")}</a>
+              {installed ? null : (
+                <Button size="small" type="primary" icon={<CloudDownloadOutlined />}
+                  loading={pending.has(model.id)}
+                  disabled={loadingBundles || !match?.runtime || active || bundle?.enabled === false}
+                  onClick={() => onInstall(model.id)}>
+                  {downloadLabel}
+                </Button>
+              )}
+            </div>
+          </Card>
+        );
+      })}
+    </div>
+  </section>
+);
 
 async function attachArtifact(
   bundleId: number,
@@ -164,7 +279,7 @@ const ModelSourceFields: React.FC<ModelSourceFieldsProps> = ({
     {mode === 'upload' ? (
       <div className="reid-source-fields__upload">
         <Upload.Dragger
-          accept=".onnx,.pt,.pth,.rknn"
+          accept=".onnx,.engine,.plan,.pt,.pth,.rknn"
           maxCount={1}
           fileList={file ? [{ uid: 'selected-model', name: file.name, status: 'done' }] : []}
           beforeUpload={(selected) => { onFileChange(selected); return false; }}
@@ -204,8 +319,10 @@ const ModelSourceFields: React.FC<ModelSourceFieldsProps> = ({
 
 const ReIdModelsPage: React.FC = () => {
   const [bundles, setBundles] = useState<ReIdModelBundle[]>([]);
-  const [defaultModel, setDefaultModel] = useState<ReIdDefaultModel>();
-  const [installingDefault, setInstallingDefault] = useState(false);
+  const [catalog, setCatalog] = useState<ReIdCatalogModel[]>([]);
+  const [catalogError, setCatalogError] = useState('');
+  const [pendingInstalls, setPendingInstalls] = useState<ReadonlySet<string>>(() => new Set());
+  const bundleRevision = useRef(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [runtime, setRuntime] = useState<ReIdRuntimeStatus | null>(null);
@@ -269,17 +386,19 @@ const ReIdModelsPage: React.FC = () => {
 
   const replaceBundleInState = useCallback((updated?: ReIdModelBundle | null) => {
     if (!updated) return;
+    bundleRevision.current += 1;
     setBundles((prev) => prev.some((item) => item.id === updated.id)
       ? prev.map((item) => (item.id === updated.id ? updated : item))
       : [updated, ...prev]);
   }, []);
 
   const load = useCallback(async (background = false) => {
+    const revision = ++bundleRevision.current;
     if (!background) setLoading(true);
     try {
       const result = await getReIdModelBundles();
+      if (revision !== bundleRevision.current) return;
       setBundles(result.bundles || []);
-      setDefaultModel(result.default_model);
       setLoadError('');
       return result.bundles;
     } catch (error: any) {
@@ -290,6 +409,18 @@ const ReIdModelsPage: React.FC = () => {
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  const loadCatalog = useCallback(async () => {
+    try {
+      const result = await getReIdModelCatalog();
+      setCatalog(result.models || []);
+      setCatalogError('');
+    } catch (error) {
+      setCatalogError(errorText(error, tr("加载推荐模型失败")));
+    }
+  }, []);
+
+  useEffect(() => { void loadCatalog(); }, [loadCatalog]);
 
   const loadRuntime = useCallback(async () => {
     try {
@@ -326,17 +457,21 @@ const ReIdModelsPage: React.FC = () => {
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [activeJobIds, load, loadRuntime]);
 
-  const installDefault = async () => {
-    setInstallingDefault(true);
+  const installCatalogModel = async (id: string) => {
+    setPendingInstalls((previous) => new Set(previous).add(id));
     try {
-      const result = await installDefaultReIdModel();
+      const result = await installReIdCatalogModel(id);
       replaceBundleInState(result.bundle);
-      if (result.job) message.success(tr("默认模型任务已提交"));
+      if (result.job) message.success(tr("模型任务已提交"));
       else void loadRuntime();
-    } catch (error: any) {
-      message.error(errorText(error, tr("无法提交默认模型任务")));
+    } catch (error) {
+      message.error(errorText(error, tr("无法提交模型任务")));
     } finally {
-      setInstallingDefault(false);
+      setPendingInstalls((previous) => {
+        const next = new Set(previous);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -561,7 +696,7 @@ const ReIdModelsPage: React.FC = () => {
         extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>{tr("添加模型")}</Button>}
       />
       <ol className="reid-page__steps" aria-label={tr("使用步骤")}>
-        <li><span>1</span><div><strong>{tr("添加模型")}</strong><small>{tr("上传行人特征模型文件")}</small></div></li>
+        <li><span>1</span><div><strong>{tr("添加模型")}</strong><small>{tr("下载推荐模型或上传文件")}</small></div></li>
         <li><span>2</span><div><strong>{tr("检查可用")}</strong><small>{tr("系统会在当前设备上试运行")}</small></div></li>
         <li><span>3</span><div><strong>{tr("用于追踪")}</strong><small>{tr("在目标追踪算法中选择模型")}</small></div></li>
       </ol>
@@ -576,32 +711,18 @@ const ReIdModelsPage: React.FC = () => {
           message={tr("当前设备还没有可用的 ReID 推理环境")}
           description={tr("可以先添加模型文件，随后安装对应的推理运行时再检查。")} />
       ) : null}
-      {defaultModel && !bundles.some((bundle) => bundle.is_default) ? (
-        <Alert style={{ marginBottom: 16 }} showIcon type="info"
-          message={`${tr("系统默认模型")} · ${defaultModel.name}`}
-          description={`${defaultModel.input_size} · ${defaultModel.embedding_dimension}D · ONNX Runtime`}
-          action={(
-            <Button type="primary" icon={<CloudDownloadOutlined />} loading={installingDefault}
-              onClick={installDefault}>{tr("下载默认模型")}</Button>
-          )} />
-      ) : null}
-      {!bundles.length && !defaultModel && !loading && !loadError ? (
-        <Card className="reid-page__empty">
-          <Empty description={tr("还没有行人 ReID 模型。先添加一个模型文件。")}>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>{tr("添加第一个模型")}</Button>
-          </Empty>
-        </Card>
+      {catalogError ? <Alert style={{ marginBottom: 16 }} showIcon type="error"
+        message={tr("加载推荐模型失败")} description={catalogError}
+        action={<Button size="small" onClick={loadCatalog}>{tr("重试")}</Button>} /> : null}
+      {catalog.length ? (
+        <RecommendedModels models={catalog} bundles={bundles} runtime={runtime}
+          loadingBundles={loading} pending={pendingInstalls} onInstall={installCatalogModel} />
       ) : null}
       <Row gutter={[16, 16]}>
         {bundles.map((bundle) => {
           const readiness = runtime?.bundles.find((item) => item.bundle_id === bundle.id);
           const validationStatus = bundle.validation_status || 'unvalidated';
-          const defaultJob = bundle.is_default ? bundle.import_jobs.find((job) => job.is_default_install) : undefined;
-          const defaultImportActive = defaultJob ? isActiveImport(defaultJob) : false;
-          const canRetryDefault = bundle.is_default && bundle.enabled && !defaultImportActive && (
-            (defaultJob?.status === 'failed' && validationStatus !== 'passed') || bundle.artifacts.length === 0
-          );
-          const retryingDefaultValidation = canRetryDefault && Boolean(defaultJob?.artifact_id);
+          const catalogImportActive = bundle.import_jobs.some((job) => job.is_catalog_install && isActiveImport(job));
           const runtimeIssue = !readiness?.runtime ? readiness?.error
             : bundle.is_default && validationStatus === 'passed' ? readiness.default_error : undefined;
           const refCount = bundle.reference_count ?? 0;
@@ -633,18 +754,9 @@ const ReIdModelsPage: React.FC = () => {
                 ) : null}
               </Space>}
               extra={<Space wrap size={6}>
-                {canRetryDefault ? (
-                  <Button size="small" type="primary" loading={installingDefault} onClick={installDefault}>
-                    {defaultJob?.status === 'failed'
-                      ? (defaultJob.artifact_id ? tr("重试试运行") : tr("重试下载"))
-                      : tr("下载默认模型")}
-                  </Button>
-                ) : null}
-                {!retryingDefaultValidation ? (
-                  <Button size="small" disabled={defaultImportActive || !bundle.artifacts.some((a) => a.enabled) || !bundle.enabled}
-                    loading={validatingId === bundle.id}
-                    onClick={() => validateBundle(bundle)}>{tr("检查模型")}</Button>
-                ) : null}
+                <Button size="small" disabled={catalogImportActive || !bundle.artifacts.some((a) => a.enabled) || !bundle.enabled}
+                  loading={validatingId === bundle.id}
+                  onClick={() => validateBundle(bundle)}>{tr("检查模型")}</Button>
                 <Button size="small" tone="info" icon={<EditOutlined />} onClick={() => openEdit(bundle)}>
                   {tr("编辑")}
                 </Button>

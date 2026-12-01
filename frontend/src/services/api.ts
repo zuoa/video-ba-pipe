@@ -116,6 +116,7 @@ export interface ReIdImportJob {
   bundle_id: number;
   artifact_id: number | null;
   is_default_install: boolean;
+  is_catalog_install: boolean;
   status: 'pending' | 'running' | 'validating' | 'completed' | 'failed';
   progress: number;
   error?: string | null;
@@ -160,19 +161,31 @@ export interface ReIdRuntimeStatus {
   success: boolean;
   capabilities: {
     machine: string;
+    system?: string;
+    is_rockchip?: boolean;
+    rockchip_soc?: string | null;
+    is_jetson?: boolean;
     available_runtimes: string[];
   };
   bundles: Array<{
     bundle_id: number;
     runtime?: string;
+    artifact_id?: number;
     error?: string;
     default_runtime?: string;
     default_error?: string;
   }>;
+  catalog: Record<string, { runtime?: string; filename?: string; file_size?: number; error?: string }>;
 }
 
-export interface ReIdDefaultModel {
+export interface ReIdCatalogModel {
+  id: string;
+  contract_id: string;
   name: string;
+  profile: 'lightweight' | 'generalization' | 'transformer';
+  is_default: boolean;
+  source_url: string;
+  file_size: number;
   input_size: string;
   embedding_dimension: number;
 }
@@ -189,14 +202,18 @@ export interface ReIdValidationResult {
 }
 
 export async function getReIdModelBundles() {
-  return request<{ success: boolean; bundles: ReIdModelBundle[]; default_model: ReIdDefaultModel }>(
+  return request<{ success: boolean; bundles: ReIdModelBundle[] }>(
     '/api/reid/model-bundles',
   );
 }
 
-export async function installDefaultReIdModel() {
+export async function getReIdModelCatalog() {
+  return request<{ success: boolean; models: ReIdCatalogModel[] }>('/api/reid/model-catalog');
+}
+
+export async function installReIdCatalogModel(id: string) {
   return request<{ success: boolean; bundle: ReIdModelBundle; job: ReIdImportJob | null }>(
-    '/api/reid/default-model/install', { method: 'POST' },
+    `/api/reid/model-catalog/${encodeURIComponent(id)}/install`, { method: 'POST', timeout: 70000 },
   );
 }
 

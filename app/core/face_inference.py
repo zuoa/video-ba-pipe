@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import platform
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -19,6 +20,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
+
+from app.core.runtime_threads import resolve_ort_thread_counts
 
 
 class FaceInferenceError(RuntimeError):
@@ -30,17 +33,59 @@ _RUNNER_PLUGIN_LOCK = threading.RLock()
 _RUNNER_PLUGIN_ERRORS = []
 _RUNNER_PLUGINS_LOADED = False
 _BUILTIN_ARTIFACT_RUNTIMES = {
-    'onnxruntime', 'tensorrt', 'rknn', 'torchscript',
+    'onnxruntime', 'onnxruntime-cuda', 'onnxruntime-cann',
+    'onnxruntime-openvino', 'onnxruntime-coreml', 'onnxruntime-dml',
+    'tensorrt', 'rknn', 'torchscript',
 }
+
+ONNX_PROVIDER_BY_RUNTIME: Dict[str, List[str]] = {
+    'onnxruntime': ['CPUExecutionProvider'],
+    'onnxruntime-cuda': ['CUDAExecutionProvider', 'CPUExecutionProvider'],
+    'onnxruntime-cann': ['CANNExecutionProvider', 'CPUExecutionProvider'],
+    'onnxruntime-openvino': ['OpenVINOExecutionProvider', 'CPUExecutionProvider'],
+    'onnxruntime-coreml': ['CoreMLExecutionProvider', 'CPUExecutionProvider'],
+    'onnxruntime-dml': ['DmlExecutionProvider', 'CPUExecutionProvider'],
+    'tensorrt': ['TensorrtExecutionProvider', 'CUDAExecutionProvider', 'CPUExecutionProvider'],
+}
+
+_ONNX_RUNTIME_BY_PROVIDER: Dict[str, str] = {
+    'CPUExecutionProvider': 'onnxruntime',
+    'CUDAExecutionProvider': 'onnxruntime-cuda',
+    'CANNExecutionProvider': 'onnxruntime-cann',
+    'OpenVINOExecutionProvider': 'onnxruntime-openvino',
+    'CoreMLExecutionProvider': 'onnxruntime-coreml',
+    'DmlExecutionProvider': 'onnxruntime-dml',
+    'TensorrtExecutionProvider': 'tensorrt',
+}
+
+_DEVICE_BY_ONNX_PROVIDER: Dict[str, str] = {
+    'TensorrtExecutionProvider': 'cuda:0',
+    'CUDAExecutionProvider': 'cuda:0',
+    'CANNExecutionProvider': 'npu',
+    'OpenVINOExecutionProvider': 'openvino',
+    'CoreMLExecutionProvider': 'coreml',
+    'DmlExecutionProvider': 'dml',
+    'CPUExecutionProvider': 'cpu',
+}
+
+ONNX_PORTABLE_RUNTIMES = frozenset({
+    'onnxruntime',
+    'onnxruntime-cuda',
+    'onnxruntime-cann',
+    'onnxruntime-openvino',
+    'onnxruntime-coreml',
+    'onnxruntime-dml',
+    'tensorrt',
+})
 
 
 def register_face_runner(runtime: str, factory, *, extensions=()):
     """Register a deployment-specific runner without changing business code."""
     name = str(runtime or '').strip().lower()
     if not name or not name.replace('-', '').replace('_', '').isalnum():
-        raise ValueError('人脸推理插件名称无效')
+        raise ValueError('推理插件名称无效')
     if not callable(factory):
-        raise TypeError('人脸推理插件 factory 必须可调用')
+        raise TypeError('推理插件 factory 必须可调用')
     normalized_extensions = {
         value if str(value).startswith('.') else f'.{value}'
         for value in (extensions or ())
@@ -51,16 +96,20 @@ def register_face_runner(runtime: str, factory, *, extensions=()):
         })
 
 
+register_inference_runner = register_face_runner
+
+
 def _load_runner_plugins():
     global _RUNNER_PLUGINS_LOADED
     with _RUNNER_PLUGIN_LOCK:
         if _RUNNER_PLUGINS_LOADED:
             return list(_RUNNER_PLUGIN_ERRORS)
-        modules = [
-            value.strip()
-            for value in os.getenv('FACE_INFERENCE_PLUGIN_MODULES', '').split(',')
-            if value.strip()
-        ]
+        modules = []
+        for env_key in ('FACE_INFERENCE_PLUGIN_MODULES', 'REID_INFERENCE_PLUGIN_MODULES'):
+            for value in os.getenv(env_key, '').split(','):
+                module_name = value.strip()
+                if module_name and module_name not in modules:
+                    modules.append(module_name)
         for module_name in modules:
             try:
                 importlib.import_module(module_name)
@@ -82,11 +131,10 @@ def _host_available_face_backends(capabilities: Dict[str, Any]) -> List[str]:
     """Return execution backends that the current host can actually start."""
     available = set()
     providers = set(capabilities.get('onnx_providers') or [])
-    if 'CPUExecutionProvider' in providers:
-        available.add('onnxruntime')
-    if 'CUDAExecutionProvider' in providers:
-        available.add('onnxruntime-cuda')
-    if 'TensorrtExecutionProvider' in providers:
+    for provider_name, runtime_name in _ONNX_RUNTIME_BY_PROVIDER.items():
+        if provider_name in providers:
+            available.add(runtime_name)
+    if capabilities.get('tensorrt_native_available'):
         available.add('tensorrt')
     if capabilities.get('is_rockchip') and capabilities.get('rknn_available'):
         available.add('rknn')
@@ -115,7 +163,12 @@ def face_runtime_extensions(runtime: str):
     name = str(runtime or '').strip().lower()
     builtin = {
         'onnxruntime': {'.onnx'},
-        'tensorrt': {'.onnx'},
+        'onnxruntime-cuda': {'.onnx'},
+        'onnxruntime-cann': {'.onnx'},
+        'onnxruntime-openvino': {'.onnx'},
+        'onnxruntime-coreml': {'.onnx'},
+        'onnxruntime-dml': {'.onnx'},
+        'tensorrt': {'.onnx', '.engine', '.plan'},
         'rknn': {'.rknn'},
         'torchscript': {'.pt', '.pth'},
     }
@@ -281,15 +334,388 @@ class OnnxRunner(ModelRunner):
         requested = metadata.get('providers')
         if not requested:
             requested = _preferred_onnx_providers(ort.get_available_providers())
-        self.session = ort.InferenceSession(path, providers=list(requested))
+        requested_list = list(requested)
+        cpu_only = all(str(p) == 'CPUExecutionProvider' for p in requested_list)
+        session_kwargs: Dict[str, Any] = {'providers': requested_list}
+        if hasattr(ort, 'SessionOptions'):
+            sess_options = ort.SessionOptions()
+            intra, inter = resolve_ort_thread_counts(metadata, cpu_only=cpu_only)
+            sess_options.intra_op_num_threads = intra
+            sess_options.inter_op_num_threads = inter
+            if hasattr(ort, 'ExecutionMode'):
+                sess_options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+            if hasattr(ort, 'GraphOptimizationLevel'):
+                sess_options.graph_optimization_level = (
+                    ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                )
+            session_kwargs['sess_options'] = sess_options
+        self.session = ort.InferenceSession(path, **session_kwargs)
         self.input_name = metadata.get('input_name') or self.session.get_inputs()[0].name
-        self.providers = self.session.get_providers()
+        self.providers = list(self.session.get_providers())
+        self.device = next(
+            (
+                _DEVICE_BY_ONNX_PROVIDER[provider]
+                for provider in self.providers
+                if provider in _DEVICE_BY_ONNX_PROVIDER
+            ),
+            'cpu',
+        )
 
     def infer(self, tensor: np.ndarray) -> List[np.ndarray]:
         return [np.asarray(item) for item in self.session.run(None, {self.input_name: tensor})]
 
     def close(self):
         self.session = None
+
+
+class NativeTensorRtRunner(ModelRunner):
+    """Native TensorRT runner backed by torch.cuda buffers (no pycuda needed).
+
+    Supports both pre-built ``.engine``/``.plan`` files and portable ``.onnx``
+    models compiled once and cached atomically on disk per GPU/TensorRT version.
+    """
+
+    runtime = 'tensorrt'
+
+    def __init__(self, path: str, metadata: Dict[str, Any]):
+        try:
+            import tensorrt as trt
+        except Exception as exc:
+            raise FaceInferenceError(f'TensorRT 不可用: {exc}') from exc
+        try:
+            import torch
+        except Exception as exc:
+            raise FaceInferenceError(f'PyTorch CUDA 不可用（Native TensorRT 依赖）: {exc}') from exc
+        if not torch.cuda.is_available():
+            raise FaceInferenceError('当前环境 CUDA 不可用，无法启动 TensorRT')
+
+        self.trt = trt
+        self.torch = torch
+        self.device = 'cuda:0'
+        self._lock = threading.RLock()
+        self._trt_logger = trt.Logger(trt.Logger.WARNING)
+        self._runtime = trt.Runtime(self._trt_logger)
+        self.engine = self._load_or_build_engine(path, metadata)
+        self.context = self.engine.create_execution_context()
+        if self.context is None:
+            raise FaceInferenceError('TensorRT 创建执行上下文失败')
+
+        self.input_names: List[str] = []
+        self.output_names: List[str] = []
+        for idx in range(int(self.engine.num_io_tensors)):
+            name = self.engine.get_tensor_name(idx)
+            mode = self.engine.get_tensor_mode(name)
+            if mode == trt.TensorIOMode.INPUT:
+                self.input_names.append(name)
+            else:
+                self.output_names.append(name)
+        if not self.input_names or not self.output_names:
+            raise FaceInferenceError('TensorRT 引擎缺少输入或输出张量')
+        self.input_name = metadata.get('input_name') or self.input_names[0]
+        self._engine_input_shape = tuple(int(d) for d in self.engine.get_tensor_shape(self.input_name))
+        self._has_dynamic_input = any(d < 0 for d in self._engine_input_shape)
+        self._stream = (
+            torch.cuda.Stream(device=self.device)
+            if hasattr(torch.cuda, 'Stream')
+            else torch.cuda.current_stream()
+        )
+
+    @staticmethod
+    def _resolve_cache_dir(path: str) -> str:
+        override = (os.getenv('TENSORRT_CACHE_DIR') or '').strip()
+        candidates = [
+            override,
+            os.path.join(os.path.dirname(os.path.abspath(path)), '.trt_cache'),
+            os.path.join(tempfile.gettempdir(), 'video_ba_pipe_trt_cache'),
+        ]
+        for directory in candidates:
+            if not directory:
+                continue
+            try:
+                os.makedirs(directory, exist_ok=True)
+                return directory
+            except OSError:
+                continue
+        return tempfile.gettempdir()
+
+    @staticmethod
+    def _resolve_spatial_dims(metadata: Dict[str, Any]) -> Tuple[int, int]:
+        height = metadata.get('input_height')
+        width = metadata.get('input_width')
+        if height and width:
+            return int(height), int(width)
+        size = str(metadata.get('input_size') or '').lower().replace(' ', '')
+        if 'x' in size:
+            parts = size.split('x', 1)
+            if all(part.isdigit() for part in parts):
+                return int(parts[0]), int(parts[1])
+        w, h = _parse_shape(metadata.get('input_shape'), (320, 320))
+        return int(h), int(w)
+
+    def _cache_key(
+        self,
+        path: str,
+        metadata: Dict[str, Any],
+        fp16: bool,
+        max_batch: int,
+        opt_batch: int,
+        opt_level: int,
+    ) -> str:
+        artifact_sha = str(metadata.get('artifact_sha256') or '').lower()
+        if not artifact_sha:
+            digest = hashlib.sha256()
+            with open(path, 'rb') as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            artifact_sha = digest.hexdigest()
+        gpu_name = ''
+        compute_cap = ''
+        try:
+            gpu_name = str(self.torch.cuda.get_device_name(0))
+            major, minor = self.torch.cuda.get_device_capability(0)
+            compute_cap = f'{major}.{minor}'
+        except Exception:
+            pass
+        payload = json.dumps({
+            'sha256': artifact_sha,
+            'trt': getattr(self.trt, '__version__', 'unknown'),
+            'gpu': gpu_name,
+            'cc': compute_cap,
+            'fp16': bool(fp16),
+            'opt_level': int(opt_level),
+            'max_batch': int(max_batch),
+            'opt_batch': int(opt_batch),
+            'input_size': metadata.get('input_size'),
+            'input_shape': metadata.get('input_shape'),
+        }, sort_keys=True)
+        return hashlib.sha256(payload.encode('utf-8')).hexdigest()[:16]
+
+    def _load_or_build_engine(self, path: str, metadata: Dict[str, Any]):
+        trt = self.trt
+        lower_path = path.lower()
+        if lower_path.endswith(('.engine', '.plan')):
+            with open(path, 'rb') as handle:
+                plan_bytes = handle.read()
+            engine = self._runtime.deserialize_cuda_engine(plan_bytes)
+            if engine is None:
+                raise FaceInferenceError(f'无法反序列化 TensorRT 引擎: {path}')
+            return engine
+
+        fp16_env = os.getenv('TENSORRT_FP16', 'true').strip().lower() not in ('0', 'false', 'no')
+        want_fp16 = bool(metadata.get('fp16', True)) and fp16_env
+        opt_level = min(
+            5,
+            max(
+                0,
+                int(
+                    metadata.get('trt_builder_opt_level')
+                    if metadata.get('trt_builder_opt_level') is not None
+                    else os.getenv('TENSORRT_BUILDER_OPT_LEVEL', '1')
+                ),
+            ),
+        )
+        max_batch = max(1, int(metadata.get('batch_size') or 16))
+        opt_batch = min(max_batch, max(1, int(metadata.get('trt_opt_batch_size') or min(4, max_batch))))
+
+        cache_dir = self._resolve_cache_dir(path)
+        stem = os.path.splitext(os.path.basename(path))[0]
+        cache_key = self._cache_key(path, metadata, want_fp16, max_batch, opt_batch, opt_level)
+        cache_path = os.path.join(cache_dir, f'{stem}.{cache_key}.engine')
+
+        if os.path.isfile(cache_path):
+            try:
+                with open(cache_path, 'rb') as handle:
+                    cached_bytes = handle.read()
+                engine = self._runtime.deserialize_cuda_engine(cached_bytes)
+                if engine is not None:
+                    return engine
+            except Exception:
+                pass
+            try:
+                os.unlink(cache_path)
+            except OSError:
+                pass
+
+        builder = trt.Builder(self._trt_logger)
+        network_flags = 1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH)
+        network = builder.create_network(network_flags)
+        parser = trt.OnnxParser(network, self._trt_logger)
+        if not parser.parse_from_file(path):
+            errors = [str(parser.get_error(i)) for i in range(int(parser.num_errors))]
+            raise FaceInferenceError(f'TensorRT 解析 ONNX 失败: {"; ".join(errors)}')
+
+        config = builder.create_builder_config()
+        workspace_mb = max(
+            64,
+            int(metadata.get('trt_workspace_mb') or os.getenv('TENSORRT_WORKSPACE_MB') or 256),
+        )
+        if hasattr(config, 'set_memory_pool_limit') and hasattr(trt, 'MemoryPoolType'):
+            config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, workspace_mb * 1024 * 1024)
+        if hasattr(config, 'builder_optimization_level'):
+            config.builder_optimization_level = opt_level
+        if hasattr(config, 'avg_timing_iterations'):
+            config.avg_timing_iterations = 1
+        if want_fp16 and getattr(builder, 'platform_has_fast_fp16', False):
+            config.set_flag(trt.BuilderFlag.FP16)
+
+        has_dynamic = False
+        profile = None
+        default_h, default_w = self._resolve_spatial_dims(metadata)
+        for idx in range(int(network.num_inputs)):
+            inp = network.get_input(idx)
+            dims = [int(d) for d in inp.shape]
+            if any(d < 0 for d in dims):
+                if profile is None:
+                    profile = builder.create_optimization_profile()
+                has_dynamic = True
+                min_dims = list(dims)
+                opt_dims = list(dims)
+                max_dims = list(dims)
+                if dims[0] < 0:
+                    min_dims[0] = 1
+                    opt_dims[0] = opt_batch
+                    max_dims[0] = max_batch
+                for dim_idx in range(1, len(dims)):
+                    if dims[dim_idx] < 0:
+                        fallback = default_h if dim_idx == len(dims) - 2 else default_w
+                        min_dims[dim_idx] = fallback
+                        opt_dims[dim_idx] = fallback
+                        max_dims[dim_idx] = fallback
+                profile.set_shape(inp.name, tuple(min_dims), tuple(opt_dims), tuple(max_dims))
+        if has_dynamic and profile is not None:
+            config.add_optimization_profile(profile)
+
+        serialized = builder.build_serialized_network(network, config)
+        if serialized is None:
+            raise FaceInferenceError(f'TensorRT 构建序列化引擎失败: {path}')
+        plan_bytes = bytes(serialized)
+
+        tmp_path = f'{cache_path}.tmp.{os.getpid()}.{threading.get_ident()}'
+        try:
+            with open(tmp_path, 'wb') as handle:
+                handle.write(plan_bytes)
+            os.replace(tmp_path, cache_path)
+        except OSError:
+            try:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+
+        engine = self._runtime.deserialize_cuda_engine(plan_bytes)
+        if engine is None:
+            raise FaceInferenceError('TensorRT 反序列化新建引擎失败')
+        return engine
+
+    def _trt_dtype_to_torch(self, dtype):
+        trt = self.trt
+        torch = self.torch
+        mapping = {
+            trt.DataType.FLOAT: torch.float32,
+            trt.DataType.HALF: torch.float16,
+            trt.DataType.INT32: torch.int32,
+            trt.DataType.INT8: torch.int8,
+            trt.DataType.UINT8: torch.uint8,
+            trt.DataType.BOOL: torch.bool,
+        }
+        if hasattr(trt.DataType, 'INT64'):
+            mapping[trt.DataType.INT64] = torch.int64
+        return mapping.get(dtype, torch.float32)
+
+    def _trt_dtype_to_numpy(self, dtype):
+        if hasattr(self.trt, 'nptype'):
+            try:
+                return self.trt.nptype(dtype)
+            except Exception:
+                pass
+        trt = self.trt
+        mapping = {
+            trt.DataType.FLOAT: np.float32,
+            trt.DataType.HALF: np.float16,
+            trt.DataType.INT32: np.int32,
+            trt.DataType.INT8: np.int8,
+            trt.DataType.UINT8: np.uint8,
+            trt.DataType.BOOL: np.bool_,
+        }
+        if hasattr(trt.DataType, 'INT64'):
+            mapping[trt.DataType.INT64] = np.int64
+        return mapping.get(dtype, np.float32)
+
+    def infer(self, tensor: np.ndarray) -> List[np.ndarray]:
+        with self._lock:
+            arr = np.ascontiguousarray(tensor)
+            actual_batch = int(arr.shape[0]) if arr.ndim > 0 else 1
+            padded = False
+            if (
+                not self._has_dynamic_input
+                and len(self._engine_input_shape) >= 1
+                and self._engine_input_shape[0] > 0
+                and actual_batch < self._engine_input_shape[0]
+            ):
+                pad_count = self._engine_input_shape[0] - actual_batch
+                pad_tail = np.repeat(arr[-1:], pad_count, axis=0)
+                arr = np.ascontiguousarray(np.concatenate([arr, pad_tail], axis=0))
+                padded = True
+
+            input_shape = arr.shape
+            if self._has_dynamic_input:
+                if not self.context.set_input_shape(self.input_name, input_shape):
+                    raise FaceInferenceError(
+                        f'TensorRT 拒绝输入 {self.input_name} 的形状 {input_shape}'
+                    )
+            elif input_shape != self._engine_input_shape:
+                raise FaceInferenceError(
+                    f'TensorRT 输入 {self.input_name} 的形状不匹配: '
+                    f'期望 {self._engine_input_shape}，实际 {input_shape}'
+                )
+
+            expected_np_dtype = self._trt_dtype_to_numpy(
+                self.engine.get_tensor_dtype(self.input_name)
+            )
+            if arr.dtype != expected_np_dtype:
+                arr = np.ascontiguousarray(arr.astype(expected_np_dtype, copy=False))
+
+            stream = self._stream or self.torch.cuda.current_stream()
+            stream_ctx = (
+                self.torch.cuda.stream(stream)
+                if hasattr(self.torch.cuda, 'stream')
+                else None
+            )
+            if stream_ctx is not None:
+                stream_ctx.__enter__()
+            try:
+                input_gpu = self.torch.from_numpy(arr).to(device=self.device).contiguous()
+                self.context.set_tensor_address(self.input_name, int(input_gpu.data_ptr()))
+
+                output_tensors = []
+                for name in self.output_names:
+                    out_shape = tuple(int(d) for d in self.context.get_tensor_shape(name))
+                    out_dtype = self._trt_dtype_to_torch(self.engine.get_tensor_dtype(name))
+                    out_gpu = self.torch.empty(out_shape, dtype=out_dtype, device=self.device)
+                    self.context.set_tensor_address(name, int(out_gpu.data_ptr()))
+                    output_tensors.append(out_gpu)
+
+                ok = self.context.execute_async_v3(stream_handle=int(stream.cuda_stream))
+                if not ok:
+                    raise FaceInferenceError('TensorRT 推理执行失败')
+                stream.synchronize()
+            finally:
+                if stream_ctx is not None:
+                    stream_ctx.__exit__(None, None, None)
+
+            results = []
+            for out_gpu in output_tensors:
+                host = out_gpu.detach().cpu().numpy()
+                if padded and host.ndim > 0 and host.shape[0] >= actual_batch:
+                    host = np.ascontiguousarray(host[:actual_batch])
+                results.append(host)
+            return results
+
+    def close(self):
+        with self._lock:
+            self.context = None
+            self.engine = None
+            self._runtime = None
 
 
 class RknnRunner(ModelRunner):
@@ -301,17 +727,27 @@ class RknnRunner(ModelRunner):
             from rknnlite.api import RKNNLite
         except Exception as exc:
             raise FaceInferenceError(f'RKNNLite 不可用: {exc}') from exc
+        self.device = 'npu'
         self.model = RKNNLite()
         result = self.model.load_rknn(path)
         if result != 0:
             raise FaceInferenceError(f'RKNN 模型加载失败: code={result}')
-        core_mask = str(metadata.get('core_mask') or 'auto').lower()
+        core_mask = str(
+            metadata.get('core_mask') or os.getenv('RKNN_CORE_MASK') or 'auto'
+        ).strip().lower()
         mask_map = {
             'auto': RKNNLite.NPU_CORE_AUTO,
             'core_0': RKNNLite.NPU_CORE_0,
             'core_1': RKNNLite.NPU_CORE_1,
             'core_2': RKNNLite.NPU_CORE_2,
         }
+        for key, attr in (
+            ('core_0_1', 'NPU_CORE_0_1'),
+            ('core_0_1_2', 'NPU_CORE_0_1_2'),
+            ('all', 'NPU_CORE_ALL'),
+        ):
+            if hasattr(RKNNLite, attr):
+                mask_map[key] = getattr(RKNNLite, attr)
         result = self.model.init_runtime(core_mask=mask_map.get(core_mask, RKNNLite.NPU_CORE_AUTO))
         if result != 0:
             self.model.release()
@@ -337,9 +773,15 @@ class TorchScriptRunner(ModelRunner):
         except Exception as exc:
             raise FaceInferenceError(f'PyTorch 不可用: {exc}') from exc
         requested = str(metadata.get('device') or 'auto').lower()
-        self.device = 'cuda' if requested == 'auto' and torch.cuda.is_available() else requested
-        if self.device == 'auto':
-            self.device = 'cpu'
+        if requested == 'auto':
+            if torch.cuda.is_available():
+                self.device = 'cuda'
+            elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+                self.device = 'mps'
+            else:
+                self.device = 'cpu'
+        else:
+            self.device = requested
         self.torch = torch
         self.model = torch.jit.load(path, map_location=self.device).eval()
 
@@ -360,10 +802,22 @@ def _preferred_onnx_providers(available: Iterable[str]) -> List[str]:
     preferred = [
         'TensorrtExecutionProvider',
         'CUDAExecutionProvider',
+        'CANNExecutionProvider',
+        'OpenVINOExecutionProvider',
+        'CoreMLExecutionProvider',
+        'DmlExecutionProvider',
         'CPUExecutionProvider',
     ]
     selected = [provider for provider in preferred if provider in available_set]
     return selected or list(available)
+
+
+def _ort_has_provider(provider_name: str) -> bool:
+    try:
+        import onnxruntime as ort
+        return provider_name in set(ort.get_available_providers())
+    except Exception:
+        return False
 
 
 def create_runner(path: str, runtime: str, metadata: Optional[Dict[str, Any]] = None) -> ModelRunner:
@@ -374,15 +828,29 @@ def create_runner(path: str, runtime: str, metadata: Optional[Dict[str, Any]] = 
         plugin = _RUNNER_PLUGINS.get(runtime_name)
     if plugin is not None:
         return plugin[0](path, metadata)
-    if runtime_name in {'onnx', 'onnxruntime', 'onnxruntime-cuda', 'tensorrt'}:
-        if runtime_name == 'tensorrt' and 'providers' not in metadata:
-            metadata['providers'] = ['TensorrtExecutionProvider', 'CUDAExecutionProvider']
+    if runtime_name == 'tensorrt':
+        trt_mode = str(metadata.get('tensorrt_backend') or '').strip().lower()
+        is_serialized_engine = str(path or '').lower().endswith(('.engine', '.plan'))
+        if (
+            is_serialized_engine
+            or trt_mode == 'native'
+            or (trt_mode != 'onnxruntime' and not _ort_has_provider('TensorrtExecutionProvider'))
+        ):
+            return NativeTensorRtRunner(path, metadata)
+        if 'providers' not in metadata:
+            metadata['providers'] = list(ONNX_PROVIDER_BY_RUNTIME['tensorrt'])
+        return OnnxRunner(path, metadata)
+    if runtime_name == 'onnx':
+        runtime_name = 'onnxruntime'
+    if runtime_name in ONNX_PROVIDER_BY_RUNTIME:
+        if 'providers' not in metadata:
+            metadata['providers'] = list(ONNX_PROVIDER_BY_RUNTIME[runtime_name])
         return OnnxRunner(path, metadata)
     if runtime_name in {'rknn', 'rknnlite'}:
         return RknnRunner(path, metadata)
     if runtime_name in {'torch', 'torchscript', 'pytorch'}:
         return TorchScriptRunner(path, metadata)
-    raise FaceInferenceError(f'不支持的人脸推理后端: {runtime}')
+    raise FaceInferenceError(f'不支持的推理后端: {runtime}')
 
 
 def _verified_artifact(bundle, artifact, role: str, selected_backend: str):
@@ -412,13 +880,10 @@ def _verified_artifact(bundle, artifact, role: str, selected_backend: str):
     if not any(key in preprocess for key in ('common', 'detection', 'embedding')):
         metadata.update(preprocess)
     metadata.update(dict(artifact.metadata or {}))
-    if 'providers' not in metadata:
-        if selected_backend == 'onnxruntime':
-            metadata['providers'] = ['CPUExecutionProvider']
-        elif selected_backend == 'onnxruntime-cuda':
-            metadata['providers'] = [
-                'CUDAExecutionProvider', 'CPUExecutionProvider'
-            ]
+    metadata.setdefault('artifact_sha256', digest.hexdigest())
+    if 'providers' not in metadata and selected_backend in ONNX_PROVIDER_BY_RUNTIME:
+        if selected_backend != 'tensorrt' or _ort_has_provider('TensorrtExecutionProvider'):
+            metadata['providers'] = list(ONNX_PROVIDER_BY_RUNTIME[selected_backend])
     return type('VerifiedFaceArtifact', (), {
         'file_path': path,
         'runtime': selected_backend,
@@ -708,9 +1173,17 @@ def runtime_capabilities() -> Dict[str, Any]:
         torch_cuda = bool(torch.cuda.is_available())
     except Exception:
         pass
+    tensorrt_native_available = False
+    if torch_cuda:
+        try:
+            import tensorrt as trt
+            tensorrt_native_available = hasattr(trt, 'Builder') and hasattr(trt, 'Runtime')
+        except Exception:
+            pass
     plugin_runtimes, plugin_errors = supported_face_runtimes()
     capabilities = {
         'machine': machine,
+        'system': platform.system(),
         'compatible': compatible,
         'is_rockchip': is_rockchip,
         'is_jetson': is_jetson,
@@ -718,14 +1191,22 @@ def runtime_capabilities() -> Dict[str, Any]:
         'rknn_available': rknn_available,
         'torch_available': torch_available,
         'torch_cuda_available': torch_cuda,
+        'tensorrt_native_available': tensorrt_native_available,
         'supported_runtimes': plugin_runtimes,
         'plugin_errors': plugin_errors,
     }
     available = _host_available_face_backends(capabilities)
+    custom_plugins = sorted(rt for rt in available if rt not in _BUILTIN_ARTIFACT_RUNTIMES)
     preferred = next((backend for backend in (
         'rknn' if is_rockchip else None,
+        'onnxruntime-cann',
         'tensorrt' if is_jetson else None,
+        'tensorrt',
         'onnxruntime-cuda',
+        'onnxruntime-openvino',
+        'onnxruntime-coreml',
+        'onnxruntime-dml',
+        *custom_plugins,
         'onnxruntime',
         'torchscript',
         *available,
@@ -758,9 +1239,6 @@ def select_bundle_artifacts(
         'rknnlite': 'rknn',
         'torch': 'torchscript',
     }.get(requested, requested)
-    aliases = {
-        'onnxruntime-cuda': 'onnxruntime',
-    }
     artifacts = [item for item in bundle.artifacts if item.enabled]
     available_backends = set(
         capabilities.get('available_runtimes')
@@ -768,11 +1246,17 @@ def select_bundle_artifacts(
     )
 
     if requested == 'auto':
+        custom_plugins = sorted(rt for rt in available_backends if rt not in _BUILTIN_ARTIFACT_RUNTIMES)
         runtime_order = [
             capabilities.get('preferred_backend'),
             'rknn',
+            'onnxruntime-cann',
             'tensorrt',
             'onnxruntime-cuda',
+            'onnxruntime-openvino',
+            'onnxruntime-coreml',
+            'onnxruntime-dml',
+            *custom_plugins,
             'onnxruntime',
             'torchscript',
             *sorted(available_backends),
@@ -802,10 +1286,7 @@ def select_bundle_artifacts(
             return -1
         device = str(artifact.device or 'any').lower()
         generic = {'any', 'all', '*'}
-        builtin_runtimes = {
-            'rknn', 'tensorrt', 'torchscript',
-            'onnxruntime-cuda', 'onnxruntime', 'onnx',
-        }
+        builtin_runtimes = _BUILTIN_ARTIFACT_RUNTIMES | {'onnx'}
         if runtime_name not in builtin_runtimes:
             return (
                 (4 if architecture not in {'any', 'all', '*'} else 0)
@@ -813,6 +1294,14 @@ def select_bundle_artifacts(
             )
         if runtime_name == 'rknn':
             wanted = {'rk3588', 'rockchip', 'npu'}
+        elif runtime_name == 'onnxruntime-cann':
+            wanted = {'npu', 'ascend', 'cann'}
+        elif runtime_name == 'onnxruntime-openvino':
+            wanted = {'npu', 'openvino', 'intel', 'gpu', 'cpu'}
+        elif runtime_name == 'onnxruntime-coreml':
+            wanted = {'npu', 'ane', 'coreml', 'apple', 'mps', 'gpu'}
+        elif runtime_name == 'onnxruntime-dml':
+            wanted = {'dml', 'directml', 'gpu', 'npu'}
         elif capabilities['is_jetson'] and runtime_name in {
             'tensorrt', 'torchscript', 'onnxruntime-cuda'
         }:
@@ -829,19 +1318,26 @@ def select_bundle_artifacts(
             wanted = {'cpu'}
         if device not in wanted | generic:
             return -1
-        return (
+        score = (
             (4 if architecture not in {'any', 'all', '*'} else 0)
             + (2 if device not in generic else 0)
         )
+        if str(artifact.runtime).lower() == runtime_name:
+            score += 8
+        return score
 
     for runtime_name in runtime_order:
-        stored_runtime = aliases.get(runtime_name, runtime_name)
+        stored_runtimes = (
+            (runtime_name, 'onnxruntime')
+            if runtime_name in ONNX_PORTABLE_RUNTIMES and runtime_name != 'onnxruntime'
+            else (runtime_name,)
+        )
         selected = {}
         for role in ('detection', 'embedding'):
             candidates = [
                 (artifact_score(item, runtime_name), item)
                 for item in artifacts
-                if item.role == role and item.runtime == stored_runtime
+                if item.role == role and str(item.runtime).lower() in stored_runtimes
             ]
             candidates = [
                 item
@@ -919,6 +1415,11 @@ class FaceWorkerBackend:
         self.pipeline = FacePipeline(bundle, backend)
         self.config = dict(config or {})
         self.model = self.pipeline
+        self.device = (
+            getattr(getattr(self.pipeline.embedder, 'runner', None), 'device', None)
+            or getattr(getattr(self.pipeline.detector, 'runner', None), 'device', None)
+            or self.pipeline.backend
+        )
 
     def infer(self, frame: np.ndarray):
         started = time.monotonic()

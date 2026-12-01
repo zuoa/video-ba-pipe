@@ -471,6 +471,58 @@ def test_runtime_explains_unavailable_worker(reid_api, monkeypatch):
     assert response.get_json()['error'] == '推理 Worker 不可用'
 
 
+def test_recommended_catalog_installs_only_native_artifacts_on_rockchip(reid_api, monkeypatch):
+    client, headers = reid_api
+    capabilities = {
+        'machine': 'aarch64',
+        'compatible': 'vendor,board rockchip,rk3588s',
+        'is_rockchip': True,
+        'available_runtimes': ['rknn', 'onnxruntime'],
+        'preferred_backend': 'rknn',
+    }
+    monkeypatch.setattr(reid, 'fetch_runtime_capabilities', lambda: ({'face': capabilities}, 200))
+    monkeypatch.setattr(reid, '_ensure_import_worker', lambda _job_id: None)
+
+    models = client.get('/api/reid/model-catalog', headers=headers).get_json()['models']
+    by_profile = {model['profile']: model['id'] for model in models}
+    status = client.get('/api/reid/runtime', headers=headers).get_json()
+    assert status['capabilities']['rockchip_soc'] == 'rk3588'
+    for profile in ('lightweight', 'generalization'):
+        match = status['catalog'][by_profile[profile]]
+        assert match['runtime'] == 'rknn'
+        assert match['filename'].endswith('.rknn')
+
+    def install(profile):
+        return client.post(f"/api/reid/model-catalog/{by_profile[profile]}/install", headers=headers)
+
+    assert install('transformer').status_code == 409
+    capabilities['compatible'] = 'vendor,board rockchip,rk3568'
+    assert install('generalization').status_code == 409
+    assert ReIdModelBundle.select().count() == 0
+    capabilities['compatible'] = 'vendor,board rockchip,rk3588s'
+
+    response = install('generalization')
+    assert response.status_code == 202
+    job = response.get_json()['job']
+    assert install('generalization').get_json()['job']['id'] == job['id']
+    assert ReIdModelImportJob.get_by_id(job['id']).source['type'] == 'bundled'
+
+    def validate(payload):
+        artifact = ReIdModelArtifact.get_by_id(payload['artifact_id'])
+        assert artifact.bundle_id == payload['bundle_id']
+        assert (artifact.runtime, artifact.architecture, artifact.device) == ('rknn', 'arm64', 'rk3588')
+        return {
+            'ready': True, 'runtime': 'rknn', 'artifact_id': artifact.id,
+            'artifact_hash': artifact.artifact_sha256, 'embedding_dimension': 512,
+        }, 200
+
+    monkeypatch.setattr(reid, 'submit_algorithm_test', validate)
+    reid._run_import(job['id'])
+    assert ReIdModelImportJob.get_by_id(job['id']).status == 'completed'
+    assert ReIdModelArtifact.get().validation_status == 'passed'
+    assert install('generalization').status_code == 200
+
+
 def test_validate_persists_artifact_status_and_artifact_crud(reid_api, monkeypatch):
     client, headers = reid_api
     bundle = _create_bundle(client, headers)

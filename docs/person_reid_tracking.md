@@ -11,15 +11,25 @@
 | x86 CPU | ONNX Runtime CPU `.onnx` |
 | x86 NVIDIA | ONNX Runtime CUDA / TensorRT EP `.onnx` |
 | Jetson | TensorRT EP `.onnx` 或 TorchScript CUDA `.pt` |
-| RK3588 | RKNNLite INT8 `.rknn` |
+| RK3588 / RK3588S | RKNNLite `.rknn` |
 
 在“行人 ReID”管理页点击“添加模型”，填写名称并上传行人 ReID 特征模型文件。支持 `.onnx`、TorchScript `.pt`/`.pth` 和 `.rknn`，文件格式决定默认推理方式；普通目标检测模型以及未导出为 TorchScript 的 `.pth` 权重不能直接使用。模型契约编号由系统生成。页面默认按 256×128 输入、512 维输出和 ImageNet 标准化配置；若模型说明不同，在“高级设置”中填写实际输入尺寸、输出维度和预处理方式。上传后系统会在推理 Worker 中试运行，检查结果显示在模型卡片中。
 
-也可以从 Hugging Face 下载；生产下载必须填写固定 revision 和 SHA-256，可通过 `HF_USE_MIRROR`、`HF_MIRROR_ENDPOINT` 使用国内镜像。精选目录由 `REID_MODEL_CATALOG_PATH` 指向的 JSON 数组提供，条目与自定义下载使用相同字段。同一模型包如需添加其他设备的文件，点击卡片上的“添加设备版本”，并确保所有文件由同一个源模型导出，输入、输出与预处理相同。
+## 推荐模型
 
-点击“下载默认模型”可从 Hugging Face 后台安装预置的 [OSNet x0.25 (MSMT17) ONNX](https://huggingface.co/anriha/osnet_x0_25_msmt17)。该文件固定使用 16 张输入的批次，推理器会补齐较短批次。下载使用服务端镜像配置和固定版本。文件通过 SHA-256 校验后，系统自动在推理 Worker 中试运行。下载失败可以重试。若试运行失败，可以点击“重试试运行”，系统会复用已校验的文件。
+在“行人 ReID → 推荐模型”中选定一个模型。页面根据实际推理 Worker 的芯片、架构和运行时显示可用制品。
 
-管理页显示各模型包的平台匹配情况和后台下载状态。上传文件后会自动检查。自定义 Hugging Face 下载完成后，可在卡片上点击“检查模型”，由推理 Worker 加载文件并校验 embedding 维度。
+| 模型 | 用途 | ONNX CPU / CUDA | RK3588 / RK3588S |
+| --- | --- | --- | --- |
+| [OSNet x0.25 (MSMT17)](https://huggingface.co/anriha/osnet_x0_25_msmt17) | 轻量、适合多路视频，系统默认 | FP32 | RKNN FP16 |
+| [OSNet-AIN x1.0 (MSMT17)](https://huggingface.co/mprib/osnet-ain-x1-0-msmt17-onnx) | 通用外观匹配，适合在光照变化场景评估 | FP32 | RKNN FP16 |
+| [CLIP-ReID ViT-B/16 (Market-1501)](https://huggingface.co/occurra/person_vit_clip_reid) | 大型 Transformer，适合有 GPU 的部署做对比 | FP32 | 暂无 RKNN 制品 |
+
+ONNX 制品来自固定版本的 Hugging Face 仓库，可通过 `HF_USE_MIRROR` 和 `HF_MIRROR_ENDPOINT` 使用镜像。RK3588 原生制品随应用打包，由同一份 ONNX 权重经 Rockchip RKNN-Toolkit2 2.3.2 编译为 FP16。Rockchip Worker 的推荐目录只允许安装匹配芯片的 RKNN 制品。两种格式均校验 SHA-256，然后在当前 Worker 试运行。试运行失败后可重试并复用已校验的文件。
+
+两个 OSNet RKNN 制品均使用 batch 1、NHWC 输入，标准化由应用执行。默认 OSNet 的 ONNX 制品仍固定为 batch 16，推理器会补齐较短批次。可在 Linux 编译主机用 `PYTHONPATH=. python scripts/export_reid_rknn.py <原始 ONNX> <输出 RKNN>` 重新编译。
+
+自定义 Hugging Face 下载需填写固定 revision 和 SHA-256。服务端可通过 `REID_MODEL_CATALOG_PATH` 为自定义导入 API 提供目录。下载完成后可在卡片上点击“检查模型”。同一模型包如需补充制品，点击“添加设备版本”，并使用同源权重及相同的输入、输出和预处理。
 
 建议从 `OSNet-x0.25 / 256×128 / 512D` 开始做便携性验证，但第三方权重必须先完成许可证审核。ONNX 为参考输出；FP16 制品与参考 embedding 的余弦一致度应不低于 0.995，RKNN INT8 不低于 0.98，黄金集 Top-1 排名一致率不低于 99%。
 

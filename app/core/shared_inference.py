@@ -372,6 +372,13 @@ def _model_worker_main(
         # assigned physical GPU then becomes the worker's private cuda:0.
         os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu_assignment["gpu_uuid"])
     os.environ["SHARED_INFERENCE_WORKER"] = "true"
+    from app.core.runtime_threads import (
+        apply_worker_thread_defaults,
+        configure_opencv_threads,
+    )
+
+    apply_worker_thread_defaults()
+    configure_opencv_threads()
     startup_started_at = time.monotonic()
     try:
         model_info = {
@@ -1584,7 +1591,10 @@ class SharedInferenceServiceController:
         return self.process is not None and self.process.poll() is None
 
     def _service_environment(self) -> Dict[str, str]:
+        from app.core.runtime_threads import apply_worker_thread_defaults
+
         environment = os.environ.copy()
+        apply_worker_thread_defaults(environment)
         environment.update({
             "SHARED_INFERENCE_ENABLED": "true",
             "SHARED_INFERENCE_SOCKET_PATH": self.socket_path,

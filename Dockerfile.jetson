@@ -12,6 +12,11 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PIP_CONSTRAINT=/etc/pip/constraint.txt \
     NVIDIA_VISIBLE_DEVICES=all \
     NVIDIA_DRIVER_CAPABILITIES=all \
+    OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1 \
+    NUMEXPR_NUM_THREADS=1 \
+    OPENCV_NUM_THREADS=1 \
     TZ=Asia/Shanghai
 
 WORKDIR /app

@@ -401,6 +401,9 @@ def execute_algorithm_test_job(job: Dict[str, Any]) -> Dict[str, Any]:
             bundle_id = int(job.get('bundle_id'))
         except (TypeError, ValueError) as exc:
             raise AlgorithmTestInputError('无效的 ReID 模型包 ID') from exc
+        artifact_id = job.get('artifact_id')
+        if artifact_id is not None and (type(artifact_id) is not int or artifact_id < 1):
+            raise AlgorithmTestInputError('无效的 ReID 模型制品 ID')
         try:
             bundle = ReIdModelBundle.get_by_id(bundle_id)
         except ReIdModelBundle.DoesNotExist as exc:
@@ -413,6 +416,7 @@ def execute_algorithm_test_job(job: Dict[str, Any]) -> Dict[str, Any]:
             backend = ReIdWorkerBackend(
                 bundle, str(job.get('runtime') or 'auto'),
                 {'reid_boxes': [[8, 4, 120, 252]], 'reid_min_box_height': 16},
+                **({'artifact_id': artifact_id} if artifact_id is not None else {}),
             )
             probe = np.empty((256, 128, 3), dtype=np.uint8)
             rows = np.arange(256, dtype=np.uint8)[:, None]
