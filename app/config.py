@@ -150,6 +150,10 @@ DETECTION_SNAPSHOT_INTERVAL = float(os.getenv('DETECTION_SNAPSHOT_INTERVAL', '5'
 DETECTION_SNAPSHOT_SAVE_PATH = _resolve_data_path('DETECTION_SNAPSHOT_PATH', 'detection_snapshots')
 os.makedirs(DETECTION_SNAPSHOT_SAVE_PATH, exist_ok=True)
 
+# 客流穿越抓拍小图存储路径（按日期子目录存储，随穿越明细保留策略自动清理）
+PEOPLE_CROSSING_CROP_PATH = _resolve_data_path('PEOPLE_CROSSING_CROP_PATH', 'people_crossings')
+os.makedirs(PEOPLE_CROSSING_CROP_PATH, exist_ok=True)
+
 
 # 已弃用：分析链路现在固定只消费最新解码帧，不再由该开关控制。
 IS_EXTREME_DECODE_MODE = os.getenv('IS_EXTREME_DECODE_MODE', 'false').lower() in ('true', '1', 'yes')

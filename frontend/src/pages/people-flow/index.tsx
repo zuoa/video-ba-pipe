@@ -1,20 +1,43 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { history, Link, useIntl, useModel, useSearchParams } from '@umijs/max';
-import { Alert, Avatar, DatePicker, Dropdown, Segmented, Select } from 'antd';
-import { ArrowDownOutlined, ArrowUpOutlined, CalendarOutlined, DownOutlined, ExportOutlined, ImportOutlined, InfoCircleOutlined, ReloadOutlined, RiseOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons';
+import { Alert, Avatar, DatePicker, Dropdown, message, Segmented, Select } from 'antd';
+import {
+  ArrowDownOutlined,
+  ArrowUpOutlined,
+  CalendarOutlined,
+  CheckOutlined,
+  CloseOutlined,
+  DownOutlined,
+  EditOutlined,
+  ExportOutlined,
+  ImportOutlined,
+  InfoCircleOutlined,
+  ReloadOutlined,
+  RiseOutlined,
+  TeamOutlined,
+  UserOutlined,
+} from '@ant-design/icons';
 import dayjs from 'dayjs';
 import LicenseBanner from '@/components/LicenseBanner';
 import { getDateLocale, tr, trf } from '@/i18n/tr';
-import { getFlowSummary, getFlowWorkflows, type FlowSummary, type FlowWorkflow } from '@/services/people-flow';
+import {
+  getFlowSettings,
+  getFlowSummary,
+  getFlowWorkflows,
+  updateFlowSettings,
+  type FlowSummary,
+  type FlowWorkflow,
+} from '@/services/people-flow';
 import { clearAuthStorage, LOGIN_PATH } from '@/utils/auth';
 import FlowChart, { hourLabel, type FlowPoint } from './FlowChart';
-import FlowMonitor from './FlowMonitor';
+import FlowPhotoWall from './FlowPhotoWall';
 import { FlowHeatmap, GateDistribution } from './FlowReports';
 import './index.css';
 
 const EMPTY_GATES: FlowSummary['gates'] = [];
 const REFRESH_MS = 5000;
 const TIMEZONE = 'Asia/Shanghai';
+const MAX_TITLE_LENGTH = 60;
 
 function todayInReportTimezone() {
   return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
@@ -113,15 +136,138 @@ function AccountMenu() {
   );
 }
 
+function EditableTitle({
+  customTitle,
+  canEdit,
+  onSave,
+}: {
+  customTitle: string;
+  canEdit: boolean;
+  onSave: (nextTitle: string) => Promise<void>;
+}) {
+  const defaultTitle = tr('智能客流监测');
+  const displayTitle = customTitle || defaultTitle;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const previous = document.title;
+    document.title = displayTitle;
+    return () => {
+      document.title = previous;
+    };
+  }, [displayTitle]);
+
+  useEffect(() => {
+    if (editing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    }
+  }, [editing]);
+
+  function startEdit() {
+    if (!canEdit) return;
+    setDraft(customTitle || defaultTitle);
+    setEditing(true);
+  }
+
+  function cancelEdit() {
+    if (saving) return;
+    setEditing(false);
+  }
+
+  async function submitEdit(event: React.FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    const normalized = draft.trim().replace(/\s+/g, ' ');
+    const nextValue = normalized === defaultTitle ? '' : normalized;
+    if (nextValue === customTitle) {
+      setEditing(false);
+      return;
+    }
+    setSaving(true);
+    try {
+      await onSave(nextValue);
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (editing) {
+    return (
+      <form className="people-flow__title people-flow__title-editor" onSubmit={submitEdit}>
+        <input
+          ref={inputRef}
+          type="text"
+          maxLength={MAX_TITLE_LENGTH}
+          value={draft}
+          disabled={saving}
+          placeholder={defaultTitle}
+          aria-label={tr('页面标题')}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              cancelEdit();
+            }
+          }}
+        />
+        <button
+          type="submit"
+          className="people-flow__title-action is-confirm"
+          disabled={saving}
+          aria-label={tr('保存标题')}
+          title={tr('保存标题')}
+        >
+          <CheckOutlined />
+        </button>
+        <button
+          type="button"
+          className="people-flow__title-action"
+          disabled={saving}
+          aria-label={tr('取消编辑')}
+          title={tr('取消编辑')}
+          onClick={cancelEdit}
+        >
+          <CloseOutlined />
+        </button>
+      </form>
+    );
+  }
+
+  return (
+    <div className="people-flow__title">
+      {canEdit ? (
+        <button
+          type="button"
+          className="people-flow__title-trigger"
+          title={tr('点击修改页面标题')}
+          onClick={startEdit}
+        >
+          <h1>{displayTitle}</h1>
+          <EditOutlined className="people-flow__title-icon" aria-hidden="true" />
+        </button>
+      ) : (
+        <h1 title={displayTitle}>{displayTitle}</h1>
+      )}
+    </div>
+  );
+}
+
 export default function PeopleFlowPage() {
+  const { initialState } = useModel('@@initialState');
   const [search, setSearch] = useSearchParams();
   const [workflows, setWorkflows] = useState<FlowWorkflow[]>();
   const [workflowError, setWorkflowError] = useState(false);
+  const [customTitle, setCustomTitle] = useState('');
+  const [canEditTitle, setCanEditTitle] = useState(initialState?.currentUser?.role === 'admin');
   const [revision, setRevision] = useState(0);
   const [today, setToday] = useState(todayInReportTimezone);
   const [selectedDate, setSelectedDate] = useState<string>();
   const [trend, setTrend] = useState<'flow' | 'occupancy'>('flow');
-  const [monitorId, setMonitorId] = useState<number>();
   const selection = search.get('workflows');
   const date = selectedDate ?? today;
   const live = date === today;
@@ -133,6 +279,20 @@ export default function PeopleFlowPage() {
     const timer = window.setInterval(() => setToday(todayInReportTimezone()), REFRESH_MS);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    getFlowSettings(controller.signal)
+      .then((settings) => {
+        if (controller.signal.aborted) return;
+        setCustomTitle(settings.title || '');
+        setCanEditTitle(Boolean(settings.can_edit));
+      })
+      .catch(() => {
+        // Keep default title on transient error
+      });
+    return () => controller.abort();
+  }, [revision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -156,14 +316,6 @@ export default function PeopleFlowPage() {
   const result = useSummary(date, selected, live, revision);
   const summary = result?.summary;
   const metrics = useMemo(() => dailyMetrics(summary), [summary]);
-  const monitored = selected.find(({ id }) => id === monitorId) ?? selected.find(({ source }) => source) ?? selected[0];
-  const monitorCounts = summary && monitored ? summary.gates.reduce((counts, gate) => {
-    if (gate.workflow_id === monitored.id && (!monitored.source || gate.source_id === monitored.source.id)) {
-      counts.in_count += gate.in_count;
-      counts.out_count += gate.out_count;
-    }
-    return counts;
-  }, { in_count: 0, out_count: 0 }) : undefined;
   const loading = !workflowError && !result?.error && (!workflows || (!!selected.length && !summary));
   const refreshedAt = summary ? new Intl.DateTimeFormat(locale, { timeZone: TIMEZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(summary.updated_at * 1000) : '';
 
@@ -171,6 +323,18 @@ export default function PeopleFlowPage() {
     const next = new URLSearchParams(search);
     next.set('workflows', ids.join(','));
     setSearch(next, { replace: true });
+  }
+
+  async function saveTitle(nextTitle: string) {
+    try {
+      const saved = await updateFlowSettings(nextTitle);
+      setCustomTitle(saved.title || '');
+      message.success(saved.title ? tr('页面标题已更新') : tr('已恢复默认标题'));
+    } catch (error: any) {
+      const detail = error?.response?.data?.error || tr('页面标题保存失败');
+      message.error(detail);
+      throw error;
+    }
   }
 
   function comparison(value: number, previous?: number) {
@@ -193,7 +357,7 @@ export default function PeopleFlowPage() {
   return (
     <div className="people-flow">
       <header className="people-flow__header">
-        <h1>{tr('客流总览')}</h1>
+        <EditableTitle customTitle={customTitle} canEdit={canEditTitle} onSave={saveTitle} />
         <div className="people-flow__filters">
           <div className="people-flow__date">
             <CalendarOutlined aria-hidden="true" />
@@ -294,7 +458,7 @@ export default function PeopleFlowPage() {
         </div>
 
         <div className="people-flow__bottom">
-          <FlowMonitor workflows={selected} workflow={monitored} onChange={setMonitorId} counts={monitorCounts} numbers={numbers} live={live} />
+          <FlowPhotoWall date={date} workflows={selected} live={live} revision={revision} numbers={numbers} />
           <section className="people-flow__panel people-flow__hourly">
             <div className="people-flow__panel-head"><h2>{live ? tr('今日客流概况') : tr('当日客流概况')}</h2></div>
             <FlowLegend />

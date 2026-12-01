@@ -2,20 +2,117 @@
 
 from datetime import date, datetime, time, timedelta, timezone
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 
-from app.core.database_models import PeopleCrossingEvent, PeopleCrossingHourly, VideoSource, Workflow
-from app.core.people_counting import summarize_people_flow, workflow_counting_configs
-from app.web.api.auth import apply_owner_scope, require_auth
+from app.core.database_models import (
+    PeopleCrossingEvent,
+    PeopleCrossingHourly,
+    SystemSetting,
+    VideoSource,
+    Workflow,
+)
+from app.core.people_counting import (
+    list_crossing_events,
+    resolve_crossing_crop_path,
+    summarize_people_flow,
+    workflow_counting_configs,
+)
+from app.web.api.auth import (
+    apply_owner_scope,
+    current_username,
+    is_admin_user,
+    require_admin,
+    require_auth,
+)
 
 
 people_flow_bp = Blueprint('people_flow', __name__, url_prefix='/api/people-flow')
 # The dashboard uses the reporting day shared by the deployed video boxes.
 REPORT_TIMEZONE = timezone(timedelta(hours=8))
+PEOPLE_FLOW_TITLE_SETTING_KEY = 'people_flow_title'
+MAX_TITLE_LENGTH = 60
 
 
 def _visible_workflows():
     return apply_owner_scope(Workflow.select().where(Workflow.is_template == False), Workflow)
+
+
+def _parse_day_and_workflows():
+    now = datetime.now(REPORT_TIMEZONE)
+    try:
+        selected_date = date.fromisoformat(request.args.get('date', ''))
+        workflow_ids = {int(value) for value in request.args.getlist('workflow_id')}
+        if selected_date > now.date() or not workflow_ids or any(not 0 < id_ <= 2147483647 for id_ in workflow_ids):
+            raise ValueError()
+        day_start = int(datetime.combine(selected_date, time.min, REPORT_TIMEZONE).timestamp())
+    except (ValueError, OverflowError, OSError):
+        return None, (jsonify({'error': '请输入有效的统计日期和编排 ID'}), 400)
+
+    visible_ids = {
+        workflow.id for workflow in _visible_workflows().select(Workflow.id).where(Workflow.id.in_(workflow_ids))
+    }
+    if visible_ids != workflow_ids:
+        return None, (jsonify({'error': '无法访问所选编排'}), 403)
+
+    end = min(now.timestamp(), day_start + 86400)
+    return (now, day_start, end, workflow_ids), None
+
+
+def _get_saved_title() -> str:
+    database = SystemSetting._meta.database
+    if not database.table_exists(SystemSetting._meta.table_name):
+        return ''
+    record = SystemSetting.get_or_none(SystemSetting.key == PEOPLE_FLOW_TITLE_SETTING_KEY)
+    if record is None or not record.value:
+        return ''
+    return str(record.value).strip()[:MAX_TITLE_LENGTH]
+
+
+@people_flow_bp.get('/settings')
+@require_auth
+def get_settings():
+    return jsonify({
+        'title': _get_saved_title(),
+        'can_edit': is_admin_user(),
+    })
+
+
+@people_flow_bp.put('/settings')
+@require_auth
+@require_admin
+def update_settings():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or 'title' not in payload:
+        return jsonify({'error': '请提供有效的页面标题'}), 400
+    raw_title = payload.get('title')
+    if raw_title is None:
+        raw_title = ''
+    if not isinstance(raw_title, str):
+        return jsonify({'error': '页面标题必须为文本'}), 400
+    title = ' '.join(raw_title.strip().split())
+    if len(title) > MAX_TITLE_LENGTH:
+        return jsonify({'error': f'页面标题不能超过 {MAX_TITLE_LENGTH} 个字符'}), 400
+
+    now = datetime.now()
+    updated_by = current_username('admin') or 'admin'
+    SystemSetting.insert(
+        key=PEOPLE_FLOW_TITLE_SETTING_KEY,
+        value=title,
+        description='客流监测页面标题',
+        updated_at=now,
+        updated_by=updated_by,
+    ).on_conflict(
+        conflict_target=[SystemSetting.key],
+        update={
+            SystemSetting.value: title,
+            SystemSetting.updated_at: now,
+            SystemSetting.updated_by: updated_by,
+        },
+    ).execute()
+    return jsonify({
+        'title': title,
+        'can_edit': True,
+    })
 
 
 @people_flow_bp.get('/workflows')
@@ -64,22 +161,75 @@ def list_counting_workflows():
 @people_flow_bp.get('/summary')
 @require_auth
 def get_summary():
-    now = datetime.now(REPORT_TIMEZONE)
-    try:
-        selected_date = date.fromisoformat(request.args.get('date', ''))
-        workflow_ids = {int(value) for value in request.args.getlist('workflow_id')}
-        if selected_date > now.date() or not workflow_ids or any(not 0 < id_ <= 2147483647 for id_ in workflow_ids):
-            raise ValueError()
-        day_start = int(datetime.combine(selected_date, time.min, REPORT_TIMEZONE).timestamp())
-    except (ValueError, OverflowError, OSError):
-        return jsonify({'error': '请输入有效的统计日期和编排 ID'}), 400
-
-    visible_ids = {
-        workflow.id for workflow in _visible_workflows().select(Workflow.id).where(Workflow.id.in_(workflow_ids))
-    }
-    if visible_ids != workflow_ids:
-        return jsonify({'error': '无法访问所选编排'}), 403
-
-    end = min(now.timestamp(), day_start + 86400)
+    parsed, error_response = _parse_day_and_workflows()
+    if error_response is not None:
+        return error_response
+    now, day_start, end, workflow_ids = parsed
     return jsonify({'day_start': day_start, 'end': end, 'updated_at': now.timestamp(),
                     **summarize_people_flow(workflow_ids, day_start, end)})
+
+
+@people_flow_bp.get('/events')
+@require_auth
+def get_events():
+    parsed, error_response = _parse_day_and_workflows()
+    if error_response is not None:
+        return error_response
+    now, day_start, end, workflow_ids = parsed
+
+    direction = (request.args.get('direction') or '').strip().lower()
+    if direction and direction not in ('in', 'out'):
+        return jsonify({'error': '方向参数无效'}), 400
+
+    raw_limit = request.args.get('limit')
+    limit = 36
+    if raw_limit is not None and raw_limit != '':
+        try:
+            limit = int(raw_limit)
+        except ValueError:
+            return jsonify({'error': '条数参数无效'}), 400
+        if limit < 1 or limit > 100:
+            return jsonify({'error': '条数参数需在 1 至 100 之间'}), 400
+
+    events, total = list_crossing_events(
+        workflow_ids,
+        day_start,
+        end,
+        direction=direction or None,
+        limit=limit,
+    )
+    return jsonify({
+        'day_start': day_start,
+        'end': end,
+        'updated_at': now.timestamp(),
+        'total': total,
+        'events': events,
+    })
+
+
+@people_flow_bp.get('/events/<event_id>/crop')
+@require_auth
+def get_event_crop(event_id: str):
+    database = PeopleCrossingEvent._meta.database
+    if not database.table_exists(PeopleCrossingEvent._meta.table_name):
+        return jsonify({'error': '抓拍不存在'}), 404
+
+    visible_workflows = _visible_workflows().select(Workflow.id)
+    event = (
+        PeopleCrossingEvent.select(PeopleCrossingEvent.event_id, PeopleCrossingEvent.crop_path)
+        .where(
+            (PeopleCrossingEvent.event_id == event_id)
+            & (PeopleCrossingEvent.workflow.in_(visible_workflows))
+        )
+        .first()
+    )
+    if event is None or not event.crop_path:
+        return jsonify({'error': '抓拍不存在'}), 404
+
+    path = resolve_crossing_crop_path(event.crop_path)
+    if path is None or not path.is_file():
+        return jsonify({'error': '抓拍文件不存在'}), 404
+
+    response = send_file(path, mimetype='image/jpeg', max_age=3600)
+    response.headers['Cache-Control'] = 'private, max-age=3600'
+    return response

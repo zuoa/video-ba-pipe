@@ -1,8 +1,13 @@
 """Workflow configuration, async persistence, hourly rollups, and retention for pedestrian crossings."""
 
 from collections import defaultdict, deque
+from datetime import datetime, timedelta, timezone
 import logging
 import math
+import os
+from pathlib import Path
+import re
+import tempfile
 import threading
 import time
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -20,6 +25,162 @@ from app.user_scripts.common.counting_gates import EVENT_LINE_COUNT, line_settin
 logger = logging.getLogger(__name__)
 
 HOUR_SECONDS = 3600
+REPORT_TIMEZONE = timezone(timedelta(hours=8))
+_SAFE_EVENT_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_EVENT_DB_FIELDS = (
+    "event_id",
+    "gate_id",
+    "gate_name",
+    "direction",
+    "occurred_at",
+    "tracking_session_id",
+    "track_id",
+    "crop_path",
+)
+
+
+def _crop_root(base_dir: Optional[str] = None) -> Path:
+    if base_dir:
+        return Path(base_dir)
+    from app.config import PEOPLE_CROSSING_CROP_PATH
+    return Path(PEOPLE_CROSSING_CROP_PATH)
+
+
+def extract_crossing_crop(
+    frame_bgr,
+    box,
+    *,
+    pad_x_ratio: float = 0.12,
+    pad_y_ratio: float = 0.08,
+    max_edge: int = 320,
+):
+    """Extract a padded, bounded BGR crop copy for a crossing detection."""
+    if frame_bgr is None or not isinstance(box, (list, tuple)) or len(box) < 4:
+        return None
+    shape = getattr(frame_bgr, "shape", None)
+    if not shape or len(shape) != 3 or shape[0] <= 0 or shape[1] <= 0 or shape[2] < 3:
+        return None
+    try:
+        x1, y1, x2, y2 = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(val) for val in (x1, y1, x2, y2)):
+        return None
+    if x2 <= x1 or y2 <= y1:
+        return None
+
+    frame_h, frame_w = int(shape[0]), int(shape[1])
+    pad_x = (x2 - x1) * max(0.0, float(pad_x_ratio))
+    pad_y = (y2 - y1) * max(0.0, float(pad_y_ratio))
+    left = max(0, int(math.floor(x1 - pad_x)))
+    top = max(0, int(math.floor(y1 - pad_y)))
+    right = min(frame_w, int(math.ceil(x2 + pad_x)))
+    bottom = min(frame_h, int(math.ceil(y2 + pad_y)))
+    if (right - left) < 4 or (bottom - top) < 4:
+        return None
+
+    crop = frame_bgr[top:bottom, left:right, :3]
+    crop_h, crop_w = crop.shape[:2]
+    longest = max(crop_h, crop_w)
+    if max_edge > 0 and longest > max_edge:
+        try:
+            import cv2
+            scale = float(max_edge) / float(longest)
+            new_w = max(1, int(round(crop_w * scale)))
+            new_h = max(1, int(round(crop_h * scale)))
+            return cv2.resize(crop, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        except Exception:
+            pass
+    return crop.copy()
+
+
+def save_crossing_crop(
+    crop_bgr,
+    event_id: str,
+    occurred_at: Optional[float] = None,
+    *,
+    base_dir: Optional[str] = None,
+    jpeg_quality: int = 82,
+) -> Optional[str]:
+    """Atomically write a crossing crop JPEG and return its relative POSIX path."""
+    if crop_bgr is None or not event_id:
+        return None
+    try:
+        import cv2
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            crop_bgr,
+            [int(cv2.IMWRITE_JPEG_QUALITY), max(30, min(95, int(jpeg_quality)))],
+        )
+        if not ok:
+            return None
+        payload = encoded.tobytes()
+    except Exception as exc:
+        logger.debug("编码客流穿越抓拍小图失败(event_id=%s): %s", event_id, exc)
+        return None
+
+    ts = float(occurred_at) if isinstance(occurred_at, (int, float)) and math.isfinite(occurred_at) else time.time()
+    day_folder = datetime.fromtimestamp(ts, REPORT_TIMEZONE).strftime("%Y%m%d")
+    safe_id = _SAFE_EVENT_ID_RE.sub("_", str(event_id))[:64] or "crossing"
+    relative = Path(day_folder) / f"{safe_id}.jpg"
+    root = _crop_root(base_dir)
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            handle.write(payload)
+        os.replace(tmp_path, target)
+    except Exception as exc:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        logger.warning("保存客流穿越抓拍小图失败(event_id=%s): %s", event_id, exc)
+        return None
+    return relative.as_posix()
+
+
+def resolve_crossing_crop_path(crop_path: Optional[str], *, base_dir: Optional[str] = None) -> Optional[Path]:
+    """Resolve a relative crop path strictly inside the crossing crop root."""
+    if not crop_path:
+        return None
+    raw = str(crop_path).strip()
+    if not raw or os.path.isabs(raw):
+        return None
+    root = _crop_root(base_dir).resolve()
+    candidate = (root / raw).resolve()
+    if candidate == root or root not in candidate.parents:
+        return None
+    return candidate
+
+
+def remove_crossing_crop(crop_path: Optional[str], *, base_dir: Optional[str] = None) -> bool:
+    """Best-effort delete of a crossing crop and its empty parent date directory."""
+    if not crop_path:
+        return True
+    root = _crop_root(base_dir).resolve()
+    candidate = resolve_crossing_crop_path(crop_path, base_dir=base_dir)
+    if candidate is None:
+        return False
+    try:
+        candidate.unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("删除客流穿越抓拍小图失败 %s: %s", candidate, exc)
+        return False
+    parent = candidate.parent
+    if parent != root and root in parent.parents:
+        try:
+            parent.rmdir()
+        except OSError:
+            pass
+    return True
 
 TRACKER_ALGORITHM_SETTINGS = frozenset({
     "event", "cross_mode", "cross_direction", "min_dwell_seconds", "min_displace_px",
@@ -198,12 +359,14 @@ def persist_crossings(workflow_id, source_id, node_id, events) -> int:
         if event_id in seen_ids:
             continue
         seen_ids.add(event_id)
-        rows.append({
-            **event,
+        row = {field: event.get(field) for field in _EVENT_DB_FIELDS if field in event}
+        row.setdefault("crop_path", None)
+        row.update({
             "workflow": workflow_id,
             "source_id": source_id,
             "node_id": node_id,
         })
+        rows.append(row)
 
     database = Event._meta.database
     is_postgres = isinstance(database, pw.PostgresqlDatabase)
@@ -515,13 +678,111 @@ def summarize_people_flow(workflow_ids, day_start, end):
     }
 
 
+def list_crossing_events(
+    workflow_ids,
+    start: float,
+    end: float,
+    *,
+    direction: Optional[str] = None,
+    limit: int = 36,
+) -> Tuple[List[dict], int]:
+    """Return recent crossing events (newest first) and total matching count in [start, end)."""
+    from app.core.database_models import PeopleCrossingEvent as Event
+
+    ids = list(workflow_ids or [])
+    if not ids:
+        return [], 0
+    database = Event._meta.database
+    if not database.table_exists(Event._meta.table_name):
+        return [], 0
+
+    conditions = (
+        Event.workflow.in_(ids)
+        & (Event.occurred_at >= float(start))
+        & (Event.occurred_at < float(end))
+    )
+    if direction in ("in", "out"):
+        conditions &= Event.direction == direction
+
+    total = int(Event.select(Event.event_id).where(conditions).count())
+    if total == 0:
+        return [], 0
+
+    clamped_limit = max(1, min(100, int(limit)))
+    rows = (
+        Event.select(
+            Event.event_id,
+            Event.workflow,
+            Event.source_id,
+            Event.node_id,
+            Event.gate_id,
+            Event.gate_name,
+            Event.direction,
+            Event.occurred_at,
+            Event.track_id,
+            Event.crop_path,
+        )
+        .where(conditions)
+        .order_by(Event.occurred_at.desc(), Event.event_id.desc())
+        .limit(clamped_limit)
+        .dicts()
+    )
+    items = [
+        {
+            "event_id": row["event_id"],
+            "workflow_id": row["workflow"],
+            "source_id": row["source_id"],
+            "node_id": row["node_id"],
+            "gate_id": row["gate_id"],
+            "gate_name": row["gate_name"],
+            "direction": row["direction"],
+            "occurred_at": row["occurred_at"],
+            "track_id": row["track_id"],
+            "has_crop": bool(row.get("crop_path")),
+        }
+        for row in rows
+    ]
+    return items, total
+
+
+def _sweep_stale_crop_files(cutoff: float, *, base_dir: Optional[str] = None) -> None:
+    root = _crop_root(base_dir)
+    if not root.exists():
+        return
+    try:
+        resolved_root = root.resolve()
+        for entry in list(resolved_root.iterdir()):
+            if entry.is_dir():
+                for child in list(entry.iterdir()):
+                    if not child.is_file():
+                        continue
+                    try:
+                        if child.stat().st_mtime < cutoff:
+                            child.unlink()
+                    except OSError:
+                        pass
+                try:
+                    entry.rmdir()
+                except OSError:
+                    pass
+            elif entry.is_file():
+                try:
+                    if entry.stat().st_mtime < cutoff:
+                        entry.unlink()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 def cleanup_expired_crossings(
     retention_days: int,
     *,
     now: Optional[float] = None,
     batch_size: int = 2000,
+    crop_base_dir: Optional[str] = None,
 ) -> int:
-    """Purge expired raw crossing details in small batches while preserving hourly summaries."""
+    """Purge expired raw crossing details and crop images while preserving hourly summaries."""
     from app.core.database_models import PeopleCrossingEvent as Event
 
     days = int(retention_days or 0)
@@ -537,19 +798,24 @@ def cleanup_expired_crossings(
     limit = max(1, int(batch_size))
     removed = 0
     while True:
+        crop_paths: List[str] = []
         with database.atomic():
-            ids = [
-                row.event_id
-                for row in Event.select(Event.event_id)
+            rows = list(
+                Event.select(Event.event_id, Event.crop_path)
                 .where(Event.occurred_at < cutoff)
                 .limit(limit)
-            ]
-            if not ids:
+            )
+            if not rows:
                 break
+            ids = [row.event_id for row in rows]
+            crop_paths = [row.crop_path for row in rows if row.crop_path]
             deleted = Event.delete().where(Event.event_id.in_(ids)).execute()
             removed += int(deleted)
-            if len(ids) < limit:
-                break
+        for crop_path in crop_paths:
+            remove_crossing_crop(crop_path, base_dir=crop_base_dir)
+        if len(ids) < limit:
+            break
+    _sweep_stale_crop_files(cutoff, base_dir=crop_base_dir)
     return removed
 
 
@@ -679,6 +945,27 @@ class PeopleCrossingWriter:
         self._in_flight = len(batch)
         return batch
 
+    def _materialize_crops(self, node_events: List[dict]) -> None:
+        for event in node_events:
+            crop_bgr = event.pop("_crop_bgr", None)
+            if crop_bgr is None or event.get("crop_path"):
+                continue
+            try:
+                rel_path = save_crossing_crop(
+                    crop_bgr,
+                    event.get("event_id", ""),
+                    event.get("occurred_at"),
+                )
+                if rel_path:
+                    event["crop_path"] = rel_path
+            except Exception as exc:
+                logger.debug(
+                    "[Workflow-%s] 保存客流穿越抓拍小图异常(event_id=%s): %s",
+                    self.workflow_id,
+                    event.get("event_id"),
+                    exc,
+                )
+
     def _write_batch_with_retry(self, batch: List[Tuple[str, dict]]) -> bool:
         grouped: Dict[str, List[dict]] = defaultdict(list)
         for node_id, event in batch:
@@ -688,6 +975,7 @@ class PeopleCrossingWriter:
         attempt = 0
         while pending_nodes:
             node_id, node_events = pending_nodes[0]
+            self._materialize_crops(node_events)
             try:
                 self._writer_fn(self.workflow_id, self.source_id, node_id, node_events)
                 pending_nodes.pop(0)

@@ -146,7 +146,7 @@ class BoTSortReIdTracker(BaseTracker):
         self.min_hits = max(1, int(min_hits))
         self.max_tracks = max(1, int(max_tracks))
         self.history_size = max(1, int(history_size))
-        self.label_filter = normalize_label_filter(label_filter or ['person'])
+        self.label_filter = normalize_label_filter(['person'] if label_filter is None else label_filter)
         self.track_high_thresh = float(track_high_thresh)
         self.track_low_thresh = float(track_low_thresh)
         self.new_track_thresh = float(new_track_thresh)

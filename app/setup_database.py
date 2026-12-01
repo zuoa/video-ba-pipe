@@ -554,11 +554,17 @@ def _ensure_workflow_indexes():
 def _ensure_people_counting_schema():
     event_table = PeopleCrossingEvent._meta.table_name
     if db.table_exists(event_table):
+        _ensure_nullable_text_column(event_table, 'crop_path', 255)
         indexes = db.get_indexes(event_table)
         if not any(tuple(index.columns) == ('occurred_at',) for index in indexes):
             db.execute_sql(
                 f"CREATE INDEX IF NOT EXISTS {event_table}_occurred_at "
                 f"ON {event_table} (occurred_at)"
+            )
+        if not any(tuple(index.columns) == ('workflow_id', 'occurred_at') for index in indexes):
+            db.execute_sql(
+                f"CREATE INDEX IF NOT EXISTS {event_table}_workflow_id_occurred_at "
+                f"ON {event_table} (workflow_id, occurred_at)"
             )
     hourly_table = PeopleCrossingHourly._meta.table_name
     if db.table_exists(hourly_table):

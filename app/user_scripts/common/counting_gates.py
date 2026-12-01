@@ -24,25 +24,20 @@ DEFAULT_MAX_CENTER_DIST_RATIO = 1.5
 
 
 def counting_labels(config: Optional[dict]) -> Tuple[str, ...]:
-    raw = (config or {}).get("counting_labels")
-    if raw is None or raw == "":
-        return DEFAULT_COUNTING_LABELS
+    raw = (config or {}).get("counting_labels", DEFAULT_COUNTING_LABELS)
+    if raw is None:
+        return ()
     if isinstance(raw, (list, tuple, set)):
-        items = [str(item).strip() for item in raw if str(item).strip()]
-        return tuple(items) if items else DEFAULT_COUNTING_LABELS
+        return tuple(str(item).strip() for item in raw if str(item).strip())
     text = str(raw).strip()
-    if not text:
-        return DEFAULT_COUNTING_LABELS
     if text.startswith("["):
         try:
             parsed = json.loads(text)
         except Exception:
             parsed = None
         if isinstance(parsed, list):
-            items = [str(item).strip() for item in parsed if str(item).strip()]
-            return tuple(items) if items else DEFAULT_COUNTING_LABELS
-    items = [part.strip() for part in text.split(",") if part.strip()]
-    return tuple(items) if items else DEFAULT_COUNTING_LABELS
+            return tuple(str(item).strip() for item in parsed if str(item).strip())
+    return tuple(part.strip() for part in text.split(",") if part.strip())
 
 
 def matches_counting_label(det: Dict[str, Any], labels: Sequence[str]) -> bool:

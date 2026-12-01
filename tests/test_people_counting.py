@@ -11,12 +11,22 @@ from peewee import SqliteDatabase
 import pytest
 
 from app.core import workflow_executor
-from app.core.database_models import Algorithm, PeopleCrossingEvent, PeopleCrossingHourly, User, VideoSource, Workflow
+from app.core.database_models import (
+    Algorithm,
+    PeopleCrossingEvent,
+    PeopleCrossingHourly,
+    SystemSetting,
+    User,
+    VideoSource,
+    Workflow,
+)
 from app.core.people_counting import (
     PeopleCrossingWriter,
     backfill_hourly_crossings,
     cleanup_expired_crossings,
+    extract_crossing_crop,
     persist_crossings,
+    save_crossing_crop,
     summarize_crossings,
     validate_workflow_people_counting,
 )
@@ -95,6 +105,30 @@ def test_counting_adapter_handles_discontinuities_and_real_empty_frames():
     assert not sample(6, [detection(50, 35)])['detections']
     assert not sample(1, [detection(50, 65)])['detections']
     assert sample(2, [detection(50, 35)])['metadata']['crossing_events'][0]['direction'] == 'out'
+
+
+@pytest.mark.parametrize('backend', ['iou', 'bytetrack', 'botsort_reid'])
+@pytest.mark.parametrize('counting_labels', ['', '  ', None, [], '[]'])
+def test_empty_counting_labels_count_every_class(monkeypatch, backend, counting_labels):
+    monkeypatch.setattr(object_tracker, '_init_reid_backend', lambda _config: (None, None, None, None))
+    config = {**CONFIG, 'backend': backend, 'counting_labels': counting_labels}
+    state = object_tracker.init(config)
+    frame = np.zeros((100, 100, 3), dtype=np.uint8)
+
+    def sample(timestamp, y):
+        detections = [
+            {'box': [x - 6, y - 40, x + 6, y], 'label': label, 'confidence': 0.9}
+            for x, label in [(35, 'person'), (65, 'car')]
+        ]
+        return object_tracker.process(
+            frame, config, state=state, frame_timestamp=timestamp,
+            upstream_results={'detector': {'detections': detections}},
+        )
+
+    assert not sample(1, 44)['detections']
+    result = sample(2, 56)
+    assert result['metadata']['event_count'] == 2
+    assert {det['label'] for det in result['detections']} == {'person', 'car'}
 
 
 def test_bytetrack_counts_a_crossing_confirmed_by_a_low_score_detection():
@@ -656,4 +690,143 @@ def test_backfill_hourly_crossings_populates_from_existing_details(tmp_path):
         assert summary == [{
             'source_id': 3, 'gate_id': 'main', 'gate_name': 'B', 'in_count': 1, 'out_count': 1,
         }]
+
+
+def test_people_flow_settings_title_permissions_and_persistence(tmp_path):
+    path = tmp_path / 'settings.db'
+    models = [User, SystemSetting]
+    now = datetime.now()
+    database = SqliteDatabase(path)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        admin = User.create(username='admin', role='admin', password_hash='unused', created_at=now)
+        member = User.create(username='member', role='user', password_hash='unused', created_at=now)
+        app = Flask(__name__)
+        app.register_blueprint(people_flow.people_flow_bp)
+        client = app.test_client()
+        admin_headers = {'Authorization': f'Bearer {generate_token(admin.id, admin.username, admin.role)}'}
+        member_headers = {'Authorization': f'Bearer {generate_token(member.id, member.username, member.role)}'}
+
+        assert client.get('/api/people-flow/settings').status_code == 401
+        res = client.get('/api/people-flow/settings', headers=member_headers)
+        assert res.status_code == 200
+        assert res.json == {'title': '', 'can_edit': False}
+
+        assert client.put('/api/people-flow/settings', json={'title': 'A'}, headers=member_headers).status_code == 403
+        assert client.put('/api/people-flow/settings', json={'title': 'x' * 61}, headers=admin_headers).status_code == 400
+        assert client.put('/api/people-flow/settings', json={'title': 123}, headers=admin_headers).status_code == 400
+
+        updated = client.put(
+            '/api/people-flow/settings',
+            json={'title': '  一号航站楼   出入口监测  '},
+            headers=admin_headers,
+        )
+        assert updated.status_code == 200
+        assert updated.json == {'title': '一号航站楼 出入口监测', 'can_edit': True}
+        assert client.get('/api/people-flow/settings', headers=member_headers).json == {
+            'title': '一号航站楼 出入口监测',
+            'can_edit': False,
+        }
+
+        cleared = client.put('/api/people-flow/settings', json={'title': '   '}, headers=admin_headers)
+        assert cleared.status_code == 200
+        assert cleared.json == {'title': '', 'can_edit': True}
+
+
+def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
+    crop_dir = tmp_path / 'crops'
+    monkeypatch.setattr('app.config.PEOPLE_CROSSING_CROP_PATH', str(crop_dir))
+
+    path = tmp_path / 'events.db'
+    models = [User, VideoSource, Workflow, PeopleCrossingEvent, PeopleCrossingHourly]
+    now = datetime.now()
+    database = SqliteDatabase(path)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        owner = User.create(username='owner', role='user', password_hash='unused', created_at=now)
+        other = User.create(username='other', role='user', password_hash='unused', created_at=now)
+        source = VideoSource.create(name='Cam', source_code='cam-1', source_url='file:///unused.mp4')
+        wf = Workflow.create(name='大厅客流', video_source=source, created_by=owner.username, created_at=now, updated_at=now)
+        hidden = Workflow.create(name='隐藏编排', video_source=source, created_by=other.username, created_at=now, updated_at=now)
+
+        report_day = datetime.now(people_flow.REPORT_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
+        ts_base = int(report_day.timestamp())
+
+        # Capture a crossing crop end-to-end via WorkflowExecutor._commit_counting_result + PeopleCrossingWriter
+        frame_bgr = np.full((240, 320, 3), 120, dtype=np.uint8)
+        frame_bgr[40:180, 100:180] = (30, 180, 220)
+        executor = WorkflowExecutor.__new__(WorkflowExecutor)
+        executor.workflow_id = wf.id
+        executor.video_source = SimpleNamespace(id=source.id)
+        executor.test_mode = False
+        executor._crossing_writer = PeopleCrossingWriter(
+            wf.id, source.id, flush_interval=0.01, backoff_seconds=(0.01,),
+        )
+        try:
+            counting_result = {
+                'result': {
+                    'detections': [{
+                        'box': [100, 40, 180, 180],
+                        'track_id': 7,
+                        'attributes': {'event_id': 'crop-in-1'},
+                    }],
+                    'metadata': {
+                        'event': 'line_count',
+                        'crossing_events': [event('crop-in-1', ts_base + 60.0, 'in', '北门')],
+                    },
+                },
+            }
+            executor._commit_counting_result('counter', counting_result, context={'frame_bgr': frame_bgr})
+            # Metadata must stay JSON-serializable without numpy arrays
+            json.dumps(counting_result['result']['metadata'])
+            assert executor._crossing_writer.flush(timeout=2.0) is True
+        finally:
+            assert executor._crossing_writer.stop(timeout=2.0) is True
+
+        # Add an exit event without crop and a hidden workflow event with crop
+        hidden_crop = save_crossing_crop(extract_crossing_crop(frame_bgr, [100, 40, 180, 180]), 'hidden-crop', ts_base + 70.0)
+        persist_crossings(wf.id, source.id, 'counter', [event('nocrop-out-1', ts_base + 120.0, 'out', '南门')])
+        persist_crossings(hidden.id, source.id, 'counter', [{**event('hidden-crop', ts_base + 70.0, 'in', '私密门'), 'crop_path': hidden_crop}])
+
+        row = PeopleCrossingEvent.get(PeopleCrossingEvent.event_id == 'crop-in-1')
+        assert row.crop_path is not None
+        crop_file = crop_dir / row.crop_path
+        assert crop_file.is_file()
+
+        app = Flask(__name__)
+        app.register_blueprint(people_flow.people_flow_bp)
+        client = app.test_client()
+        owner_headers = {'Authorization': f'Bearer {generate_token(owner.id, owner.username, owner.role)}'}
+
+        params = {'date': report_day.date().isoformat(), 'workflow_id': [wf.id]}
+        assert client.get('/api/people-flow/events', query_string=params).status_code == 401
+        assert client.get('/api/people-flow/events', query_string={**params, 'workflow_id': [hidden.id]}, headers=owner_headers).status_code == 403
+        assert client.get('/api/people-flow/events', query_string={**params, 'direction': 'sideways'}, headers=owner_headers).status_code == 400
+
+        res = client.get('/api/people-flow/events', query_string=params, headers=owner_headers)
+        assert res.status_code == 200
+        assert res.json['total'] == 2
+        assert [(item['event_id'], item['direction'], item['has_crop']) for item in res.json['events']] == [
+            ('nocrop-out-1', 'out', False),
+            ('crop-in-1', 'in', True),
+        ]
+
+        res_in = client.get('/api/people-flow/events', query_string={**params, 'direction': 'in', 'limit': 10}, headers=owner_headers)
+        assert res_in.status_code == 200
+        assert [item['event_id'] for item in res_in.json['events']] == ['crop-in-1']
+
+        # Crop image serving + ownership isolation
+        assert client.get('/api/people-flow/events/crop-in-1/crop').status_code == 401
+        crop_resp = client.get('/api/people-flow/events/crop-in-1/crop', headers=owner_headers)
+        assert crop_resp.status_code == 200
+        assert crop_resp.mimetype == 'image/jpeg'
+        assert crop_resp.data[:2] == b'\xff\xd8'
+        assert client.get('/api/people-flow/events/nocrop-out-1/crop', headers=owner_headers).status_code == 404
+        assert client.get('/api/people-flow/events/hidden-crop/crop', headers=owner_headers).status_code == 404
+
+        # Retention cleanup removes both expired DB rows and crop files
+        removed = cleanup_expired_crossings(retention_days=1, now=ts_base + 3 * 86400.0, crop_base_dir=str(crop_dir))
+        assert removed == 3
+        assert not crop_file.exists()
+
 

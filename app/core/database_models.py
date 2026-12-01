@@ -262,11 +262,13 @@ class PeopleCrossingEvent(BaseModel):
     occurred_at = pw.DoubleField()
     tracking_session_id = pw.CharField(max_length=32)
     track_id = pw.BigIntegerField()
+    crop_path = pw.CharField(max_length=255, null=True)
 
     class Meta:
         table_name = 'people_crossing_events'
         indexes = (
             (('workflow', 'node_id', 'occurred_at'), False),
+            (('workflow', 'occurred_at'), False),
             (('occurred_at',), False),
         )
 

@@ -318,7 +318,7 @@ SCRIPT_METADATA = {
             "type": "string",
             "label": "统计目标类别",
             "default": "person",
-            "description": "多个类别用英文逗号分隔。默认 person，人头模型可填 head。",
+            "description": "留空统计所有类别。多个类别用英文逗号分隔。",
             "visible_when": {"event": "line_count"},
         },
         "anchor": {
@@ -452,7 +452,7 @@ def _optional_number(config: dict, key: str, cast):
 
 def _tracker_kwargs(config: dict) -> Dict[str, Any]:
     kwargs: Dict[str, Any] = {
-        "label_filter": _parse_label_filter(config.get("label_filter")),
+        "label_filter": _parse_label_filter(config.get("label_filter")) or None,
     }
     for key, cast in (
         ("max_misses", int),

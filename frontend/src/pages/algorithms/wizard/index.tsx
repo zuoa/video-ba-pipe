@@ -842,6 +842,8 @@ export default function AlgorithmWizard() {
           } catch (e) {
             config[key] = field.default !== undefined ? field.default : [];
           }
+        } else if (key === 'counting_labels') {
+          config[key] = value === undefined ? field.default : (value ?? '');
         } else {
           config[key] = value !== undefined && value !== '' ? value : (field.default !== undefined ? field.default : '');
         }

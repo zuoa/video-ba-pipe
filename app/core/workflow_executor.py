@@ -92,6 +92,7 @@ from app.core.people_counting import (
     EVENT_LINE_COUNT,
     PeopleCrossingWriter,
     counting_input_node,
+    extract_crossing_crop,
     is_object_tracker_script,
     merge_tracker_workflow_config,
     persist_crossings,
@@ -2017,11 +2018,36 @@ class WorkflowExecutor:
             self._crossing_writer = writer
         return writer
 
-    def _commit_counting_result(self, node_id, result):
+    @staticmethod
+    def _extract_crossing_frame_bgr(context):
+        if not isinstance(context, dict):
+            return None
+        try:
+            frame_bgr = context.get('frame_bgr')
+            if isinstance(frame_bgr, np.ndarray) and frame_bgr.ndim == 3 and frame_bgr.shape[2] >= 3:
+                return frame_bgr
+            frame_rgb = context.get('frame_rgb')
+            if frame_rgb is None:
+                frame_rgb = context.get('frame')
+            if isinstance(frame_rgb, np.ndarray) and frame_rgb.ndim == 3 and frame_rgb.shape[2] >= 3:
+                return cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
+        except Exception as exc:
+            logger.debug(f"提取客流穿越帧图像失败: {exc}")
+        return None
+
+    def _commit_counting_result(self, node_id, result, context=None):
         payload = result['result']
         metadata = payload.setdefault('metadata', {})
         detections = payload['detections']
-        emitted_ids = {det.get('attributes', {}).get('event_id') for det in detections}
+        box_by_event_id = {}
+        emitted_ids = set()
+        for det in detections:
+            event_id = det.get('attributes', {}).get('event_id')
+            emitted_ids.add(event_id)
+            if event_id is not None and event_id not in box_by_event_id:
+                box = det.get('box') or det.get('bbox')
+                if box is not None:
+                    box_by_event_id[event_id] = box
         events = [
             event for event in metadata.get('crossing_events', [])
             if event['event_id'] in emitted_ids
@@ -2031,8 +2057,17 @@ class WorkflowExecutor:
             metadata['event_count'] = len(events)
         if not events or self.test_mode:
             return
+        frame_bgr = self._extract_crossing_frame_bgr(context) if box_by_event_id else None
+        queued_events = []
+        for event in events:
+            item = dict(event)
+            if frame_bgr is not None:
+                crop = extract_crossing_crop(frame_bgr, box_by_event_id.get(event['event_id']))
+                if crop is not None:
+                    item['_crop_bgr'] = crop
+            queued_events.append(item)
         writer = self._get_crossing_writer()
-        writer.enqueue(node_id, events)
+        writer.enqueue(node_id, queued_events)
         metadata['writer_stats'] = writer.stats()
 
     def _handle_algorithm_node(self, node_id, context):
@@ -2100,7 +2135,7 @@ class WorkflowExecutor:
             if result:
                 result['_sample_frame_timestamp'] = frame_timestamp
                 if counting_source is not None:
-                    self._commit_counting_result(node_id, result)
+                    self._commit_counting_result(node_id, result, context=context)
                     result['result'].setdefault('metadata', {})['skipped_samples'] = self.counting_skipped_samples[node_id]
                     with self._state_lock:
                         self._latest_algorithm_results[node_id] = {
