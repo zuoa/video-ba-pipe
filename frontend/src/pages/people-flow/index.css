@@ -368,12 +368,12 @@
 .people-flow__monitor-select:hover,
 .people-flow__status:hover,
 .people-flow__account:hover { color: #155fd0; }
-.people-flow__monitor-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(142px, .37fr); gap: 12px; margin-top: 11px; }
+.people-flow__monitor-content { display: grid; grid-template-columns: minmax(0, 1fr) minmax(142px, .37fr); align-items: start; gap: 12px; margin-top: 11px; }
 
 .people-flow__snapshot {
   position: relative;
   display: grid;
-  min-height: 204px;
+  min-width: 0;
   place-items: center;
   overflow: hidden;
   border-radius: 7px;
@@ -381,7 +381,14 @@
   background: #172233;
 }
 
-.people-flow__snapshot img { position: absolute; width: 100%; height: 100%; object-fit: cover; }
+.people-flow__snapshot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: min(62vh, 480px);
+  aspect-ratio: auto 16 / 9;
+  object-fit: contain;
+}
 
 .people-flow__snapshot-head,
 .people-flow__snapshot-foot {
@@ -405,7 +412,7 @@
 .people-flow__snapshot-detection i { width: 8px; height: 8px; flex-basis: 8px; }
 .people-flow__snapshot-foot { bottom: 0; justify-content: space-between; font-size: 12px; }
 .people-flow__snapshot-foot a { padding: 2px; color: #fff; }
-.people-flow__snapshot-empty { display: grid; align-content: center; justify-items: center; gap: 7px; color: #c2d5ee; font-size: 13px; }
+.people-flow__snapshot-empty { display: grid; width: 100%; aspect-ratio: 16 / 9; align-content: center; justify-items: center; gap: 7px; color: #c2d5ee; font-size: 13px; }
 .people-flow__snapshot-empty .anticon { font-size: 27px; }
 
 .people-flow__monitor-metrics { display: grid; grid-auto-rows: minmax(0, 1fr); gap: 10px; }
