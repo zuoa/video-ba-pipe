@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { tr } from '@/i18n/tr';
 import type { FlowCounts } from '@/services/people-flow';
 
@@ -9,17 +9,17 @@ export interface FlowPoint extends FlowCounts {
 
 type ChartMode = 'flow' | 'occupancy' | 'bars';
 
-const LEFT = 49;
-const RIGHT = 13;
-const TOP = 16;
-const BOTTOM = 30;
+const LEFT = 48;
+const RIGHT = 14;
+const TOP = 13;
+const BOTTOM = 32;
 
 export function hourLabel(hour: number) {
   return `${String(hour).padStart(2, '0')}:00`;
 }
 
 function tickStep(maximum: number) {
-  const target = Math.max(1, maximum / 4);
+  const target = Math.max(1, maximum / 5);
   const magnitude = 10 ** Math.floor(Math.log10(target));
   const step = [1, 2, 2.5, 5, 10].find((value) => value * magnitude >= target) ?? 10;
   return Math.ceil(step * magnitude);
@@ -35,11 +35,20 @@ export default function FlowChart({ points, mode, label, numbers }: {
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [hover, setHover] = useState<number | null>(null);
   const [focus, setFocus] = useState<number | null>(null);
-  const active = points[hover ?? focus ?? -1];
+  const { firstHour, lastHour, visiblePoints } = useMemo(() => {
+    // Expand the default daytime window to include all hours with recorded activity.
+    const traffic = points.filter((point) => point.in_count || point.out_count);
+    const first = traffic[0]?.hour ?? 8;
+    const last = traffic[traffic.length - 1]?.hour ?? 20;
+    const firstHour = Math.min(8, 2 * Math.floor(first / 2));
+    const lastHour = Math.min(23, Math.max(20, 2 * Math.ceil(last / 2)));
+    return { firstHour, lastHour, visiblePoints: points.slice(firstHour, lastHour + 1) };
+  }, [points]);
+  const active = visiblePoints[hover ?? focus ?? -1];
   const occupancy = mode === 'occupancy';
   const plotWidth = Math.max(0, size.width - LEFT - RIGHT);
-  const spacing = plotWidth / 24;
-  const activeX = active ? LEFT + spacing * (active.hour + 0.5) : 0;
+  const spacing = plotWidth / (lastHour - firstHour + 1);
+  const activeX = active ? LEFT + spacing * (active.hour - firstHour + 0.5) : 0;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -64,20 +73,21 @@ export default function FlowChart({ points, mode, label, numbers }: {
     ctx.scale(pixelRatio, pixelRatio);
 
     const css = getComputedStyle(canvas);
-    const axisColor = css.getPropertyValue('--app-text-muted').trim();
-    const gridColor = css.getPropertyValue('--app-line-soft').trim();
+    const axisColor = css.getPropertyValue('--flow-text-secondary').trim();
+    const gridColor = css.getPropertyValue('--flow-line').trim();
+    const axisLineColor = css.getPropertyValue('--flow-axis').trim();
     const bottom = height - BOTTOM;
     const maximum = Math.max(0, ...points.map((point) => occupancy ? point.occupancy : Math.max(point.in_count, point.out_count)));
     const step = tickStep(maximum);
-    const topValue = Math.max(4 * step, Math.ceil(maximum / step) * step);
-    const x = (hour: number) => LEFT + spacing * (hour + 0.5);
+    const topValue = Math.max(3 * step, Math.ceil(maximum / step) * step);
+    const x = (hour: number) => LEFT + spacing * (hour - firstHour + 0.5);
     const y = (value: number) => bottom - (value / topValue) * (bottom - TOP);
-    ctx.font = '11px SFMono-Regular, Consolas, monospace';
+    ctx.font = '13px Arial, sans-serif';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'right';
 
     for (let value = 0; value <= topValue; value += step) {
-      ctx.strokeStyle = gridColor;
+      ctx.strokeStyle = value === 0 ? axisLineColor : gridColor;
       ctx.setLineDash(value === 0 ? [] : [3, 3]);
       ctx.beginPath();
       ctx.moveTo(LEFT, y(value));
@@ -87,15 +97,25 @@ export default function FlowChart({ points, mode, label, numbers }: {
       const compact = value < 10000 ? numbers.format(value) : `${value / 1000}k`;
       ctx.fillText(compact, LEFT - 8, y(value));
     }
+    ctx.setLineDash([]);
+    ctx.strokeStyle = axisLineColor;
+    ctx.beginPath();
+    ctx.moveTo(LEFT, TOP);
+    ctx.lineTo(LEFT, bottom);
+    ctx.stroke();
     ctx.textAlign = 'center';
-    const labelStep = width < 370 ? 6 : width < 580 ? 4 : 3;
-    for (let hour = 0; hour < 24; hour += labelStep) {
-      ctx.fillText(hourLabel(hour), Math.max(LEFT + 10, x(hour)), bottom + 16);
+    const labelStep = spacing * 2 >= 54 ? 2 : spacing * 3 >= 54 ? 3 : spacing * 4 >= 44 ? 4 : 6;
+    for (let hour = firstHour; hour <= lastHour; hour += labelStep) {
+      ctx.fillText(hourLabel(hour), x(hour), bottom + 16);
     }
 
     if (active) {
-      ctx.fillStyle = css.getPropertyValue('--app-info-soft').trim();
-      ctx.fillRect(activeX - spacing / 2, TOP, spacing, bottom - TOP);
+      ctx.strokeStyle = axisLineColor;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.moveTo(activeX, TOP);
+      ctx.lineTo(activeX, bottom);
+      ctx.stroke();
     }
     ctx.setLineDash([]);
     ctx.lineJoin = 'round';
@@ -108,54 +128,65 @@ export default function FlowChart({ points, mode, label, numbers }: {
       const ink = css.getPropertyValue(color).trim();
       ctx.fillStyle = ink;
       if (mode === 'bars') {
-        const barWidth = Math.min(12, spacing * 0.32);
-        const shift = field === 'in_count' ? -barWidth - 1 : 1;
-        for (const point of points) {
+        const barWidth = Math.min(17, spacing * 0.36);
+        const shift = field === 'in_count' ? -barWidth - 2 : 2;
+        for (const point of visiblePoints) {
           const barTop = y(point[field]);
-          ctx.fillRect(x(point.hour) + shift, barTop, barWidth, bottom - barTop);
+          if (barTop >= bottom) continue;
+          ctx.beginPath();
+          if (ctx.roundRect) ctx.roundRect(x(point.hour) + shift, barTop, barWidth, bottom - barTop, [3, 3, 0, 0]);
+          else ctx.rect(x(point.hour) + shift, barTop, barWidth, bottom - barTop);
+          ctx.fill();
         }
         continue;
       }
-      if (!points.length) continue;
+      if (!visiblePoints.length) continue;
 
       ctx.beginPath();
-      points.forEach((point, index) => {
+      visiblePoints.forEach((point, index) => {
         if (index === 0) ctx.moveTo(x(point.hour), y(point[field]));
-        else ctx.lineTo(x(point.hour), y(point[field]));
+        else {
+          const previous = visiblePoints[index - 1];
+          const middle = (x(previous.hour) + x(point.hour)) / 2;
+          ctx.bezierCurveTo(middle, y(previous[field]), middle, y(point[field]), x(point.hour), y(point[field]));
+        }
       });
       ctx.strokeStyle = ink;
       ctx.lineWidth = 2.5;
       ctx.stroke();
-      ctx.lineTo(x(points[points.length - 1].hour), bottom);
-      ctx.lineTo(x(points[0].hour), bottom);
+      ctx.lineTo(x(visiblePoints[visiblePoints.length - 1].hour), bottom);
+      ctx.lineTo(x(visiblePoints[0].hour), bottom);
       ctx.closePath();
       const shade = ctx.createLinearGradient(0, TOP, 0, bottom);
-      shade.addColorStop(0, `${ink}30`);
-      shade.addColorStop(1, `${ink}06`);
+      shade.addColorStop(0, `${ink}47`);
+      shade.addColorStop(1, `${ink}12`);
       ctx.fillStyle = shade;
       ctx.fill();
 
       ctx.fillStyle = ink;
-      for (const point of points) {
+      for (const point of visiblePoints) {
         ctx.beginPath();
-        ctx.arc(x(point.hour), y(point[field]), point === active ? 4.5 : 2, 0, Math.PI * 2);
+        ctx.arc(x(point.hour), y(point[field]), point === active ? 5 : 3.9, 0, Math.PI * 2);
         ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
       }
     }
-  }, [size, spacing, active, activeX, mode, points, occupancy, numbers]);
+  }, [size, spacing, active, activeX, mode, points, visiblePoints, firstHour, lastHour, occupancy, numbers]);
 
   return (
     <div
       className="people-flow__chart"
-      tabIndex={points.length ? 0 : undefined}
+      tabIndex={visiblePoints.length ? 0 : undefined}
       aria-label={label}
       onPointerMove={(event) => {
         const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
         const index = Math.floor((x - LEFT) / spacing);
-        setHover(points[index] ? index : null);
+        setHover(visiblePoints[index] ? index : null);
       }}
       onPointerLeave={() => setHover(null)}
-      onFocus={() => setFocus(points.length - 1)}
+      onFocus={() => setFocus(visiblePoints.length - 1)}
       onBlur={() => setFocus(null)}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
@@ -166,7 +197,7 @@ export default function FlowChart({ points, mode, label, numbers }: {
           event.preventDefault();
           setHover(null);
           const offset = event.key === 'ArrowLeft' ? -1 : 1;
-          setFocus((index) => Math.max(0, Math.min(points.length - 1, (index ?? 0) + offset)));
+          setFocus((index) => Math.max(0, Math.min(visiblePoints.length - 1, (index ?? 0) + offset)));
         }
       }}
     >

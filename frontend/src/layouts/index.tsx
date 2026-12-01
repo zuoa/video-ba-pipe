@@ -7,7 +7,7 @@ import LicenseBanner from '@/components/LicenseBanner';
 export default function Layout() {
   const location = useLocation();
   const isStandalonePage =
-    location.pathname === '/login' || location.pathname === '/alert-wall';
+    location.pathname === '/login' || location.pathname === '/alert-wall' || /^\/people-flow\/?$/.test(location.pathname);
 
   if (isStandalonePage) {
     return (

@@ -1,5 +1,6 @@
 // English templates preserve numbered placeholders for localized word order.
 export const uiTemplatesEnglish: Record<string, string> = {
+  "已选 __VAR0__ 个编排": "__VAR0__ workflows selected",
   "计算顺序：__VAR0__ ÷ __VAR1__": "Calculation: __VAR0__ ÷ __VAR1__",
   "目标框来自 __VAR0__": "Target box input is __VAR0__",
   "计数线 __VAR0__": "Counting line __VAR0__",
