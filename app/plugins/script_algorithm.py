@@ -13,6 +13,7 @@ from app.core.algorithm import BaseAlgorithm
 from app.core.cv2_compat import cv2, require_cv2
 from app.core.frame_utils import (
     detect_frame_pixel_format,
+    frame_to_bgr,
     frame_to_rgb,
     infer_frame_dimensions,
     rgb_to_frame_format,
@@ -181,6 +182,8 @@ class ScriptAlgorithm(BaseAlgorithm):
             raise ScriptLoadError(f"脚本缺少必需的函数: {self.entry_function}")
 
         self.process_func = getattr(self.script_module, self.entry_function)
+        self._process_param_names = tuple(inspect.signature(self.process_func).parameters.keys())
+        self._process_param_set = frozenset(self._process_param_names)
 
         # 获取执行器
         self.executor = get_script_executor(timeout=self.timeout, memory_limit_mb=self.memory_limit)
@@ -198,6 +201,8 @@ class ScriptAlgorithm(BaseAlgorithm):
         upstream_results: dict = None,
         frame_timestamp=None,
         frame_monotonic=None,
+        shared_frame_view=None,
+        shm_frame_ref=None,
     ) -> dict:
         """
         处理帧（执行脚本）
@@ -222,19 +227,50 @@ class ScriptAlgorithm(BaseAlgorithm):
         frame_width, frame_height = infer_frame_dimensions(frame, pixel_format=input_pixel_format)
         frame_for_script = frame
         frame_rgb = None
+        frame_bgr = None
+        frame_modified_by_hook = False
+
+        def _resolve_frame_rgb():
+            nonlocal frame_rgb
+            if frame_rgb is not None:
+                return frame_rgb
+            if shared_frame_view is not None and not frame_modified_by_hook:
+                frame_rgb = shared_frame_view.get_rgb()
+                return frame_rgb
+            frame_rgb = frame_to_rgb(
+                frame_for_script,
+                pixel_format=input_pixel_format,
+                width=frame_width,
+                height=frame_height,
+            )
+            return frame_rgb
+
+        def _resolve_frame_bgr():
+            nonlocal frame_bgr
+            if frame_bgr is not None:
+                return frame_bgr
+            if shared_frame_view is not None and not frame_modified_by_hook:
+                frame_bgr = shared_frame_view.get_bgr()
+                return frame_bgr
+            if frame_rgb is not None:
+                require_cv2()
+                frame_bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
+                return frame_bgr
+            frame_bgr = frame_to_bgr(
+                frame_for_script,
+                pixel_format=input_pixel_format,
+                width=frame_width,
+                height=frame_height,
+            )
+            return frame_bgr
 
         # 1. 执行pre_detect Hooks（Hook 边界仍使用 RGB，主链路保持 NV12）
         if self.algorithm_id:
             if self.hook_manager.has_hooks_for_algorithm(self.algorithm_id, 'pre_detect'):
-                frame_rgb = frame_to_rgb(
-                    frame,
-                    pixel_format=input_pixel_format,
-                    width=frame_width,
-                    height=frame_height,
-                )
+                rgb_input = _resolve_frame_rgb()
                 modified_frame_rgb, should_skip = self.hook_manager.execute_pre_detect_hooks(
                     self.algorithm_id,
-                    frame_rgb.copy(),
+                    rgb_input.copy(),
                     self.config.get('source_id', 0),
                 )
 
@@ -243,19 +279,19 @@ class ScriptAlgorithm(BaseAlgorithm):
                     return {'detections': [], 'metadata': {'sample_status': 'skipped'}}
 
                 frame_rgb = modified_frame_rgb
+                frame_bgr = None
+                frame_modified_by_hook = True
                 frame_for_script = rgb_to_frame_format(modified_frame_rgb, input_pixel_format)
 
         # 2. 执行脚本
         try:
-            sig = inspect.signature(self.process_func)
-            if 'frame_rgb' in sig.parameters or 'frame_bgr' in sig.parameters:
-                if frame_rgb is None:
-                    frame_rgb = frame_to_rgb(
-                        frame_for_script,
-                        pixel_format=input_pixel_format,
-                        width=frame_width,
-                        height=frame_height,
-                    )
+            param_names = getattr(self, '_process_param_names', None)
+            param_set = getattr(self, '_process_param_set', None)
+            if param_names is None or param_set is None:
+                param_names = tuple(inspect.signature(self.process_func).parameters.keys())
+                param_set = frozenset(param_names)
+                self._process_param_names = param_names
+                self._process_param_set = param_set
 
             all_args = {
                 'frame': frame_for_script,
@@ -269,13 +305,14 @@ class ScriptAlgorithm(BaseAlgorithm):
                 'frame_timestamp': frame_timestamp,
                 'frame_monotonic': frame_monotonic,
             }
-            if 'frame_rgb' in sig.parameters:
-                all_args['frame_rgb'] = frame_rgb
-            if 'frame_bgr' in sig.parameters and frame_rgb is not None:
-                require_cv2()
-                all_args['frame_bgr'] = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
+            if 'frame_rgb' in param_set:
+                all_args['frame_rgb'] = _resolve_frame_rgb()
+            if 'frame_bgr' in param_set:
+                all_args['frame_bgr'] = _resolve_frame_bgr()
+            if 'shm_frame_ref' in param_set:
+                all_args['shm_frame_ref'] = None if frame_modified_by_hook else shm_frame_ref
             script_args = {}
-            for param_name in sig.parameters:
+            for param_name in param_names:
                 if param_name in all_args:
                     script_args[param_name] = all_args[param_name]
 
@@ -318,17 +355,11 @@ class ScriptAlgorithm(BaseAlgorithm):
             detections = result.get('detections', [])
             metadata = result.get('metadata', {})
 
-            # 4. 执行post_detect Hooks
-            if self.algorithm_id:
-                if frame_rgb is None:
-                    frame_rgb = frame_to_rgb(
-                        frame_for_script,
-                        pixel_format=input_pixel_format,
-                        width=frame_width,
-                        height=frame_height,
-                    )
+            # 4. 执行post_detect Hooks（无 hook 时不触发整帧转 RGB）
+            if self.algorithm_id and self.hook_manager.has_hooks_for_algorithm(self.algorithm_id, 'post_detect'):
+                hook_rgb = _resolve_frame_rgb()
                 filtered_detections, should_skip = self.hook_manager.execute_post_detect_hooks(
-                    self.algorithm_id, detections, frame_rgb, self.config.get('source_id', 0)
+                    self.algorithm_id, detections, hook_rgb, self.config.get('source_id', 0)
                 )
 
                 if should_skip:

@@ -62,9 +62,68 @@ class BaseAlgorithm(ABC):
         pass
     
     @staticmethod
+    def _roi_regions_cache_key(roi_regions: list):
+        """Canonical hashable key for ROI regions list, or None if unhashable."""
+        try:
+            key_items = []
+            for region in roi_regions:
+                if not isinstance(region, dict):
+                    return None
+                polygon = region.get('polygon')
+                if polygon is None:
+                    polygon = region.get('points')
+                if polygon is None:
+                    polygon = region.get('coordinates')
+                if polygon is None:
+                    key_items.append((None,))
+                    continue
+                pts_key = []
+                for pt in polygon:
+                    if isinstance(pt, dict):
+                        pts_key.append((round(float(pt.get('x', 0)), 6), round(float(pt.get('y', 0)), 6)))
+                    elif isinstance(pt, (list, tuple, np.ndarray)) and len(pt) >= 2:
+                        pts_key.append((round(float(pt[0]), 6), round(float(pt[1]), 6)))
+                    else:
+                        return None
+                key_items.append(tuple(pts_key))
+            return tuple(key_items)
+        except Exception:
+            return None
+
+    @staticmethod
+    @lru_cache(maxsize=256)
+    def _build_cached_roi_mask(height: int, width: int, regions_key: tuple) -> np.ndarray:
+        mask = np.zeros((height, width), dtype=np.uint8)
+        try:
+            cv2_impl = require_cv2()
+        except ImportError:
+            cv2_impl = None
+
+        for pts_tuple in regions_key:
+            if not pts_tuple or pts_tuple == (None,):
+                continue
+            pts = BaseAlgorithm._resolve_roi_points({'polygon': list(pts_tuple)}, width, height)
+            if pts is None:
+                continue
+            if cv2_impl is not None:
+                cv2_impl.fillPoly(mask, [pts.astype(np.int32)], 255)
+            else:
+                BaseAlgorithm._fill_polygon_numpy(mask, pts, 255)
+
+        mask.setflags(write=False)
+        return mask
+
+    @staticmethod
+    @lru_cache(maxsize=32)
+    def _build_cached_full_mask(height: int, width: int) -> np.ndarray:
+        mask = np.full((height, width), 255, dtype=np.uint8)
+        mask.setflags(write=False)
+        return mask
+
+    @staticmethod
     def create_roi_mask(frame_shape: tuple, roi_regions: list) -> np.ndarray:
         """
-        根据ROI热区配置创建掩码
+        根据ROI热区配置创建掩码（按分辨率与多边形签名缓存，避免每帧重复 fillPoly）
 
         Args:
             frame_shape: 图像形状 (height, width, channels)
@@ -73,19 +132,21 @@ class BaseAlgorithm(ABC):
         Returns:
             mask: 二值掩码，热区内为255，热区外为0
         """
+        height, width = int(frame_shape[0]), int(frame_shape[1])
         if not roi_regions:
-            # 如果没有ROI配置，返回全白掩码（全画面检测）
-            return np.ones((frame_shape[0], frame_shape[1]), dtype=np.uint8) * 255
+            return BaseAlgorithm._build_cached_full_mask(height, width)
 
-        # 创建黑色掩码
-        mask = np.zeros((frame_shape[0], frame_shape[1]), dtype=np.uint8)
-        height, width = frame_shape[0], frame_shape[1]
+        regions_key = BaseAlgorithm._roi_regions_cache_key(roi_regions)
+        if regions_key is not None:
+            return BaseAlgorithm._build_cached_roi_mask(height, width, regions_key)
+
+        # Fallback for custom/unhashable region objects
+        mask = np.zeros((height, width), dtype=np.uint8)
         try:
             cv2_impl = require_cv2()
         except ImportError:
             cv2_impl = None
 
-        # 在每个ROI区域绘制白色多边形
         for region in roi_regions:
             pts = BaseAlgorithm._resolve_roi_points(region, width, height)
             if pts is None:

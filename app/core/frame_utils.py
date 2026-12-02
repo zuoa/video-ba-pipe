@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 from typing import Optional, Tuple
 
 import numpy as np
@@ -201,8 +202,16 @@ def nv12_to_rgb(
     height: Optional[int] = None,
 ) -> np.ndarray:
     require_cv2()
-    frame_bgr = nv12_to_bgr(frame_nv12, width=width, height=height)
-    return cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    if isinstance(frame_nv12, np.ndarray):
+        if width is None or height is None:
+            width, height = infer_frame_dimensions(frame_nv12, pixel_format="nv12")
+        frame_nv12 = ensure_frame_array(frame_nv12, width, height, "nv12")
+    else:
+        if width is None or height is None:
+            raise ValueError("width and height are required for NV12 byte buffers")
+        frame_nv12 = reshape_frame(frame_nv12, width, height, "nv12")
+
+    return cv2.cvtColor(frame_nv12, cv2.COLOR_YUV2RGB_NV12)
 
 
 def yuv420p_to_bgr(
@@ -229,8 +238,16 @@ def yuv420p_to_rgb(
     height: Optional[int] = None,
 ) -> np.ndarray:
     require_cv2()
-    frame_bgr = yuv420p_to_bgr(frame_yuv420p, width=width, height=height)
-    return cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    if isinstance(frame_yuv420p, np.ndarray):
+        if width is None or height is None:
+            width, height = infer_frame_dimensions(frame_yuv420p, pixel_format="yuv420p")
+        frame_yuv420p = ensure_frame_array(frame_yuv420p, width, height, "yuv420p")
+    else:
+        if width is None or height is None:
+            raise ValueError("width and height are required for YUV420P byte buffers")
+        frame_yuv420p = reshape_frame(frame_yuv420p, width, height, "yuv420p")
+
+    return cv2.cvtColor(frame_yuv420p, cv2.COLOR_YUV2RGB_I420)
 
 
 def frame_to_bgr(
@@ -310,3 +327,113 @@ def rgb_to_frame_format(frame_rgb: np.ndarray, pixel_format: str) -> np.ndarray:
         return rgb_to_yuv420p(frame_rgb)
 
     raise ValueError(f"Unsupported pixel format: {pixel_format}")
+
+
+def nv12_crop_to_rgb(
+    frame_nv12: np.ndarray,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> Optional[np.ndarray]:
+    """Convert only an aligned NV12 sub-rectangle to RGB, avoiding full-frame color conversion."""
+    require_cv2()
+    if width is None or height is None:
+        width, height = infer_frame_dimensions(frame_nv12, pixel_format="nv12")
+    frame_nv12 = ensure_frame_array(frame_nv12, width, height, "nv12")
+
+    ix1 = max(0, min(int(x1), width))
+    iy1 = max(0, min(int(y1), height))
+    ix2 = max(0, min(int(x2), width))
+    iy2 = max(0, min(int(y2), height))
+    if ix2 <= ix1 or iy2 <= iy1:
+        return None
+
+    # Align sub-rectangle to even coordinates required by NV12 4:2:0 subsampling
+    ax1 = ix1 & ~1
+    ay1 = iy1 & ~1
+    ax2 = min(width, (ix2 + 1) & ~1)
+    ay2 = min(height, (iy2 + 1) & ~1)
+    if ax2 <= ax1 or ay2 <= ay1:
+        return None
+
+    sub_w = ax2 - ax1
+    sub_h = ay2 - ay1
+    y_plane = frame_nv12[ay1:ay2, ax1:ax2]
+    uv_plane = frame_nv12[height + (ay1 // 2):height + (ay2 // 2), ax1:ax2]
+    sub_nv12 = np.empty((sub_h * 3 // 2, sub_w), dtype=np.uint8)
+    sub_nv12[:sub_h, :] = y_plane
+    sub_nv12[sub_h:, :] = uv_plane
+    sub_rgb = cv2.cvtColor(sub_nv12, cv2.COLOR_YUV2RGB_NV12)
+    return sub_rgb[(iy1 - ay1):(iy2 - ay1), (ix1 - ax1):(ix2 - ax1)]
+
+
+class SharedFrameView:
+    """Thread-safe lazy cache of derived RGB/BGR arrays shared across workflows on one source."""
+
+    __slots__ = (
+        "frame",
+        "pixel_format",
+        "width",
+        "height",
+        "_lock",
+        "_rgb",
+        "_bgr",
+    )
+
+    def __init__(
+        self,
+        frame: np.ndarray,
+        pixel_format: str = "nv12",
+        width: Optional[int] = None,
+        height: Optional[int] = None,
+    ):
+        self.frame = frame
+        self.pixel_format = detect_frame_pixel_format(frame, pixel_format=pixel_format)
+        if width is None or height is None:
+            width, height = infer_frame_dimensions(frame, pixel_format=self.pixel_format)
+        self.width = int(width)
+        self.height = int(height)
+        self._lock = threading.Lock()
+        self._rgb: Optional[np.ndarray] = None
+        self._bgr: Optional[np.ndarray] = None
+
+    def get_rgb(self) -> np.ndarray:
+        rgb = self._rgb
+        if rgb is not None:
+            return rgb
+        with self._lock:
+            if self._rgb is not None:
+                return self._rgb
+            converted = frame_to_rgb(
+                self.frame,
+                pixel_format=self.pixel_format,
+                width=self.width,
+                height=self.height,
+            )
+            converted.setflags(write=False)
+            self._rgb = converted
+            return converted
+
+    def get_bgr(self) -> np.ndarray:
+        bgr = self._bgr
+        if bgr is not None:
+            return bgr
+        with self._lock:
+            if self._bgr is not None:
+                return self._bgr
+            if self._rgb is not None:
+                require_cv2()
+                converted = cv2.cvtColor(self._rgb, cv2.COLOR_RGB2BGR)
+            else:
+                converted = frame_to_bgr(
+                    self.frame,
+                    pixel_format=self.pixel_format,
+                    width=self.width,
+                    height=self.height,
+                )
+            converted.setflags(write=False)
+            self._bgr = converted
+            return converted

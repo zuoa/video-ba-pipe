@@ -1954,7 +1954,30 @@ class ONNXRuntimeBackend(BaseYoloBackend):
 
         provider_name = config.get("onnx_provider") or config.get("onnx_execution_provider")
         providers = [provider_name] if provider_name else None
-        self.session = runtime.InferenceSession(model_path, providers=providers)
+        sess_options = None
+        if hasattr(runtime, "SessionOptions"):
+            from app.core.runtime_threads import resolve_ort_thread_counts
+
+            cpu_only = not provider_name or "CPU" in str(provider_name).upper()
+            intra_threads, inter_threads = resolve_ort_thread_counts(
+                config,
+                cpu_only=cpu_only,
+            )
+            sess_options = runtime.SessionOptions()
+            sess_options.intra_op_num_threads = intra_threads
+            sess_options.inter_op_num_threads = inter_threads
+            if hasattr(runtime, "ExecutionMode"):
+                sess_options.execution_mode = runtime.ExecutionMode.ORT_SEQUENTIAL
+            if hasattr(runtime, "GraphOptimizationLevel"):
+                sess_options.graph_optimization_level = runtime.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if sess_options is not None:
+            self.session = runtime.InferenceSession(
+                model_path,
+                sess_options=sess_options,
+                providers=providers,
+            )
+        else:
+            self.session = runtime.InferenceSession(model_path, providers=providers)
         self.model = self.session
         input_definition = self.session.get_inputs()[0]
         self.input_name = input_definition.name

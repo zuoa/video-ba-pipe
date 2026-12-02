@@ -43,7 +43,10 @@ from app.config import (
     SOURCE_ROTATION_DRAIN_GRACE_SECONDS,
     DETECTION_SNAPSHOT_ENABLED,
     DETECTION_SNAPSHOT_INTERVAL,
+    DETECTION_SNAPSHOT_ON_DEMAND,
+    DETECTION_SNAPSHOT_VIEWER_TTL_SECONDS,
     DETECTION_SNAPSHOT_SAVE_PATH,
+    WORKFLOW_ZERO_COPY_FRAMES,
 )
 from app.core.compressed_ringbuffer import CompressedVideoRingBuffer
 from app.core.cv2_compat import cv2, require_cv2
@@ -55,6 +58,7 @@ from app.core.builtin_functions import (
     SINGLE_INPUT_FUNCTIONS,
 )
 from app.core.frame_utils import (
+    SharedFrameView,
     detect_frame_pixel_format,
     frame_to_bgr,
     frame_to_rgb,
@@ -144,6 +148,64 @@ except ImportError as exc:  # pragma: no cover - optional in lightweight test en
 DETECTION_JSONL_LOG_LOCK = threading.Lock()
 DETECTION_SNAPSHOT_COORDINATOR_LOCK = threading.Lock()
 DETECTION_SNAPSHOT_SOURCE_STATES = {}
+_DETECTION_SNAPSHOT_VIEWER_CACHE = {'checked_at': 0.0, 'active': False, 'per_source': {}}
+
+
+def touch_detection_snapshot_viewer_lease(source_code: Optional[str] = None) -> None:
+    """Record a recent viewer access so on-demand detection snapshots activate."""
+    try:
+        os.makedirs(DETECTION_SNAPSHOT_SAVE_PATH, exist_ok=True)
+        lease_file = os.path.join(DETECTION_SNAPSHOT_SAVE_PATH, '.viewer_lease')
+        with open(lease_file, 'wb'):
+            pass
+        os.utime(lease_file, None)
+        if source_code:
+            safe_code = "".join(c for c in str(source_code) if c not in ('/', '\\', '\x00')).strip()
+            if safe_code:
+                per_source_file = os.path.join(DETECTION_SNAPSHOT_SAVE_PATH, f'.viewer_lease.{safe_code}')
+                with open(per_source_file, 'wb'):
+                    pass
+                os.utime(per_source_file, None)
+    except Exception:
+        pass
+
+
+def has_active_detection_snapshot_viewer(source_code: Optional[str] = None) -> bool:
+    """Return True if a preview viewer touched the lease within TTL (cached 1s)."""
+    if not DETECTION_SNAPSHOT_ON_DEMAND:
+        return True
+    now_mono = time.monotonic()
+    ttl = float(DETECTION_SNAPSHOT_VIEWER_TTL_SECONDS)
+    now_wall = time.time()
+
+    if now_mono - _DETECTION_SNAPSHOT_VIEWER_CACHE['checked_at'] >= 1.0:
+        global_active = False
+        lease_file = os.path.join(DETECTION_SNAPSHOT_SAVE_PATH, '.viewer_lease')
+        try:
+            mtime = os.path.getmtime(lease_file)
+            global_active = (now_wall - mtime) <= ttl
+        except OSError:
+            global_active = False
+        _DETECTION_SNAPSHOT_VIEWER_CACHE['checked_at'] = now_mono
+        _DETECTION_SNAPSHOT_VIEWER_CACHE['active'] = global_active
+        _DETECTION_SNAPSHOT_VIEWER_CACHE['per_source'].clear()
+
+    if _DETECTION_SNAPSHOT_VIEWER_CACHE['active']:
+        return True
+
+    if source_code:
+        cached = _DETECTION_SNAPSHOT_VIEWER_CACHE['per_source'].get(source_code)
+        if cached is not None:
+            return cached
+        per_source_file = os.path.join(DETECTION_SNAPSHOT_SAVE_PATH, f'.viewer_lease.{source_code}')
+        try:
+            active = (now_wall - os.path.getmtime(per_source_file)) <= ttl
+        except OSError:
+            active = False
+        _DETECTION_SNAPSHOT_VIEWER_CACHE['per_source'][source_code] = active
+        return active
+
+    return False
 
 _GATE_CONDITIONS = frozenset({'detected', 'not_detected', 'true', 'false', 'yes', 'no'})
 _GATE_SKIP_REASON_MESSAGES = {
@@ -260,6 +322,12 @@ class FrameExecutionContext(dict):
         if frame_rgb is not None:
             return frame_rgb
 
+        shared_view = super().get('shared_frame_view')
+        if shared_view is not None:
+            frame_rgb = shared_view.get_rgb()
+            super().__setitem__('frame_rgb', frame_rgb)
+            return frame_rgb
+
         frame_native = self._get_native_frame()
         if frame_native is None:
             return default
@@ -278,6 +346,12 @@ class FrameExecutionContext(dict):
     def _get_frame_bgr(self, default=None):
         frame_bgr = super().get('frame_bgr')
         if frame_bgr is not None:
+            return frame_bgr
+
+        shared_view = super().get('shared_frame_view')
+        if shared_view is not None:
+            frame_bgr = shared_view.get_bgr()
+            super().__setitem__('frame_bgr', frame_bgr)
             return frame_bgr
 
         frame_native = self._get_native_frame()
@@ -1361,6 +1435,8 @@ class WorkflowExecutor:
         upstream_results=None,
         frame=None,
         frame_monotonic=None,
+        shared_frame_view=None,
+        shm_frame_ref=None,
     ):
         if frame_nv12 is None:
             frame_nv12 = frame
@@ -1387,14 +1463,24 @@ class WorkflowExecutor:
             logger.debug(f"[Workflow-{self.workflow_id}] 节点 {node_id} 调用 algo.process，upstream_results: {list(upstream_results.keys())} (共{len(upstream_results)}个上游)")
             logger.debug(f"[Workflow-{self.workflow_id}] 节点 {node_id} 传递给算法的ROI配置: {effective_roi_regions}")
             process_kwargs = {'upstream_results': upstream_results}
-            try:
-                process_params = inspect.signature(algo.process).parameters
-            except (TypeError, ValueError):
-                process_params = {}
+            process_params = getattr(algo, '_cached_process_params', None)
+            if process_params is None:
+                try:
+                    process_params = frozenset(inspect.signature(algo.process).parameters.keys())
+                except (TypeError, ValueError):
+                    process_params = frozenset()
+                try:
+                    algo._cached_process_params = process_params
+                except Exception:
+                    pass
             if 'frame_timestamp' in process_params:
                 process_kwargs['frame_timestamp'] = frame_timestamp
             if 'frame_monotonic' in process_params:
                 process_kwargs['frame_monotonic'] = frame_monotonic
+            if 'shared_frame_view' in process_params:
+                process_kwargs['shared_frame_view'] = shared_frame_view
+            if 'shm_frame_ref' in process_params:
+                process_kwargs['shm_frame_ref'] = shm_frame_ref
             result = algo.process(frame_nv12, effective_roi_regions, **process_kwargs)
             if not counting:
                 result = self._apply_algorithm_confidence_filter(node_id, result)
@@ -2165,11 +2251,15 @@ class WorkflowExecutor:
             upstream_results = self._get_upstream_results(node_id)
 
         try:
-            process_kwargs = {}
-            if frame_monotonic is not None:
-                process_kwargs['frame_monotonic'] = frame_monotonic
             result = self._process_algorithm(
-                node_id, frame_nv12, frame_timestamp, roi_regions, upstream_results, **process_kwargs
+                node_id,
+                frame_nv12,
+                frame_timestamp,
+                roi_regions,
+                upstream_results,
+                frame_monotonic=frame_monotonic,
+                shared_frame_view=context.get('shared_frame_view'),
+                shm_frame_ref=context.get('shm_frame_ref'),
             )
             if result:
                 result['_sample_frame_timestamp'] = frame_timestamp
@@ -4807,7 +4897,15 @@ class WorkflowExecutor:
         except Exception:
             pass
 
-    def run_once(self, frame_nv12: np.ndarray, frame_timestamp: float, executor=None, source_code: str = None):
+    def run_once(
+        self,
+        frame_nv12: np.ndarray,
+        frame_timestamp: float,
+        executor=None,
+        source_code: str = None,
+        shared_frame_view=None,
+        shm_frame_ref=None,
+    ):
         """执行单帧工作流，用于 source host 统一驱动多个工作流。"""
         if not self.running:
             return
@@ -4826,13 +4924,17 @@ class WorkflowExecutor:
                 frame_pixel_format = normalize_pixel_format(VIDEO_FRAME_PIXEL_FORMAT)
                 readonly_frame = frame_nv12.view()
                 readonly_frame.setflags(write=False)
-                frame_width, frame_height = infer_frame_dimensions(
-                    readonly_frame,
-                    pixel_format=frame_pixel_format,
-                )
+                if shared_frame_view is not None:
+                    frame_width = shared_frame_view.width
+                    frame_height = shared_frame_view.height
+                else:
+                    frame_width, frame_height = infer_frame_dimensions(
+                        readonly_frame,
+                        pixel_format=frame_pixel_format,
+                    )
 
                 log_collector = ExecutionLogCollector()
-                context = FrameExecutionContext({
+                context_payload = {
                     'frame_nv12': readonly_frame,
                     'frame_pixel_format': frame_pixel_format,
                     'frame_width': frame_width,
@@ -4842,7 +4944,12 @@ class WorkflowExecutor:
                     'log_collector': log_collector,
                     'roi_regions': [],
                     '_debug_active': debug_active,
-                })
+                }
+                if shared_frame_view is not None:
+                    context_payload['shared_frame_view'] = shared_frame_view
+                if shm_frame_ref is not None:
+                    context_payload['shm_frame_ref'] = shm_frame_ref
+                context = FrameExecutionContext(context_payload)
 
                 with self._state_lock:
                     review_cache_before = {node_id: id(value)
@@ -4904,15 +5011,10 @@ class WorkflowExecutor:
         if not results_snapshot:
             return  # 本工作流的算法节点没有在当前帧执行
 
-        try:
-            frame_rgb = context.get('frame')
-        except Exception:
-            frame_rgb = None
-        if frame_rgb is None:
-            return
-
         safe_code = "".join(c for c in str(source_code) if c not in ('/', '\\', '\x00')).strip()
         if not safe_code:
+            return
+        if DETECTION_SNAPSHOT_ON_DEMAND and not has_active_detection_snapshot_viewer(safe_code):
             return
         save_path = os.path.join(DETECTION_SNAPSHOT_SAVE_PATH, f"{safe_code}.jpg")
 
@@ -4945,6 +5047,14 @@ class WorkflowExecutor:
                 not completing_saved_frame
                 and now - source_state['last_saved_at'] < DETECTION_SNAPSHOT_INTERVAL
             ):
+                return
+
+            # 仅在通过节流门控后才懒加载 RGB 帧，避免节流期内每帧触发 NV12->RGB 转换。
+            try:
+                frame_rgb = context.get('frame')
+            except Exception:
+                frame_rgb = None
+            if frame_rgb is None:
                 return
 
             all_detections = []
@@ -5032,25 +5142,24 @@ class WorkflowExecutor:
         error_count = 0
         max_consecutive_errors = 10
 
+        poll_interval = min(0.05, 0.25 / max(1, int(ANALYSIS_TARGET_FPS)))
+
         try:
             while self.running:
                 try:
-                    # 从 buffer 读取最新帧
-                    # peek_with_timestamp(-1) 获取最新的帧和时间戳（不消费帧，支持多 workflow 共享）
-                    peek_result = self.buffer.peek_with_timestamp(-1)
+                    # 使用 peek_if_newer_with_timestamp 在同一把锁内比对时间戳，
+                    # 避免 1000Hz 无条件拷贝最新帧。
+                    peek_result = self.buffer.peek_if_newer_with_timestamp(
+                        self.last_frame_timestamp,
+                        -1,
+                        copy=not WORKFLOW_ZERO_COPY_FRAMES,
+                    )
 
                     if peek_result is None:
-                        # 缓冲区为空，短暂休眠后继续
-                        time.sleep(0.01)
+                        time.sleep(poll_interval)
                         continue
 
                     frame_nv12, frame_timestamp = peek_result
-
-                    # 检查是否为新的帧（避免重复处理同一帧）
-                    if self.last_frame_timestamp is not None and frame_timestamp == self.last_frame_timestamp:
-                        # 帧未更新，短暂休眠后继续
-                        time.sleep(0.001)  # 短暂休眠避免 CPU 占用过高
-                        continue
 
                     # 更新最后处理的帧时间戳
                     self.last_frame_timestamp = frame_timestamp

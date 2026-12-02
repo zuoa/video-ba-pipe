@@ -477,17 +477,21 @@ def process(frame: np.ndarray,
     """
     from app import logger
     import time
-    from app.core.frame_utils import nv12_to_rgb
-    
+    from app.core.frame_utils import frame_to_bgr
+
     start_time = time.time()
-    if pixel_format == 'nv12':
-        frame = nv12_to_rgb(frame, width=frame_width, height=frame_height)
-    
+    frame_bgr = frame_to_bgr(
+        frame,
+        pixel_format=pixel_format,
+        width=frame_width,
+        height=frame_height,
+    )
+
     # 1. 检查状态
     if state is None or not state.get('models'):
         logger.warning("[YOLO多模型] 模型未初始化")
         return build_result([], metadata={'error': 'Models not initialized'})
-    
+
     # 2. ROI模式
     roi_mode = config.get('roi_mode', 'post_filter')
     roi_regions_effective = roi_regions
@@ -495,7 +499,7 @@ def process(frame: np.ndarray,
         roi_regions_effective = [{**r, 'mode': roi_mode} for r in roi_regions]
 
     # 3. 前掩码（若配置了 pre_mask）
-    frame_to_detect, _ = apply_roi(frame, [], roi_regions_effective)
+    frame_to_detect, _ = apply_roi(frame_bgr, [], roi_regions_effective)
     logger.debug(f"[YOLO多模型] ROI模式: {roi_mode}")
 
     # 4. 执行多模型检测
@@ -511,7 +515,7 @@ def process(frame: np.ndarray,
             class_filter = [model_cfg.get('class', 0)]
 
             results = model.predict(
-                cv2.cvtColor(frame_to_detect, cv2.COLOR_RGB2BGR),
+                frame_to_detect,
                 save=False,
                 classes=class_filter,
                 conf=conf_thresh,
@@ -637,7 +641,7 @@ def process(frame: np.ndarray,
     detections_before_roi = len(detections)
     roi_filtered_count = 0
     if roi_regions_effective and detections:
-        _, detections = apply_roi(frame, detections, roi_regions_effective)
+        _, detections = apply_roi(frame_bgr, detections, roi_regions_effective)
         roi_filtered_count = detections_before_roi - len(detections)
         if roi_filtered_count > 0:
             logger.debug(f"[YOLO多模型] ROI过滤移除 {roi_filtered_count} 个检测")

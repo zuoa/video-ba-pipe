@@ -2158,6 +2158,11 @@ def get_image(file_path):
         ):
             abort(403, description="Media URL signature is missing, invalid, or expired")
             
+        if base_type == 'detection_snapshots':
+            from app.core.workflow_executor import touch_detection_snapshot_viewer_lease
+            source_stem = Path(relative_path).stem
+            touch_detection_snapshot_viewer_lease(source_stem)
+
         base_path = allowed_bases[base_type]
         
         # 构建完整的文件路径

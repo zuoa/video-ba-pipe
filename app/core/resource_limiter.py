@@ -1,12 +1,72 @@
 """
 资源限制器 - 控制脚本执行资源使用
 """
+import logging
 import signal
 import threading
 import time
 import traceback
 from contextlib import contextmanager
 from typing import Optional, Callable, Any
+
+
+_watchdog_logger = logging.getLogger(__name__)
+
+
+class _TimeoutWatchdog:
+    """Single background daemon thread tracking non-main-thread execution deadlines.
+
+    Replaces creating and cancelling a ``threading.Timer`` OS thread on every
+    frame execution.
+    """
+
+    def __init__(self, check_interval: float = 1.0):
+        self._lock = threading.Lock()
+        self._entries: dict[int, list] = {}
+        self._next_token = 1
+        self._check_interval = check_interval
+        self._thread: Optional[threading.Thread] = None
+
+    def _ensure_started(self):
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._thread = threading.Thread(
+            target=self._run,
+            name="resource-timeout-watchdog",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def register(self, seconds: float) -> int:
+        deadline = time.monotonic() + float(seconds)
+        with self._lock:
+            token = self._next_token
+            self._next_token += 1
+            self._entries[token] = [deadline, float(seconds), False]
+            self._ensure_started()
+            return token
+
+    def unregister(self, token: int) -> None:
+        with self._lock:
+            self._entries.pop(token, None)
+
+    def _run(self):
+        while True:
+            time.sleep(self._check_interval)
+            now = time.monotonic()
+            expired = []
+            with self._lock:
+                for entry in self._entries.values():
+                    if not entry[2] and now >= entry[0]:
+                        entry[2] = True
+                        expired.append(entry[1])
+            for seconds in expired:
+                _watchdog_logger.warning(
+                    f"脚本执行超过 {seconds} 秒（在非主线程中无法强制中断）"
+                )
+
+
+_global_timeout_watchdog = _TimeoutWatchdog()
 
 
 class TimeoutError(Exception):
@@ -74,22 +134,13 @@ class ResourceLimiter:
                 signal.alarm(0)  # 取消闹钟
                 signal.signal(signal.SIGALRM, old_handler)  # 恢复原处理器
         else:
-            # 在非主线程或 Windows 系统中，不强制超时
-            # 使用线程定时器来记录超时，但不会中断执行
-            import logging
-            logger = logging.getLogger(__name__)
-
-            def timeout_warning():
-                logger.warning(f"脚本执行超过 {seconds} 秒（在非主线程中无法强制中断）")
-
-            timer = threading.Timer(seconds, timeout_warning)
-            timer.daemon = True
-            timer.start()
-
+            # 在非主线程或 Windows 系统中，使用单进程后台 watchdog 线程监控超时，
+            # 避免每帧创建/销毁 threading.Timer OS 线程。
+            token = _global_timeout_watchdog.register(seconds)
             try:
                 yield
             finally:
-                timer.cancel()
+                _global_timeout_watchdog.unregister(token)
 
     def measure_memory(self) -> int:
         """

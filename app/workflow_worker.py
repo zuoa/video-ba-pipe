@@ -10,12 +10,20 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app.core.runtime_threads import (
+    apply_worker_thread_defaults,
+    configure_opencv_threads,
+)
+
+apply_worker_thread_defaults()
+
 from app import logger
 from app.core.workflow_executor import WorkflowExecutor
 
 
 def main(args):
     """工作流工作进程主函数"""
+    configure_opencv_threads()
     logger.info(f"[WorkflowWorker:{os.getpid()}] 工作流工作进程启动，参数: {args}")
     workflow_id = args.workflow_id
     executor = WorkflowExecutor(workflow_id)

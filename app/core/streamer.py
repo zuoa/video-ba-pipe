@@ -149,7 +149,7 @@ class BaseStreamer(ABC):
                 command,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                bufsize=10 ** 8
+                bufsize=262144
             )
 
             self._running = True
@@ -230,6 +230,9 @@ class RTSPStreamer(BaseStreamer):
 
         return [
             'ffmpeg',
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-nostats',
             '-rtsp_transport', self.transport,
             '-fflags', 'nobuffer+discardcorrupt',
             '-analyzeduration', '0',
@@ -268,7 +271,7 @@ class FileStreamer(BaseStreamer):
         """构建FFmpeg命令用于读取文件。"""
         logger.info(f"为文件流构建FFmpeg命令: {self.source}")
 
-        command = ['ffmpeg']
+        command = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostats']
 
         # 如果需要循环播放
         if self.loop:
@@ -305,6 +308,9 @@ class HTTPFLVStreamer(BaseStreamer):
 
         return [
             'ffmpeg',
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-nostats',
             '-i', self.source,
             '-an',  # 禁用音频
             '-dn',  # 禁用数据流
@@ -332,6 +338,9 @@ class HLSStreamer(BaseStreamer):
 
         return [
             'ffmpeg',
+            '-hide_banner',
+            '-loglevel', 'error',
+            '-nostats',
             '-i', self.source,
             '-an',  # 禁用音频
             '-dn',  # 禁用数据流

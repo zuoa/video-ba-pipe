@@ -2,8 +2,10 @@ import argparse
 import logging
 import math
 import os
+import queue
 import signal
 import sys
+import threading
 import time
 from multiprocessing import resource_tracker
 
@@ -32,6 +34,7 @@ from app.config import (
     FFMPEG_SW_DECODER_THREADS,
     FFMPEG_SW_KEYFRAME_FALLBACK_SECONDS,
     FFMPEG_SW_KEYFRAME_FALLBACK_MIN_BYTES,
+    DECODER_CAP_OUTPUT_FPS,
     DECODER_OUTPUT_QUEUE_SIZE,
     RECORDING_BUFFER_DURATION,
     RECORDING_COMPRESSED_MAX_BYTES,
@@ -121,9 +124,12 @@ class DecoderWorker:
         self.recording_last_write_time = 0.0
         self.recording_frame_interval = 1.0 / self.recording_target_fps if self.recording_target_fps > 0 else 0.0
 
-        # Snapshot
+        # Snapshot (drop-oldest async worker so JPEG encoding never stalls decode loop)
         self.last_snapshot_time = 0
         self.snapshot_interval = SNAPSHOT_INTERVAL
+        self._snapshot_queue: queue.Queue = queue.Queue(maxsize=1)
+        self._snapshot_stop_event = threading.Event()
+        self._snapshot_thread = None
 
         # 健康监控
         self.last_frame_time = None  # 最后一次成功获取帧的时间
@@ -274,13 +280,18 @@ class DecoderWorker:
             *NVDEC_DECODER_TYPES,
             *RKMPP_DECODER_TYPES,
         }
+        keyframes_only = bool(
+            self.decoder_config.get('keyframes_only', DECODE_KEYFRAMES_ONLY)
+        )
+        # Allow direct single-stage RTSP with keyframes_only for software FFmpeg
+        # decoders (eliminates double-FFmpeg + Python packet relay on SW fallback),
+        # while keeping hardware decoders (e.g. RKMPP) isolated for keyframes_only.
+        if keyframes_only and decoder_type not in {'ffmpeg_sw', 'ffmpeg'}:
+            return False
         return (
             self.direct_rtsp_enabled
             and self._resolved_stream_type() == 'rtsp'
             and decoder_type in ffmpeg_direct_types
-            and not bool(
-                self.decoder_config.get('keyframes_only', DECODE_KEYFRAMES_ONLY)
-            )
         )
 
     def _decoder_kwargs(self, source, *, direct_rtsp: bool) -> dict:
@@ -321,12 +332,26 @@ class DecoderWorker:
             *RKMPP_DECODER_TYPES,
         }
         if decoder_type in ffmpeg_types:
-            output_fps = self._configured_decode_output_fps(source)
-            kwargs['output_fps'] = output_fps
-            logger.info(
-                "FFmpeg 解码输出帧率使用视频源配置: "
-                f"{output_fps or 'unlimited'} fps"
+            configured_fps = self._configured_decode_output_fps(source)
+            cap_output_fps = bool(
+                self.decoder_config.get('cap_output_fps', DECODER_CAP_OUTPUT_FPS)
             )
+            if cap_output_fps and configured_fps > 0:
+                output_fps = self._required_decode_output_fps(configured_fps)
+                self.expected_fps = output_fps
+                logger.info(
+                    "FFmpeg 解码输出帧率按消费需求封顶: "
+                    f"source_fps={configured_fps} -> output_fps={output_fps} fps"
+                )
+            else:
+                output_fps = configured_fps
+                if output_fps > 0:
+                    self.expected_fps = min(self.expected_fps, output_fps) if self.expected_fps > 0 else output_fps
+                logger.info(
+                    "FFmpeg 解码输出帧率使用视频源配置: "
+                    f"{output_fps or 'unlimited'} fps"
+                )
+            kwargs['output_fps'] = output_fps
         if decoder_type in NVDEC_DECODER_TYPES:
             kwargs['device_id'] = int(
                 self.decoder_config.get('device_id', HW_DECODE_NV_GPU_INDEX)
@@ -527,17 +552,50 @@ class DecoderWorker:
             >= FFMPEG_SW_KEYFRAME_FALLBACK_SECONDS
         )
 
+    def _ensure_snapshot_worker(self):
+        if self._snapshot_thread is not None and self._snapshot_thread.is_alive():
+            return
+        self._snapshot_stop_event.clear()
+        self._snapshot_thread = threading.Thread(
+            target=self._snapshot_loop,
+            name="decoder-snapshot",
+            daemon=True,
+        )
+        self._snapshot_thread.start()
+
+    def _snapshot_loop(self):
+        while not self._snapshot_stop_event.is_set():
+            try:
+                item = self._snapshot_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if item is None:
+                break
+            frame, filepath = item
+            try:
+                save_frame(frame, filepath)
+            except Exception as exc:
+                logger.warning(f"异步保存解码快照失败: {exc}")
+
     def snapshot(self, frame):
-        """保存快照"""
+        """异步保存快照（drop-oldest，避免 JPEG 编码阻塞解码主循环）"""
         if SNAPSHOT_ENABLED:
             current_time = time.time()
             if current_time - self.last_snapshot_time < self.snapshot_interval:
                 return
             self.last_snapshot_time = current_time
 
-            # 如果启用快照功能，保存当前帧为图片
             filepath = os.path.join(SNAPSHOT_SAVE_PATH, f"{self.source_info.get('code')}.jpg")
-            save_frame(frame, filepath)
+            self._ensure_snapshot_worker()
+            frame_copy = frame.copy() if hasattr(frame, 'copy') else frame
+            try:
+                self._snapshot_queue.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._snapshot_queue.put_nowait((frame_copy, filepath))
+            except queue.Full:
+                pass
 
     def start(self):
         """启动解码工作流程"""
@@ -615,12 +673,6 @@ class DecoderWorker:
                                 ) * 1000
                             analysis_written_count += 1
                             wrote_analysis = True
-
-                            # 定期更新监控时间戳（避免每次写帧都更新）
-                            if HEALTH_MONITOR_ENABLED and \
-                               current_time - self.last_monitor_update >= MONITOR_UPDATE_INTERVAL:
-                                self.analysis_buffer.update_last_write_time(current_time)
-                                self.last_monitor_update = current_time
 
                         else:
                             analysis_skipped_count += 1
@@ -829,6 +881,13 @@ class DecoderWorker:
         """清理资源"""
         logger.info("开始清理资源...")
         self.running = False
+        self._snapshot_stop_event.set()
+        try:
+            self._snapshot_queue.put_nowait(None)
+        except queue.Full:
+            pass
+        if self._snapshot_thread is not None and self._snapshot_thread.is_alive():
+            self._snapshot_thread.join(timeout=1.0)
         self._cleanup_decode_path()
 
         if self.analysis_buffer:

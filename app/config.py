@@ -163,6 +163,8 @@ os.makedirs(SNAPSHOT_SAVE_PATH, exist_ok=True)
 # 无活跃 workflow/检测时回退显示原始快照。
 DETECTION_SNAPSHOT_ENABLED = os.getenv('DETECTION_SNAPSHOT_ENABLED', 'true').lower() in ('true', '1', 'yes')
 DETECTION_SNAPSHOT_INTERVAL = float(os.getenv('DETECTION_SNAPSHOT_INTERVAL', '5'))  # 秒，比原始快照更勤
+DETECTION_SNAPSHOT_ON_DEMAND = os.getenv('DETECTION_SNAPSHOT_ON_DEMAND', 'false').lower() in ('true', '1', 'yes', 'on')
+DETECTION_SNAPSHOT_VIEWER_TTL_SECONDS = max(5.0, float(os.getenv('DETECTION_SNAPSHOT_VIEWER_TTL_SECONDS', '30')))
 DETECTION_SNAPSHOT_SAVE_PATH = _resolve_data_path('DETECTION_SNAPSHOT_PATH', 'detection_snapshots')
 os.makedirs(DETECTION_SNAPSHOT_SAVE_PATH, exist_ok=True)
 
@@ -187,6 +189,20 @@ VIDEO_FRAME_PIXEL_FORMAT = (os.getenv('VIDEO_FRAME_PIXEL_FORMAT') or 'nv12').str
 # 软件解码性能调优
 # ffmpeg 软解默认限制为单线程，避免多路并发时每路自动拉满 CPU。
 FFMPEG_SW_DECODER_THREADS = max(1, int(os.getenv('FFMPEG_SW_DECODER_THREADS', '1')))
+# FFmpeg 滤镜/缩放线程上限（默认 1，避免多路并发时 swscale/filtergraph 抢核）
+FFMPEG_FILTER_THREADS = max(1, int(os.getenv('FFMPEG_FILTER_THREADS', '1')))
+# 按消费端（分析/录制）所需帧率封顶 FFmpeg 输出帧率，避免多余 CPU 缩放与管道拷贝
+DECODER_CAP_OUTPUT_FPS = os.getenv('DECODER_CAP_OUTPUT_FPS', 'true').lower() in ('true', '1', 'yes', 'on')
+# RK3588 RKMPP 硬件解码启用 RGA 硬件缩放（自动探测并在不支持时回退 CPU swscale）
+RKMPP_RGA_SCALE_ENABLED = os.getenv('RKMPP_RGA_SCALE_ENABLED', 'true').lower() in ('true', '1', 'yes', 'on')
+# NVDEC 硬解优先使用 cuvid 内置 -resize 硬件缩放
+NVDEC_HW_RESIZE_ENABLED = os.getenv('NVDEC_HW_RESIZE_ENABLED', 'true').lower() in ('true', '1', 'yes', 'on')
+# RKNN 多核并发模式: per_core | global_lock；支持每模型多 worker 分核并行
+RKNN_CONCURRENT_MODE = (os.getenv('RKNN_CONCURRENT_MODE') or 'per_core').strip().lower()
+RKNN_WORKERS_PER_MODEL = max(1, int(os.getenv('RKNN_WORKERS_PER_MODEL', '3')))
+# 运行拓扑模式: per_source（按源独立进程）| sharded（多源分片进程池）
+EXECUTION_TOPOLOGY = (os.getenv('EXECUTION_TOPOLOGY') or 'per_source').strip().lower()
+SHARD_MAX_SOURCES = max(1, int(os.getenv('SHARD_MAX_SOURCES', '8')))
 
 # RTSP + FFmpeg 系列解码器默认由同一个 FFmpeg 进程完成拉流和解码，
 # 避免“转封装 FFmpeg -> Python pipe -> 解码 FFmpeg”的额外缓冲。
@@ -452,7 +468,10 @@ RECORDING_BUFFER_DURATION = int(
 RECORDING_JPEG_QUALITY = int(os.getenv('RECORDING_JPEG_QUALITY', '85'))
 RECORDING_COMPRESSED_MAX_BYTES = int(os.getenv('RECORDING_COMPRESSED_MAX_BYTES', str(512 * 1024)))
 RECORDING_MAX_CONCURRENT = max(1, int(os.getenv('RECORDING_MAX_CONCURRENT', '2')))
+RECORDING_GLOBAL_MAX_CONCURRENT = max(1, int(os.getenv('RECORDING_GLOBAL_MAX_CONCURRENT', str(RECORDING_MAX_CONCURRENT))))
 RECORDING_FFMPEG_THREADS = max(1, int(os.getenv('RECORDING_FFMPEG_THREADS', '2')))
+# 启用 RTSP 零解码/零重编码流环形缓冲（仅 H.264/HEVC 直存分片 + -c:v copy 拼接）
+RECORDING_BITSTREAM_RING_ENABLED = os.getenv('RECORDING_BITSTREAM_RING_ENABLED', 'false').lower() in ('true', '1', 'yes', 'on')
 
 # ============ 告警抑制配置 ============
 # 告警抑制时长（秒）- 同一任务的同一算法在此时间内不会重复预警

@@ -56,7 +56,13 @@ class VideoRingBuffer:
         self.frame_size = get_frame_size_bytes(self.width, self.height, self.pixel_format)
         self.metadata_size = struct.calcsize(self.METADATA_FORMAT)
         self.timestamp_size = 8 * self.capacity
-        self.total_size = self.metadata_size + self.timestamp_size + self.frame_size * self.capacity
+        self.slot_seq_size = 8 * self.capacity
+        self.total_size = (
+            self.metadata_size
+            + self.timestamp_size
+            + self.slot_seq_size
+            + self.frame_size * self.capacity
+        )
 
         if create:
             try:
@@ -68,6 +74,10 @@ class VideoRingBuffer:
 
             self.shm = shared_memory.SharedMemory(name=name, create=True, size=self.total_size)
             self._write_metadata(0, 0, 0, False, 0.0, 0)
+            # Zero-initialize timestamps and seqlock slot sequence numbers (even = stable)
+            zero_start = self.metadata_size
+            zero_end = self.metadata_size + self.timestamp_size + self.slot_seq_size
+            self.shm.buf[zero_start:zero_end] = bytes(zero_end - zero_start)
         else:
             self.shm = shared_memory.SharedMemory(name=name)
 
@@ -128,10 +138,18 @@ class VideoRingBuffer:
         return struct.unpack_from(self.METADATA_FORMAT, self.shm.buf, 0)
 
     def _get_frame_offset(self, index: int) -> int:
-        return self.metadata_size + self.timestamp_size + (index % self.capacity) * self.frame_size
+        return (
+            self.metadata_size
+            + self.timestamp_size
+            + self.slot_seq_size
+            + (index % self.capacity) * self.frame_size
+        )
 
     def _get_timestamp_offset(self, index: int) -> int:
         return self.metadata_size + (index % self.capacity) * 8
+
+    def _get_slot_seq_offset(self, index: int) -> int:
+        return self.metadata_size + self.timestamp_size + (index % self.capacity) * 8
 
     def _write_timestamp(self, index: int, timestamp: float):
         struct.pack_into('d', self.shm.buf, self._get_timestamp_offset(index), timestamp)
@@ -139,9 +157,20 @@ class VideoRingBuffer:
     def _read_timestamp(self, index: int) -> float:
         return struct.unpack_from('d', self.shm.buf, self._get_timestamp_offset(index))[0]
 
+    def _write_slot_seq(self, index: int, seq: int):
+        struct.pack_into('Q', self.shm.buf, self._get_slot_seq_offset(index), seq)
+
+    def _read_slot_seq(self, index: int) -> int:
+        return struct.unpack_from('Q', self.shm.buf, self._get_slot_seq_offset(index))[0]
+
+    def is_slot_valid(self, slot_idx: int, expected_seq: int) -> bool:
+        """Return True iff the slot still holds the exact stable version expected_seq."""
+        if expected_seq & 1:
+            return False
+        return self._read_slot_seq(slot_idx) == expected_seq
+
     def _frame_from_shm(self, offset: int) -> np.ndarray:
-        frame_bytes = bytes(self.shm.buf[offset:offset + self.frame_size])
-        return reshape_frame(frame_bytes, self.width, self.height, self.pixel_format).copy()
+        return np.array(self._frame_view_from_shm(offset), copy=True)
 
     def _frame_view_from_shm(self, offset: int) -> np.ndarray:
         frame = np.ndarray(
@@ -195,6 +224,10 @@ class VideoRingBuffer:
                 count = self.capacity - 1
 
             offset = self._get_frame_offset(write_idx)
+            prev_seq = self._read_slot_seq(write_idx)
+            writing_seq = (prev_seq + 1) | 1  # odd => writer active on this slot
+            self._write_slot_seq(write_idx, writing_seq)
+
             shm_array = np.ndarray(
                 shape=(self.frame_size,),
                 dtype=np.uint8,
@@ -204,6 +237,7 @@ class VideoRingBuffer:
             shm_array[:] = frame_data.reshape(-1)
 
             self._write_timestamp(write_idx, timestamp)
+            self._write_slot_seq(write_idx, writing_seq + 1)  # even => stable committed frame
             self._write_metadata(new_write_idx, read_idx, count + 1, locked, timestamp, 0)
             return True
 
@@ -284,6 +318,64 @@ class VideoRingBuffer:
             return None
         return frame, timestamp
 
+    def peek_slot_ref_if_newer(
+        self,
+        last_timestamp: Optional[float],
+        index: int = -1,
+        *,
+        copy: bool = False,
+    ) -> Optional[Tuple[np.ndarray, float, dict]]:
+        """Return (frame, timestamp, slot_ref) with seqlock metadata for zero-copy IPC."""
+        started_at = time.perf_counter()
+        frame = None
+        timestamp = None
+        slot_ref = None
+        with self._lock:
+            write_idx, read_idx, count, _, _, _ = self._read_metadata()
+            if count == 0 or index >= count or index < -count:
+                return None
+
+            actual_idx = (
+                (write_idx + index) % self.capacity
+                if index < 0
+                else (read_idx + index) % self.capacity
+            )
+            timestamp = self._read_timestamp(actual_idx)
+            if last_timestamp is None or timestamp != last_timestamp:
+                offset = self._get_frame_offset(actual_idx)
+                seq_before = self._read_slot_seq(actual_idx)
+                frame = (
+                    self._frame_from_shm(offset)
+                    if copy or (seq_before & 1)
+                    else self._frame_view_from_shm(offset)
+                )
+                seq_after = self._read_slot_seq(actual_idx)
+                if not copy and (seq_before != seq_after or (seq_after & 1)):
+                    # Concurrent overwrite during peek; materialize safe copy
+                    frame = self._frame_from_shm(offset)
+                    seq_after = self._read_slot_seq(actual_idx)
+                slot_ref = {
+                    'shm_name': self.name,
+                    'slot_idx': actual_idx,
+                    'offset': offset,
+                    'slot_seq': seq_after,
+                    'slot_seq_offset': self._get_slot_seq_offset(actual_idx),
+                    'shape': self.frame_shape,
+                    'dtype': 'uint8',
+                    'width': self.width,
+                    'height': self.height,
+                    'pixel_format': self.pixel_format,
+                    'frame_size': self.frame_size,
+                }
+
+        self._record_peek_profile(
+            (time.perf_counter() - started_at) * 1000,
+            copied=copy and frame is not None,
+        )
+        if frame is None:
+            return None
+        return frame, timestamp, slot_ref
+
     def peek_view_with_timestamp(self, index: int = 0) -> Optional[Tuple[np.ndarray, float]]:
         """Return a read-only shared-memory view without copying frame bytes.
 
@@ -306,7 +398,7 @@ class VideoRingBuffer:
         return frame, timestamp
 
     def iter_frames_in_time_range(self, start_time: float, end_time: float) -> Iterator[Tuple[np.ndarray, float]]:
-        matching_slots: List[Tuple[bytes, float]] = []
+        matching_frames: List[Tuple[np.ndarray, float]] = []
         with self._lock:
             _, read_idx, count, _, _, _ = self._read_metadata()
             for i in range(count):
@@ -314,10 +406,9 @@ class VideoRingBuffer:
                 timestamp = self._read_timestamp(actual_idx)
                 if start_time <= timestamp <= end_time:
                     offset = self._get_frame_offset(actual_idx)
-                    matching_slots.append((bytes(self.shm.buf[offset:offset + self.frame_size]), timestamp))
+                    matching_frames.append((self._frame_from_shm(offset), timestamp))
 
-        for frame_bytes, timestamp in matching_slots:
-            yield reshape_frame(frame_bytes, self.width, self.height, self.pixel_format).copy(), timestamp
+        yield from matching_frames
 
     def get_recent_frames(self, seconds: float) -> List[Tuple[np.ndarray, float]]:
         with self._lock:

@@ -304,10 +304,14 @@ def process(
             }
     """
     from app import logger
-    from app.core.frame_utils import nv12_to_rgb
+    from app.core.frame_utils import frame_to_bgr
 
-    if pixel_format == 'nv12':
-        frame = nv12_to_rgb(frame, width=frame_width, height=frame_height)
+    frame = frame_to_bgr(
+        frame,
+        pixel_format=pixel_format,
+        width=frame_width,
+        height=frame_height,
+    )
     import time
 
     start_time = time.time()
@@ -359,8 +363,8 @@ def process(
     if class_filter:
         kwargs['classes'] = class_filter
 
-    # Ultralytics treats numpy images as OpenCV BGR; the pipeline frame is RGB.
-    results = model.predict(cv2.cvtColor(frame_to_detect, cv2.COLOR_RGB2BGR), **kwargs)
+    # frame_to_detect is already OpenCV BGR (single-pass converted from NV12/RGB).
+    results = model.predict(frame_to_detect, **kwargs)
 
     # 7. 转换检测结果为标准格式
     detections = []

@@ -41,6 +41,7 @@ from app.core.database_models import (
     close_database_connection,
     db,
 )
+from app.core.frame_utils import SharedFrameView
 from app.core.ringbuffer import VideoRingBuffer
 from app.core.workflow_debug_log import (
     close_workflow_debug_handle,
@@ -79,6 +80,8 @@ class WorkflowRunner:
         self._condition = threading.Condition()
         self._pending_frame = None
         self._pending_timestamp = None
+        self._pending_frame_view = None
+        self._pending_shm_ref = None
         self._failure = None
         self._running = True
         self._consecutive_errors = 0
@@ -91,12 +94,20 @@ class WorkflowRunner:
     def start(self):
         self._thread.start()
 
-    def submit_frame(self, frame_nv12, frame_timestamp: float):
+    def submit_frame(
+        self,
+        frame_nv12,
+        frame_timestamp: float,
+        shared_frame_view=None,
+        shm_frame_ref=None,
+    ):
         with self._condition:
             if not self._running:
                 return
             self._pending_frame = frame_nv12
             self._pending_timestamp = frame_timestamp
+            self._pending_frame_view = shared_frame_view
+            self._pending_shm_ref = shm_frame_ref
             self._condition.notify()
 
     def pop_failure(self):
@@ -110,6 +121,8 @@ class WorkflowRunner:
             self._running = False
             self._pending_frame = None
             self._pending_timestamp = None
+            self._pending_frame_view = None
+            self._pending_shm_ref = None
             self._condition.notify_all()
         self.executor.stop()
 
@@ -146,8 +159,12 @@ class WorkflowRunner:
 
                 frame_nv12 = self._pending_frame
                 frame_timestamp = self._pending_timestamp
+                frame_view = self._pending_frame_view
+                shm_ref = self._pending_shm_ref
                 self._pending_frame = None
                 self._pending_timestamp = None
+                self._pending_frame_view = None
+                self._pending_shm_ref = None
 
             debug_active = is_workflow_debugging(self.workflow_id)
             debug_cm = (
@@ -162,6 +179,8 @@ class WorkflowRunner:
                         frame_timestamp,
                         executor=self.node_executor,
                         source_code=self.source_code,
+                        shared_frame_view=frame_view,
+                        shm_frame_ref=shm_ref,
                     )
                     self._consecutive_errors = 0
                 except Exception as exc:
@@ -186,7 +205,8 @@ class WorkflowRunner:
                     # for the lifetime of a workflow, so leaving an on-demand
                     # connection attached here eventually exhausts PostgreSQL as
                     # more workflows reach a database-backed node.
-                    close_database_connection(db)
+                    if not db.is_closed():
+                        close_database_connection(db)
 
 
 class SourceWorkflowHost:
@@ -203,6 +223,7 @@ class SourceWorkflowHost:
         self.failed_workflows = {}
         self.ready_announced = False
         self.last_frame_timestamp = None
+        self._poll_interval_seconds = min(0.05, 0.25 / max(1, int(ANALYSIS_TARGET_FPS)))
         self.node_executor = None
         if SOURCE_HOST_WORKFLOW_NODE_WORKERS > 0:
             self.node_executor = ThreadPoolExecutor(
@@ -410,16 +431,26 @@ class SourceWorkflowHost:
                     copy=not WORKFLOW_ZERO_COPY_FRAMES,
                 )
                 if peek_result is None:
-                    time.sleep(FRAME_POLL_INTERVAL_SECONDS)
+                    time.sleep(self._poll_interval_seconds)
                     continue
 
                 frame_nv12, frame_timestamp = peek_result
                 self.last_frame_timestamp = frame_timestamp
+                frame_view = SharedFrameView(
+                    frame_nv12,
+                    pixel_format=self.buffer.pixel_format,
+                    width=self.buffer.width,
+                    height=self.buffer.height,
+                )
 
                 for workflow_id, runner in list(self.runners.items()):
                     if not self.running:
                         break
-                    runner.submit_frame(frame_nv12, frame_timestamp)
+                    runner.submit_frame(
+                        frame_nv12,
+                        frame_timestamp,
+                        shared_frame_view=frame_view,
+                    )
 
             except KeyboardInterrupt:
                 logger.info(f"[SourceHost:{self.source_id}] 收到中断信号，准备退出")

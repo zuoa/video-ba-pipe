@@ -149,7 +149,10 @@ def test_async_software_decoder_builds_ffmpeg_command_with_thread_limit():
 
     command = decoder._build_ffmpeg_command()
 
-    assert command[:3] == ['ffmpeg', '-threads', '2']
+    assert command[0] == 'ffmpeg'
+    assert command[1:6] == ['-hide_banner', '-loglevel', 'error', '-nostats', '-threads']
+    assert command[command.index('-threads') + 1] == '2'
+    assert command[command.index('-filter_threads') + 1] == '1'
     assert '-skip_frame' not in command
     assert '-f' in command
     assert 'rawvideo' in command
@@ -612,3 +615,90 @@ def test_orchestrator_system_keyframe_policy_applies_only_to_inheriting_sources(
 
     assert orchestrator._configured_decode_keyframes_only(inherited) is True
     assert orchestrator._configured_decode_keyframes_only(explicitly_disabled) is False
+
+
+def test_worker_allows_direct_rtsp_with_keyframes_only_for_software_decoder():
+    sw_keyframes = DecoderWorker(
+        stream_url='rtsp://camera/stream',
+        analysis_buffer_name='analysis',
+        recording_buffer_name=None,
+        source_info={},
+        decoder_config={
+            'type': 'ffmpeg_sw',
+            'direct_rtsp_enabled': True,
+            'keyframes_only': True,
+        },
+    )
+    assert sw_keyframes._direct_rtsp_eligible() is True
+
+
+def test_worker_caps_ffmpeg_output_fps_to_consumer_requirement():
+    source = SimpleNamespace(
+        source_decode_width=640,
+        source_decode_height=360,
+        source_fps=25,
+    )
+    worker = DecoderWorker(
+        stream_url='rtsp://camera/stream',
+        analysis_buffer_name='analysis',
+        recording_buffer_name=None,
+        source_info={},
+        decoder_config={'type': 'rk_mpp', 'cap_output_fps': True},
+        analysis_config={'mode': 'fps', 'fps': 3},
+        recording_config={'fps': 10},
+    )
+
+    kwargs = worker._decoder_kwargs(source, direct_rtsp=True)
+    assert kwargs['output_fps'] == 3
+    assert worker.expected_fps == 3
+
+
+def test_rkmpp_rga_scale_pipeline_and_auto_fallback(monkeypatch):
+    import app.core.decoder.rk as rk_module
+
+    rk_module.reset_rkrga_probe_cache()
+    monkeypatch.setattr(rk_module, 'probe_rkrga_available', lambda: True)
+
+    decoder = FFmpegRKMPPDecoder(
+        decoder_id=20,
+        width=640,
+        height=360,
+        input_format='h265',
+        output_format='nv12',
+        output_fps=3,
+        input_url='rtsp://camera/stream',
+    )
+    cmd = decoder._build_ffmpeg_command()
+    assert decoder.rga_scale_active is True
+    assert '-hwaccel' in cmd and cmd[cmd.index('-hwaccel') + 1] == 'rkmpp'
+    assert '-hwaccel_output_format' in cmd and cmd[cmd.index('-hwaccel_output_format') + 1] == 'drm_prime'
+    assert '-afbc' in cmd and cmd[cmd.index('-afbc') + 1] == 'off'
+    assert cmd[cmd.index('-vf') + 1] == 'fps=3,scale_rkrga=w=640:h=360:format=nv12,hwdownload,format=nv12'
+    assert '-s' not in cmd
+
+    # Simulate runtime zero-frame failure -> fallback to CPU swscale for h265
+    rk_module.mark_rkrga_codec_failed('h265')
+    cmd_fallback = decoder._build_ffmpeg_command()
+    assert decoder.rga_scale_active is False
+    assert cmd_fallback[cmd_fallback.index('-vf') + 1] == 'fps=3'
+    assert cmd_fallback[cmd_fallback.index('-s') + 1] == '640x360'
+    rk_module.reset_rkrga_probe_cache()
+
+
+def test_nvdec_uses_cuvid_hw_resize_by_default():
+    from app.core.decoder.nv import FFmpegNVDECDecoder
+
+    decoder = FFmpegNVDECDecoder(
+        decoder_id=21,
+        width=640,
+        height=360,
+        input_format='h264',
+        output_format='nv12',
+        output_fps=5,
+        hw_resize=True,
+    )
+    cmd = decoder._build_ffmpeg_command()
+    assert cmd[cmd.index('-resize') + 1] == '640x360'
+    assert '-s' not in cmd
+    assert '-hide_banner' in cmd
+    assert cmd[cmd.index('-filter_threads') + 1] == '1'

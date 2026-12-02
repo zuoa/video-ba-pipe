@@ -7,7 +7,7 @@ from typing import Optional
 import numpy as np
 
 from app import logger
-from app.config import FFMPEG_SW_DECODER_THREADS
+from app.config import FFMPEG_FILTER_THREADS, FFMPEG_SW_DECODER_THREADS
 from app.core.decoder.base import BaseDecoder
 from app.core.frame_utils import (
     get_frame_size_bytes,
@@ -52,12 +52,13 @@ class AsyncFFmpegDecoder(BaseDecoder):
         command = self._build_ffmpeg_command()
         logger.info(f"启动FFmpeg解码器进程，命令: {' '.join(command)}")
         try:
+            pipe_bufsize = max(self.frame_size * 2, 262144)
             self._ffmpeg_process = subprocess.Popen(
                 command,
                 stdin=subprocess.DEVNULL if self.direct_input else subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                bufsize=10 ** 8,
+                bufsize=pipe_bufsize,
             )
             self._running = True
 
@@ -104,10 +105,25 @@ class AsyncFFmpegDecoder(BaseDecoder):
                 line = self._ffmpeg_process.stderr.readline()
                 if not line:
                     break
-                # 这里只记录警告，避免ffmpeg正常输出刷屏
-                logger.warning(f"[FFmpeg Decoder Log]: {line.decode('utf-8', errors='ignore').strip()}")
+                text = line.decode('utf-8', errors='ignore').strip()
+                if not text or ('frame=' in text or 'fps=' in text or 'bitrate=' in text):
+                    continue
+                logger.warning(f"[FFmpeg Decoder Log]: {text}")
             except Exception:
                 break
+
+    @staticmethod
+    def _global_ffmpeg_args() -> list:
+        """Suppress banner and per-frame progress stats on FFmpeg stderr."""
+        return ['-hide_banner', '-loglevel', 'error', '-nostats']
+
+    def _filter_thread_args(self) -> list:
+        """Bound libavfilter / swscale worker threads per FFmpeg process."""
+        filter_threads = max(
+            1,
+            int(self.config.get('filter_threads', FFMPEG_FILTER_THREADS)),
+        )
+        return ['-filter_threads', str(filter_threads)]
 
     def _output_fps_filter_args(self) -> list:
         """Build an FFmpeg output-rate filter from video-source configuration."""
@@ -222,6 +238,7 @@ class AsyncSoftwareDecoder(AsyncFFmpegDecoder):
         # 将输出参数放在 -i pipe:0 之后
         output_args = [
             *self._direct_output_selection_args(),
+            *self._filter_thread_args(),
             *self._output_fps_filter_args(),
             '-f', 'rawvideo',
             '-pix_fmt', self.config.get('output_format', 'nv12'),
@@ -230,6 +247,7 @@ class AsyncSoftwareDecoder(AsyncFFmpegDecoder):
 
         return [
             'ffmpeg',
+            *self._global_ffmpeg_args(),
             *input_args,
             *output_args,
             'pipe:1'
