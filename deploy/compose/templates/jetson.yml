@@ -189,6 +189,8 @@ services:
     environment:
       <<: *jetson-environment
       OCR_RUNTIME_CAPABILITY_SOURCE: worker
+      PEOPLE_FLOW_DISPLAY_REGION_ID: ${PEOPLE_FLOW_DISPLAY_REGION_ID:-}
+      PEOPLE_FLOW_DISPLAY_TOKEN_SHA256: ${PEOPLE_FLOW_DISPLAY_TOKEN_SHA256:-}
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ./data:/data

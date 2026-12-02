@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=客流大屏
+Exec=/usr/bin/python3 /opt/video-ba-pipe/people-flow-display/kiosk.py --connector card0-HDMI-A-1 --chromium /usr/bin/chromium
+Terminal=false

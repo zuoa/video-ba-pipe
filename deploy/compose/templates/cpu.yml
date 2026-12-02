@@ -162,6 +162,8 @@ services:
     environment:
       <<: *app-environment
       OCR_RUNTIME_CAPABILITY_SOURCE: worker
+      PEOPLE_FLOW_DISPLAY_REGION_ID: ${PEOPLE_FLOW_DISPLAY_REGION_ID:-}
+      PEOPLE_FLOW_DISPLAY_TOKEN_SHA256: ${PEOPLE_FLOW_DISPLAY_TOKEN_SHA256:-}
       COMPANY_NAME: ${COMPANY_NAME:-码全科技}
       HF_USE_MIRROR: ${HF_USE_MIRROR:-false}
       HF_MIRROR_ENDPOINT: ${HF_MIRROR_ENDPOINT:-https://hf-mirror.com}

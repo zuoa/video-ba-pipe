@@ -7,6 +7,7 @@ import {
   ApiOutlined,
   ApartmentOutlined,
   DatabaseOutlined,
+  DesktopOutlined,
   HddOutlined,
   KeyOutlined,
   NotificationOutlined,
@@ -57,6 +58,7 @@ import {
   updateMessageQueueConfig,
   updateVlConfig,
 } from '@/services/api';
+import { getFlowDisplaySettings, updateFlowDisplaySettings } from '@/services/people-flow';
 import ApiKeySettingsCard from './ApiKeySettingsCard';
 import LicenseSettingsCard from './LicenseSettingsCard';
 import './index.css';
@@ -238,6 +240,9 @@ const SystemSettingsPage: React.FC = () => {
   const [inferenceForm] = Form.useForm();
   const [faceForm] = Form.useForm();
   const [messageQueueForm] = Form.useForm();
+  const [flowDisplayForm] = Form.useForm<{ enabled: boolean }>();
+  const [savedFlowDisplayEnabled, setSavedFlowDisplayEnabled] = useState<boolean | null>(null);
+  const flowDisplayEnabled = Form.useWatch('enabled', flowDisplayForm);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
@@ -317,7 +322,7 @@ const SystemSettingsPage: React.FC = () => {
   const loadConfig = async () => {
     setLoading(true);
     try {
-      const [vlResponse, rotationResponse, videoDecodeResponse, recordingResponse, opsResponse, inferenceResponse, faceResponse, publicMediaResponse, messageQueueResponse, systemInfoResponse] = await Promise.all([
+      const [vlResponse, rotationResponse, videoDecodeResponse, recordingResponse, opsResponse, inferenceResponse, faceResponse, publicMediaResponse, messageQueueResponse, systemInfoResponse, flowDisplayResponse] = await Promise.all([
         getVlConfig(),
         getSourceRotationConfig(),
         getVideoDecodeConfig(),
@@ -328,6 +333,7 @@ const SystemSettingsPage: React.FC = () => {
         getPublicMediaConfig(),
         getMessageQueueConfig(),
         getSystemInfo(),
+        getFlowDisplaySettings(),
       ]);
       vlForm.setFieldsValue({
         enabled: vlResponse?.config?.enabled ?? false,
@@ -369,6 +375,8 @@ const SystemSettingsPage: React.FC = () => {
       setInferenceResource(inferenceResponse);
       messageQueueForm.setFieldsValue(messageQueueResponse.config);
       setSystemInfo(systemInfoResponse);
+      flowDisplayForm.setFieldsValue(flowDisplayResponse);
+      setSavedFlowDisplayEnabled(flowDisplayResponse.enabled);
     } catch (error: any) {
       message.error(trf("加载系统配置失败: __VAR0__", [error.message]));
     } finally {
@@ -396,6 +404,22 @@ const SystemSettingsPage: React.FC = () => {
   }, []);
 
   const handleSave = async () => {
+    if (activeTabKey === 'flowDisplay') {
+      if (typeof flowDisplayEnabled !== 'boolean' || flowDisplayEnabled === savedFlowDisplayEnabled) return;
+      setSaving(true);
+      try {
+        const { enabled } = await updateFlowDisplaySettings(flowDisplayEnabled);
+        flowDisplayForm.setFieldsValue({ enabled });
+        setSavedFlowDisplayEnabled(enabled);
+        message.success(tr("系统配置已保存"));
+      } catch (error: any) {
+        message.error(trf("保存失败: __VAR0__", [error.message]));
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     // 逐个校验，第一个出错的页签自动切过去，避免错误藏在其它页签里
     const sections = [
       { key: 'inference', validate: () => validateAndGetAllFields(inferenceForm) },
@@ -532,6 +556,9 @@ const SystemSettingsPage: React.FC = () => {
             type="primary"
             icon={<SaveOutlined />}
             loading={saving}
+            disabled={activeTabKey === 'flowDisplay' && (
+              savedFlowDisplayEnabled === null || flowDisplayEnabled === savedFlowDisplayEnabled
+            )}
             onClick={handleSave}
           >
             {tr("保存配置")}
@@ -895,6 +922,27 @@ const SystemSettingsPage: React.FC = () => {
                       extra={tr("单个视频源中明确设置的开关优先于此全局配置；选择“继承系统配置”的视频源使用这里的值。")}
                     >
                       <Switch checkedChildren={tr("开启")} unCheckedChildren={tr("关闭")} />
+                    </Form.Item>
+                  </Form>
+                </Card>
+              ),
+            },
+            {
+              key: 'flowDisplay',
+              label: (<span><DesktopOutlined aria-hidden="true" /> {tr("HDMI 客流大屏")}</span>),
+              children: (
+                <Card
+                  className="system-settings-card"
+                  title={<span><DesktopOutlined aria-hidden="true" /> {tr("HDMI 客流大屏")}</span>}
+                >
+                  <Form form={flowDisplayForm} name="flow-display" layout="vertical">
+                    <Form.Item
+                      label={tr("启用 HDMI 客流大屏")}
+                      name="enabled"
+                      valuePropName="checked"
+                      extra={tr("保存后，已部署的显示主机会在 HDMI 接入时启动客流大屏。关闭后退出大屏。")}
+                    >
+                      <Switch disabled={savedFlowDisplayEnabled === null || saving} />
                     </Form.Item>
                   </Form>
                 </Card>

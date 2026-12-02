@@ -287,6 +287,7 @@ python scripts/estimate_video_resources.py --source 1920x1080:25 --count 16
 
 ## 相关文档
 
+- [HDMI TX1 客流大屏部署](deploy/people-flow-display/README.md)
 - 组合检测画布与兼容配置：`docs/cascade_detection.md`
 - Docker 镜像构建说明：`docs/docker_build_workflows.md`
 - Jetson Orin NX Super 镜像与部署：`docs/jetson_orin_nx_docker.md`

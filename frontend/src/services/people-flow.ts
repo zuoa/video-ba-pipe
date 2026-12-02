@@ -141,6 +141,17 @@ export function getFlowSettings(signal?: AbortSignal) {
   return request<FlowSettings>('/api/people-flow/settings', { signal });
 }
 
+export function getFlowDisplaySettings() {
+  return request<{ enabled: boolean }>('/api/people-flow/display/settings');
+}
+
+export function updateFlowDisplaySettings(enabled: boolean) {
+  return request<{ enabled: boolean }>('/api/people-flow/display/settings', {
+    method: 'PUT',
+    data: { enabled },
+  });
+}
+
 export function updateFlowSettings(
   payload: string | { title?: string; dedup?: Partial<FlowDedupConfig> },
 ) {

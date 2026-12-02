@@ -1005,7 +1005,7 @@ def _summarize_people_flow_dedup(
     }
 
 
-def summarize_people_flow(workflow_ids, day_start, end):
+def summarize_people_flow(workflow_ids, day_start, end, *, include_dedup=True):
     """Return seven days of hourly flow, and gate totals for the selected day."""
     from app.core.database_models import PeopleCrossingEvent as Event
     from app.core.database_models import PeopleCrossingHourly as Hourly
@@ -1086,14 +1086,10 @@ def summarize_people_flow(workflow_ids, day_start, end):
             elif previous_start <= timestamp < previous_end:
                 add_counts(previous, in_count, out_count)
 
-    total_day_in = sum(int(gate["in_count"]) for gate in gates.values())
-    dedup_summary = _summarize_people_flow_dedup(
-        workflow_ids,
-        day_start,
-        end,
-        gates,
-        total_day_in,
-    )
+    dedup_summary = None
+    if include_dedup:
+        total_day_in = sum(int(gate["in_count"]) for gate in gates.values())
+        dedup_summary = _summarize_people_flow_dedup(workflow_ids, day_start, end, gates, total_day_in)
 
     for gate in gates.values():
         del gate["latest"]

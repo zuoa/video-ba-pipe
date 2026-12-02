@@ -1,12 +1,15 @@
 """Authenticated cross-workflow people flow dashboard."""
 
 from datetime import date, datetime, time, timedelta, timezone
+from functools import wraps
 from hashlib import sha256
+from hmac import compare_digest, digest
 import json
+import os
 import re
 from uuid import uuid4
 
-from flask import Blueprint, Response, jsonify, request, send_file
+from flask import Blueprint, Response, jsonify, make_response, request, send_file, url_for
 
 from app.core.database_models import (
     PeopleCrossingEvent,
@@ -32,6 +35,7 @@ from app.core.people_flow_dedup_config import (
     validate_people_flow_dedup_payload,
 )
 from app.web.api.auth import (
+    SECRET_KEY,
     apply_owner_scope,
     current_username,
     is_admin_user,
@@ -45,12 +49,17 @@ people_flow_bp = Blueprint('people_flow', __name__, url_prefix='/api/people-flow
 REPORT_TIMEZONE = timezone(timedelta(hours=8))
 PEOPLE_FLOW_TITLE_SETTING_KEY = 'people_flow_title'
 PEOPLE_FLOW_REGIONS_SETTING_KEY = 'people_flow_regions'
+PEOPLE_FLOW_DISPLAY_ENABLED_KEY = 'people_flow_display_enabled'
 MAX_TITLE_LENGTH = 60
 MAX_REGION_NAME_LENGTH = 60
+DISPLAY_SNAPSHOT_LIMIT = 6
+DISPLAY_SNAPSHOT_TTL = 30
+DISPLAY_ID = re.compile(r'[a-f0-9]{32}')
+DISPLAY_SECRET = re.compile(r'[a-f0-9]{64}')
 
 
 def _visible_workflows():
-    return apply_owner_scope(Workflow.select().where(Workflow.is_template == False), Workflow)
+    return apply_owner_scope(Workflow.select().where(~Workflow.is_template), Workflow)
 
 
 def _parse_day_and_workflows():
@@ -215,6 +224,18 @@ def _saved_regions_value():
     return record.value if record is not None else None
 
 
+def _region_workflow_ids(workflow_refs, workflows):
+    if not workflow_refs:
+        return set()
+    stored_ids = [int(id_) for id_ in workflow_refs]
+    workflows = _counting_workflows(workflows.where(Workflow.id.in_(stored_ids)))
+    # SQLite can reuse the numeric ID of a deleted workflow.
+    return {
+        workflow.id for workflow in workflows
+        if workflow_refs[str(workflow.id)] in (workflow.portable_id, f'created:{workflow.created_at}')
+    }
+
+
 def _regions_version(value):
     return sha256((value or '').encode('utf-8')).hexdigest()
 
@@ -233,15 +254,7 @@ def _region_settings(regions, version, configured):
 def get_regions():
     value = _saved_regions_value()
     stored = json.loads(value) if value else {'regions': [], 'workflow_refs': {}}
-    workflow_refs = stored['workflow_refs']
-    visible_ids = set()
-    if workflow_refs:
-        stored_ids = [int(id_) for id_ in workflow_refs]
-        workflows = _counting_workflows(_visible_workflows().where(Workflow.id.in_(stored_ids)))
-        for workflow in workflows:
-            # SQLite can reuse the numeric ID of a deleted workflow.
-            if workflow_refs[str(workflow.id)] in (workflow.portable_id, f'created:{workflow.created_at}'):
-                visible_ids.add(workflow.id)
+    visible_ids = _region_workflow_ids(stored['workflow_refs'], _visible_workflows())
 
     admin = is_admin_user()
     visible_regions = []
@@ -360,6 +373,193 @@ def get_summary():
     now, day_start, end, workflow_ids = parsed
     return jsonify({'day_start': day_start, 'end': end, 'updated_at': now.timestamp(),
                     **summarize_people_flow(workflow_ids, day_start, end)})
+
+
+def _display_enabled():
+    setting = SystemSetting.get_or_none(SystemSetting.key == PEOPLE_FLOW_DISPLAY_ENABLED_KEY)
+    return setting is not None and setting.value == 'true'
+
+
+@people_flow_bp.get('/display/settings')
+@require_auth
+@require_admin
+def get_display_settings():
+    return jsonify(enabled=_display_enabled())
+
+
+@people_flow_bp.put('/display/settings')
+@require_auth
+@require_admin
+def update_display_settings():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get('enabled'), bool):
+        return jsonify(error='enabled must be a boolean'), 400
+
+    enabled = payload['enabled']
+    changes = {
+        'value': json.dumps(enabled),
+        'updated_at': datetime.now(),
+        'updated_by': current_username('admin'),
+    }
+    SystemSetting.insert(
+        key=PEOPLE_FLOW_DISPLAY_ENABLED_KEY,
+        description='HDMI 客流大屏开关',
+        **changes,
+    ).on_conflict(conflict_target=[SystemSetting.key], update=changes).execute()
+    return jsonify(enabled=enabled)
+
+
+def _display_workflow_ids():
+    region_id = os.environ.get('PEOPLE_FLOW_DISPLAY_REGION_ID', '')
+    if not DISPLAY_ID.fullmatch(region_id):
+        return set()
+    value = _saved_regions_value()
+    if not value:
+        return set()
+    stored = json.loads(value)
+    refs = stored['workflow_refs']
+    region = next((region for region in stored['regions'] if region['id'] == region_id), None)
+    if region is None:
+        return set()
+    selected = {str(id_): refs[str(id_)] for id_ in region['workflow_ids'] if str(id_) in refs}
+    return _region_workflow_ids(selected, Workflow.select().where(~Workflow.is_template))
+
+
+def _require_display(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        expected = os.environ.get('PEOPLE_FLOW_DISPLAY_TOKEN_SHA256', '')
+        scheme, _, token = request.headers.get('Authorization', '').partition(' ')
+        if not DISPLAY_SECRET.fullmatch(expected):
+            response = make_response(jsonify(error='Display is disabled'), 404)
+        elif (scheme.lower() != 'bearer' or not DISPLAY_SECRET.fullmatch(token)
+              or not compare_digest(sha256(token.encode('ascii')).hexdigest(), expected)):
+            response = make_response(jsonify(error='Unauthorized'), 401)
+        else:
+            response = make_response(f(*args, **kwargs))
+        response.headers['Cache-Control'] = 'private, no-store'
+        return response
+    return decorated
+
+
+def _require_display_data(f):
+    @_require_display
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        if not _display_enabled():
+            return jsonify(error='Display is turned off'), 403
+        workflow_ids = _display_workflow_ids()
+        if not workflow_ids:
+            return jsonify(error='Display region has no counting workflows'), 409
+        return f(workflow_ids, *args, **kwargs)
+    return decorated
+
+
+@people_flow_bp.get('/display/status')
+@_require_display
+def get_display_status():
+    return jsonify(enabled=_display_enabled())
+
+
+def _display_day():
+    now = datetime.now(REPORT_TIMEZONE)
+    start = datetime.combine(now.date(), time.min, REPORT_TIMEZONE)
+    return now.date().isoformat(), int(start.timestamp()), now.timestamp()
+
+
+def _display_snapshots(workflow_ids, start, end):
+    event = PeopleCrossingEvent
+    has_crop = event.crop_path.is_null(False) & (event.crop_path != '')
+    has_crop_source = (
+        event.frame_path.is_null(False) & (event.frame_path != '')
+        & event.crop_bbox.is_null(False) & (event.crop_bbox != '')
+    )
+    return list(
+        event.select(event.event_id, event.direction, event.occurred_at)
+        .where(event.workflow.in_(workflow_ids), event.occurred_at >= start,
+               event.occurred_at < end, has_crop | has_crop_source)
+        .order_by(event.occurred_at.desc(), event.event_id.desc())
+        .limit(DISPLAY_SNAPSHOT_LIMIT)
+    )
+
+
+def _display_snapshot_signature(event_id, expires):
+    # Bind grants to the current device and region across API workers.
+    region = os.environ['PEOPLE_FLOW_DISPLAY_REGION_ID']
+    token_hash = os.environ['PEOPLE_FLOW_DISPLAY_TOKEN_SHA256']
+    grant = f'people-flow-display:{region}:{token_hash}:{event_id}:{expires}'
+    return digest(SECRET_KEY.encode('utf-8'), grant.encode('ascii'), 'sha256').hex()
+
+
+def _has_display_snapshot_grant(event_id, now):
+    expiry, _, signature = request.args.get('ticket', '').partition('.')
+    if not DISPLAY_SECRET.fullmatch(signature):
+        return False
+    try:
+        expires = int(expiry)
+    except ValueError:
+        return False
+    return (
+        now < expires <= now + DISPLAY_SNAPSHOT_TTL
+        and compare_digest(signature, _display_snapshot_signature(event_id, expires))
+    )
+
+
+@people_flow_bp.get('/display/summary')
+@_require_display_data
+def get_display_summary(workflow_ids):
+    day, start, end = _display_day()
+    summary = summarize_people_flow(workflow_ids, start, end, include_dedup=False)
+    hours = [hour for hour in summary['hours'] if start <= hour['start'] < end]
+    events = _display_snapshots(workflow_ids, start, end)
+    expires = int(datetime.now(REPORT_TIMEZONE).timestamp()) + DISPLAY_SNAPSHOT_TTL
+    return jsonify(
+        date=day,
+        in_count=sum(hour['in_count'] for hour in hours),
+        out_count=sum(hour['out_count'] for hour in hours),
+        updated_at=end,
+        snapshots=[
+            {
+                'id': event.event_id,
+                'direction': event.direction,
+                'occurred_at': event.occurred_at,
+                'image_url': url_for(
+                    '.get_display_snapshot',
+                    event_id=event.event_id,
+                    ticket=f'{expires}.{_display_snapshot_signature(event.event_id, expires)}',
+                ),
+            }
+            for event in events
+        ],
+    )
+
+
+@people_flow_bp.get('/display/snapshots/<event_id>')
+@_require_display_data
+def get_display_snapshot(workflow_ids, event_id):
+    not_found = jsonify(error='Snapshot not found'), 404
+    _, start, end = _display_day()
+    if not DISPLAY_ID.fullmatch(event_id) or not _has_display_snapshot_grant(event_id, end):
+        return not_found
+
+    event = PeopleCrossingEvent.get_or_none(
+        PeopleCrossingEvent.event_id == event_id,
+        PeopleCrossingEvent.workflow.in_(workflow_ids),
+        PeopleCrossingEvent.occurred_at >= start,
+        PeopleCrossingEvent.occurred_at < end,
+    )
+    if event is None:
+        return not_found
+
+    crop = resolve_crossing_crop_path(event.crop_path)
+    if crop is not None and crop.is_file():
+        try:
+            return send_file(crop, mimetype='image/jpeg', conditional=False)
+        except FileNotFoundError:
+            pass
+    frame = resolve_crossing_crop_path(event.frame_path)
+    payload = render_crossing_crop_jpeg(frame, event.crop_bbox)
+    return Response(payload, mimetype='image/jpeg') if payload else not_found
 
 
 @people_flow_bp.get('/events')

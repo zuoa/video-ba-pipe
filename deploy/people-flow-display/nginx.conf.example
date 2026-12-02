@@ -1,0 +1,36 @@
+server {
+    listen 127.0.0.1:8771;
+    server_name 127.0.0.1;
+
+    if ($http_host != '127.0.0.1:8771') { return 444; }
+    if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+
+    root /opt/video-ba-pipe/people-flow-display;
+    index index.html;
+
+    add_header Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Cross-Origin-Resource-Policy same-origin always;
+
+    location = / { try_files /index.html =404; }
+    location = /index.html { try_files $uri =404; }
+    location = /display.js { try_files $uri =404; }
+    location = /display.css { try_files $uri =404; }
+
+    location ~ "^/api/people-flow/display/(status|summary|snapshots/[0-9a-f]{32})$" {
+        proxy_pass https://video.example.com;
+        proxy_ssl_server_name on;
+        proxy_ssl_verify on;
+        proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+        proxy_set_header Host video.example.com;
+        proxy_set_header Authorization "Bearer REPLACE_WITH_DEVICE_TOKEN";
+        proxy_set_header Cookie "";
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Allow-Credentials;
+        proxy_connect_timeout 2s;
+        proxy_read_timeout 4s;
+        proxy_cache off;
+    }
+
+    location / { return 404; }
+}

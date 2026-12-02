@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>客流大屏</title>
+  <link rel="stylesheet" href="/display.css">
+  <script src="/display.js" defer></script>
+</head>
+<body>
+  <main class="display">
+    <header class="masthead">
+      <h1>客流监测</h1>
+      <div class="connection">
+        <p id="status" class="status" data-state="waiting" role="status">正在连接</p>
+        <p id="updated" class="updated" hidden>
+          更新于 <time id="updated-time"></time>
+        </p>
+      </div>
+    </header>
+
+    <section class="totals" aria-label="今日客流">
+      <div class="total direction-in">
+        <p class="total-label"><span aria-hidden="true">↘</span> 今日进入</p>
+        <p id="in-count" class="count">—</p>
+      </div>
+      <div class="total direction-out">
+        <p class="total-label"><span aria-hidden="true">↗</span> 今日离开</p>
+        <p id="out-count" class="count">—</p>
+      </div>
+    </section>
+
+    <section class="captures" aria-labelledby="capture-heading">
+      <div class="capture-heading">
+        <h2 id="capture-heading">最近抓拍</h2>
+        <p id="empty" hidden>今日暂无抓拍</p>
+      </div>
+      <div id="snapshots" class="snapshots"></div>
+    </section>
+  </main>
+
+  <template id="snapshot-template">
+    <figure class="snapshot">
+      <div class="photo"><span hidden>抓拍暂不可用</span></div>
+      <figcaption>
+        <span class="direction"></span>
+        <time></time>
+      </figcaption>
+    </figure>
+  </template>
+</body>
+</html>
