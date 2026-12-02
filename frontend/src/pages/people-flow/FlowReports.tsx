@@ -39,7 +39,17 @@ export function GateDistribution({ gates, workflows, entered, numbers }: {
               <li key={JSON.stringify([gate.workflow_id, gate.source_id, gate.node_id, gate.gate_id])}>
                 <i className="people-flow__dot" style={{ background: gate.color }} />
                 <div><strong title={gate.gate_name || gate.gate_id}>{gate.gate_name || gate.gate_id}</strong><small title={gate.origin}>{gate.origin}</small></div>
-                <b>{numbers.format(gate.in_count)} <small>{tr('人次')}</small></b>
+                <b className="people-flow__gate-count">
+                  <span>{numbers.format(gate.in_count)} <small>{tr('人次')}</small></span>
+                  {gate.unique_visitors != null && (
+                    <em
+                      className="people-flow__gate-uv"
+                      title={tr('单点位独立访客数（跨点位去重后全局 UV 可能小于各点位 UV 之和）')}
+                    >
+                      UV {numbers.format(gate.unique_visitors)}
+                    </em>
+                  )}
+                </b>
                 <span>{percentage.format(gate.share)}</span>
               </li>
             ))}

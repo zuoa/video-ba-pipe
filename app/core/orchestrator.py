@@ -89,6 +89,7 @@ from app.core.shared_inference import (
     request_service_stats,
 )
 from app.core.algorithm_test_service import AlgorithmTestServiceController
+from app.core.people_flow_dedup import PeopleFlowDedupWorker
 from app.core.license_service import runtime_entitlements
 from app.core.ringbuffer import VideoRingBuffer
 from app.core.recording_storage_config import (
@@ -321,6 +322,9 @@ class Orchestrator:
         self.algorithm_test_service = AlgorithmTestServiceController(
             environment=self._source_host_inference_environment()
         )
+        self.people_flow_dedup_worker = PeopleFlowDedupWorker(
+            shared_inference_enabled=self.effective_inference_config.shared_inference_enabled
+        )
         self.last_algorithm_test_service_check_at = 0.0
         # 硬解资源准入控制器（仅在使用硬解解码器时生效）；
         # 容量依据按解码器类型选择探针:NVDEC → NVML 利用率+型号查表,其余 → CMA
@@ -436,6 +440,7 @@ class Orchestrator:
         if not config.shared_inference_enabled:
             self.inference_reconcile_error = None
             logger.info("共享推理服务已按系统设置关闭")
+            self.people_flow_dedup_worker.notify_inference_runtime_changed(config)
             self._restart_algorithm_test_service(config)
             return
 
@@ -447,6 +452,7 @@ class Orchestrator:
         else:
             self.inference_reconcile_error = "shared_inference_start_failed"
             logger.error("共享推理服务重建失败；工作流将等待服务恢复")
+        self.people_flow_dedup_worker.notify_inference_runtime_changed(config)
         self._restart_algorithm_test_service(config)
 
     def _restart_algorithm_test_service(self, config: InferenceResourceConfig) -> None:
@@ -2984,6 +2990,7 @@ class Orchestrator:
 
     def run(self):
         print("🚀 编排器启动，开始动态管理视频源和工作流...")
+        self.people_flow_dedup_worker.start()
         while True:
             now = time.monotonic()
             if now - self.last_algorithm_test_service_check_at >= 5.0:
@@ -3012,6 +3019,9 @@ class Orchestrator:
             VideoSource.status.in_(['STARTING', 'RUNNING', 'DRAINING', 'ERROR'])
         ):
             self._stop_source(source)
+
+        if getattr(self, 'people_flow_dedup_worker', None) is not None:
+            self.people_flow_dedup_worker.stop()
 
         if self.shared_inference_service is not None:
             self.shared_inference_service.stop()

@@ -228,5 +228,17 @@ export const uiTemplatesEnglish: Record<string, string> = {
   "加载最新 __VAR0__ 条": "Load latest __VAR0__",
   "查看 __VAR0__ 的实时调试日志": "View live debug logs for __VAR0__",
   "调试中 __VAR0__": "Debugging __VAR0__",
-  "停止调试 (__VAR0__)": "Stop debug (__VAR0__)"
+  "停止调试 (__VAR0__)": "Stop debug (__VAR0__)",
+  "已提交 __VAR0__ 的客流去重重算，共 __VAR1__ 条记录进入队列": "Queued deduplication recompute for __VAR0__ (__VAR1__ events)",
+  "待处理 __VAR0__ 条": "__VAR0__ pending",
+  "正在重算 __VAR0__ 的去重记录": "Recomputing deduplication for __VAR0__",
+  "重算 __VAR0__ 去重结果": "Recompute deduplication for __VAR0__",
+  "确认重新计算 __VAR0__ 的客流去重？": "Recompute deduplication for __VAR0__?",
+  "已去重覆盖率 __VAR0__": "Dedup coverage __VAR0__",
+  "画质不足 __VAR0__ 条": "__VAR0__ low quality",
+  "复访 __VAR0__ 人次 · 去重率 __VAR1__": "__VAR0__ repeat · __VAR1__ dedup rate",
+  "按自然日跨点位 ReID 去重（__VAR0__），柱状为小时新增 UV，曲线为当日累计 UV": "Cross-camera ReID dedup (__VAR0__) per calendar day: bars show hourly new UV, line shows cumulative UV.",
+  "相似度 __VAR0__%": "Similarity __VAR0__%",
+  "复访 ×__VAR0__": "Repeat ×__VAR0__",
+  "第 __VAR0__ 次到访": "Visit #__VAR0__"
 };

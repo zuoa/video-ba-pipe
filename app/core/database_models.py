@@ -265,6 +265,12 @@ class PeopleCrossingEvent(BaseModel):
     crop_path = pw.CharField(max_length=255, null=True)
     frame_path = pw.CharField(max_length=255, null=True)
     crop_bbox = pw.CharField(max_length=128, null=True)
+    visitor_id = pw.CharField(max_length=32, null=True)
+    dedup_status = pw.CharField(max_length=24, null=True)
+    dedup_similarity = pw.DoubleField(null=True)
+    dedup_model_contract = pw.CharField(max_length=128, null=True)
+    pending_embedding = pw.BlobField(null=True)
+    pending_embedding_contract = pw.CharField(max_length=128, null=True)
 
     class Meta:
         table_name = 'people_crossing_events'
@@ -272,6 +278,8 @@ class PeopleCrossingEvent(BaseModel):
             (('workflow', 'node_id', 'occurred_at'), False),
             (('workflow', 'occurred_at'), False),
             (('occurred_at',), False),
+            (('dedup_status', 'occurred_at'), False),
+            (('visitor_id', 'occurred_at'), False),
         )
 
 
@@ -292,6 +300,70 @@ class PeopleCrossingHourly(BaseModel):
             (('workflow', 'source_id', 'node_id', 'gate_id', 'bucket_start'), True),
             (('workflow', 'node_id', 'bucket_start'), False),
             (('workflow', 'bucket_start'), False),
+        )
+
+
+class PeopleFlowVisitor(BaseModel):
+    visitor_id = pw.CharField(max_length=32, primary_key=True)
+    day_key = pw.CharField(max_length=10)
+    day_start = pw.BigIntegerField()
+    visitor_seq = pw.IntegerField()
+    model_contract = pw.CharField(max_length=128)
+    first_seen_at = pw.DoubleField()
+    last_seen_at = pw.DoubleField()
+    first_workflow_id = pw.IntegerField()
+    first_source_id = pw.IntegerField()
+    last_source_id = pw.IntegerField()
+    first_event_id = pw.CharField(max_length=32, null=True)
+    crossing_count = pw.IntegerField(default=0)
+    in_count = pw.IntegerField(default=0)
+    out_count = pw.IntegerField(default=0)
+
+    class Meta:
+        table_name = 'people_flow_visitors'
+        indexes = (
+            (('day_key', 'visitor_seq'), True),
+            (('day_start',), False),
+        )
+
+
+class PeopleFlowVisitorEmbedding(BaseModel):
+    visitor = pw.ForeignKeyField(
+        PeopleFlowVisitor,
+        field=PeopleFlowVisitor.visitor_id,
+        on_delete='CASCADE',
+        backref='embeddings',
+    )
+    day_start = pw.BigIntegerField()
+    slot_index = pw.IntegerField()
+    model_contract = pw.CharField(max_length=128)
+    dimension = pw.IntegerField()
+    embedding_fp16 = pw.BlobField()
+    source_id = pw.IntegerField(null=True)
+    updated_at = pw.DoubleField()
+
+    class Meta:
+        table_name = 'people_flow_visitor_embeddings'
+        indexes = (
+            (('visitor', 'slot_index'), True),
+            (('day_start', 'model_contract'), False),
+        )
+
+
+class PeopleFlowVisitorWorkflowDaily(BaseModel):
+    day_start = pw.BigIntegerField()
+    workflow = pw.ForeignKeyField(Workflow, on_delete='CASCADE', backref='people_flow_visitor_days')
+    visitor_id = pw.CharField(max_length=32)
+    first_in_at = pw.DoubleField(null=True)
+    first_in_bucket = pw.BigIntegerField(null=True)
+    in_count = pw.IntegerField(default=0)
+    out_count = pw.IntegerField(default=0)
+
+    class Meta:
+        table_name = 'people_flow_visitor_workflow_daily'
+        indexes = (
+            (('day_start', 'workflow', 'visitor_id'), True),
+            (('workflow', 'day_start'), False),
         )
 
 

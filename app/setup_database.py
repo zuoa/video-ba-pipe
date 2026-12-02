@@ -14,6 +14,7 @@ from app.core.database_models import (
     FacePerson, FaceGalleryMembership, FaceTemplate, FaceEvent, FaceImportJob,
     ReIdModelBundle, ReIdModelArtifact, ReIdModelImportJob,
     PeopleCrossingEvent, PeopleCrossingHourly,
+    PeopleFlowVisitor, PeopleFlowVisitorEmbedding, PeopleFlowVisitorWorkflowDaily,
 )
 
 
@@ -51,6 +52,9 @@ _DATABASE_MODELS = (
     Workflow,
     PeopleCrossingEvent,
     PeopleCrossingHourly,
+    PeopleFlowVisitor,
+    PeopleFlowVisitorEmbedding,
+    PeopleFlowVisitorWorkflowDaily,
     WorkflowNode,
     WorkflowConnection,
     WorkflowTestResult,
@@ -557,6 +561,12 @@ def _ensure_people_counting_schema():
         _ensure_nullable_text_column(event_table, 'crop_path', 255)
         _ensure_nullable_text_column(event_table, 'frame_path', 255)
         _ensure_nullable_text_column(event_table, 'crop_bbox', 128)
+        _ensure_nullable_text_column(event_table, 'visitor_id', 32)
+        _ensure_nullable_text_column(event_table, 'dedup_status', 24)
+        _ensure_nullable_float_column(event_table, 'dedup_similarity')
+        _ensure_nullable_text_column(event_table, 'dedup_model_contract', 128)
+        _ensure_nullable_blob_column(event_table, 'pending_embedding')
+        _ensure_nullable_text_column(event_table, 'pending_embedding_contract', 128)
         indexes = db.get_indexes(event_table)
         if not any(tuple(index.columns) == ('occurred_at',) for index in indexes):
             db.execute_sql(
@@ -567,6 +577,16 @@ def _ensure_people_counting_schema():
             db.execute_sql(
                 f"CREATE INDEX IF NOT EXISTS {event_table}_workflow_id_occurred_at "
                 f"ON {event_table} (workflow_id, occurred_at)"
+            )
+        if not any(tuple(index.columns) == ('dedup_status', 'occurred_at') for index in indexes):
+            db.execute_sql(
+                f"CREATE INDEX IF NOT EXISTS {event_table}_dedup_status_occurred_at "
+                f"ON {event_table} (dedup_status, occurred_at)"
+            )
+        if not any(tuple(index.columns) == ('visitor_id', 'occurred_at') for index in indexes):
+            db.execute_sql(
+                f"CREATE INDEX IF NOT EXISTS {event_table}_visitor_id_occurred_at "
+                f"ON {event_table} (visitor_id, occurred_at)"
             )
     hourly_table = PeopleCrossingHourly._meta.table_name
     if db.table_exists(hourly_table):
@@ -623,6 +643,24 @@ def _ensure_nullable_text_column(table_name: str, column_name: str, max_length: 
         return
     db.execute_sql(
         f"ALTER TABLE {table_name} ADD COLUMN {column_name} VARCHAR({max_length}) NULL"
+    )
+
+
+def _ensure_nullable_float_column(table_name: str, column_name: str):
+    if _column_exists(table_name, column_name):
+        return
+    col_type = 'DOUBLE PRECISION' if isinstance(db, pw.PostgresqlDatabase) else 'REAL'
+    db.execute_sql(
+        f"ALTER TABLE {table_name} ADD COLUMN {column_name} {col_type} NULL"
+    )
+
+
+def _ensure_nullable_blob_column(table_name: str, column_name: str):
+    if _column_exists(table_name, column_name):
+        return
+    col_type = 'BYTEA' if isinstance(db, pw.PostgresqlDatabase) else 'BLOB'
+    db.execute_sql(
+        f"ALTER TABLE {table_name} ADD COLUMN {column_name} {col_type} NULL"
     )
 
 

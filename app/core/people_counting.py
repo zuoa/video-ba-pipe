@@ -39,6 +39,12 @@ _EVENT_DB_FIELDS = (
     "crop_path",
     "frame_path",
     "crop_bbox",
+    "visitor_id",
+    "dedup_status",
+    "dedup_similarity",
+    "dedup_model_contract",
+    "pending_embedding",
+    "pending_embedding_contract",
 )
 
 
@@ -549,6 +555,12 @@ def persist_crossings(workflow_id, source_id, node_id, events) -> int:
             row["crop_bbox"] = serialize_crossing_bbox(row["crop_bbox"])
         else:
             row.setdefault("crop_bbox", None)
+        row.setdefault("visitor_id", None)
+        row.setdefault("dedup_status", None)
+        row.setdefault("dedup_similarity", None)
+        row.setdefault("dedup_model_contract", None)
+        row.setdefault("pending_embedding", None)
+        row.setdefault("pending_embedding_contract", None)
         row.update({
             "workflow": workflow_id,
             "source_id": source_id,
@@ -776,6 +788,223 @@ def summarize_crossings(workflow_id, node_id, start, end, source_id=None):
     ]
 
 
+def _summarize_people_flow_dedup(
+    workflow_ids,
+    day_start: int,
+    end: float,
+    gates: Dict[Tuple[int, int, str, str], dict],
+    total_in_count: int,
+) -> dict:
+    """Compute exact subset-preserving unique visitor (UV) metrics and hourly/7-day trends."""
+    from app.core.database_models import (
+        PeopleCrossingEvent as Event,
+        PeopleFlowVisitorWorkflowDaily as VisitorDaily,
+    )
+    from app.core.people_flow_dedup_config import (
+        get_people_flow_dedup_config,
+        get_people_flow_dedup_status,
+    )
+
+    cfg = get_people_flow_dedup_config()
+    runtime = get_people_flow_dedup_status()
+    day_seconds = 24 * HOUR_SECONDS
+    previous_start = day_start - day_seconds
+    previous_end = end - day_seconds
+    ids = list(workflow_ids or [])
+
+    empty = {
+        "enabled": bool(cfg.enabled),
+        "model_name": runtime.get("active_bundle_name"),
+        "model_contract": runtime.get("active_model_contract"),
+        "unique_visitors": 0,
+        "deduped_in_count": 0,
+        "repeat_entries": 0,
+        "dedup_rate": 0.0,
+        "coverage_rate": 0.0,
+        "pending_count": 0,
+        "low_quality_count": 0,
+        "failed_count": 0,
+        "previous_unique_visitors": 0,
+        "hours": [],
+        "daily_7d": [],
+    }
+    if not ids:
+        return empty
+
+    database = Event._meta.database
+    has_events = database.table_exists(Event._meta.table_name)
+    has_daily = database.table_exists(VisitorDaily._meta.table_name)
+    if not has_events and not has_daily:
+        return empty
+
+    def _day_uv_from_events(w_ids, start_ts, stop_ts):
+        rows = list(
+            Event.select(
+                Event.visitor_id,
+                pw.fn.MIN(Event.occurred_at).alias("first_in_at"),
+                pw.fn.COUNT(Event.event_id).alias("in_count"),
+            )
+            .where(
+                Event.workflow.in_(w_ids),
+                Event.direction == "in",
+                Event.visitor_id.is_null(False),
+                Event.occurred_at >= start_ts,
+                Event.occurred_at < stop_ts,
+            )
+            .group_by(Event.visitor_id)
+            .dicts()
+        )
+        return rows
+
+    def _day_uv_from_rollup(w_ids, d_start):
+        if not has_daily:
+            return []
+        return list(
+            VisitorDaily.select(
+                VisitorDaily.visitor_id,
+                pw.fn.MIN(VisitorDaily.first_in_at).alias("first_in_at"),
+                pw.fn.SUM(VisitorDaily.in_count).alias("in_count"),
+            )
+            .where(
+                VisitorDaily.day_start == d_start,
+                VisitorDaily.workflow.in_(w_ids),
+                VisitorDaily.in_count > 0,
+            )
+            .group_by(VisitorDaily.visitor_id)
+            .dicts()
+        )
+
+    visitor_rows = _day_uv_from_events(ids, day_start, end) if has_events else []
+    used_rollup_for_today = False
+    if not visitor_rows and has_daily and end >= (day_start + day_seconds):
+        visitor_rows = _day_uv_from_rollup(ids, day_start)
+        used_rollup_for_today = bool(visitor_rows)
+
+    unique_visitors = len(visitor_rows)
+    deduped_in_count = sum(int(row.get("in_count") or 0) for row in visitor_rows)
+    repeat_entries = max(0, deduped_in_count - unique_visitors)
+    dedup_rate = round(repeat_entries / float(deduped_in_count), 4) if deduped_in_count > 0 else 0.0
+    coverage_rate = round(min(1.0, deduped_in_count / float(total_in_count)), 4) if total_in_count > 0 else 0.0
+
+    # Per-hour new visitors & cumulative UV for selected day
+    hourly_new = defaultdict(int)
+    for row in visitor_rows:
+        first_at = row.get("first_in_at")
+        if first_at is not None:
+            hourly_new[bucket_start_for(float(first_at))] += 1
+
+    hours_payload = []
+    cumulative = 0
+    for hour_idx in range(24):
+        bucket = day_start + hour_idx * HOUR_SECONDS
+        if bucket >= end:
+            break
+        added = int(hourly_new.get(bucket, 0))
+        cumulative += added
+        hours_payload.append({
+            "start": bucket,
+            "new_visitors": added,
+            "cumulative_uv": cumulative,
+        })
+
+    # Status counts & per-gate UV (when detail events exist)
+    pending_count = 0
+    low_quality_count = 0
+    failed_count = 0
+    if has_events and not used_rollup_for_today:
+        status_rows = (
+            Event.select(
+                Event.dedup_status,
+                pw.fn.COUNT(Event.event_id).alias("cnt"),
+            )
+            .where(
+                Event.workflow.in_(ids),
+                Event.direction == "in",
+                Event.occurred_at >= day_start,
+                Event.occurred_at < end,
+                Event.dedup_status.is_null(False),
+            )
+            .group_by(Event.dedup_status)
+            .dicts()
+        )
+        for row in status_rows:
+            st = row["dedup_status"]
+            cnt = int(row["cnt"] or 0)
+            if st == "pending":
+                pending_count = cnt
+            elif st == "skipped_low_quality":
+                low_quality_count = cnt
+            elif st == "failed":
+                failed_count = cnt
+
+        gate_uv_rows = (
+            Event.select(
+                Event.workflow,
+                Event.source_id,
+                Event.node_id,
+                Event.gate_id,
+                pw.fn.COUNT(pw.fn.DISTINCT(Event.visitor_id)).alias("uv"),
+            )
+            .where(
+                Event.workflow.in_(ids),
+                Event.direction == "in",
+                Event.visitor_id.is_null(False),
+                Event.occurred_at >= day_start,
+                Event.occurred_at < end,
+            )
+            .group_by(Event.workflow, Event.source_id, Event.node_id, Event.gate_id)
+            .dicts()
+        )
+        gate_uv_map = {
+            (row["workflow"], row["source_id"], row["node_id"], row["gate_id"]): int(row["uv"] or 0)
+            for row in gate_uv_rows
+        }
+        if gate_uv_map or cfg.enabled:
+            for key, gate in gates.items():
+                gate["unique_visitors"] = gate_uv_map.get(key, 0)
+
+    # Previous day same-time-window UV
+    prev_uv = 0
+    if has_events:
+        prev_rows = _day_uv_from_events(ids, previous_start, previous_end)
+        prev_uv = len(prev_rows)
+    if prev_uv == 0 and has_daily and previous_end >= (previous_start + day_seconds):
+        prev_uv = len(_day_uv_from_rollup(ids, previous_start))
+
+    # 7-day daily UV series
+    daily_7d = []
+    for offset in range(6, -1, -1):
+        d_start = day_start - offset * day_seconds
+        d_end = end if offset == 0 else d_start + day_seconds
+        if offset == 0:
+            uv_val = unique_visitors
+        else:
+            uv_val = len(_day_uv_from_rollup(ids, d_start)) if has_daily else 0
+            if uv_val == 0 and has_events:
+                uv_val = len(_day_uv_from_events(ids, d_start, d_end))
+        daily_7d.append({
+            "day_start": d_start,
+            "unique_visitors": uv_val,
+        })
+
+    return {
+        "enabled": bool(cfg.enabled),
+        "model_name": runtime.get("active_bundle_name"),
+        "model_contract": runtime.get("active_model_contract"),
+        "unique_visitors": unique_visitors,
+        "deduped_in_count": deduped_in_count,
+        "repeat_entries": repeat_entries,
+        "dedup_rate": dedup_rate,
+        "coverage_rate": coverage_rate,
+        "pending_count": pending_count,
+        "low_quality_count": low_quality_count,
+        "failed_count": failed_count,
+        "previous_unique_visitors": prev_uv,
+        "hours": hours_payload,
+        "daily_7d": daily_7d,
+    }
+
+
 def summarize_people_flow(workflow_ids, day_start, end):
     """Return seven days of hourly flow, and gate totals for the selected day."""
     from app.core.database_models import PeopleCrossingEvent as Event
@@ -857,12 +1086,22 @@ def summarize_people_flow(workflow_ids, day_start, end):
             elif previous_start <= timestamp < previous_end:
                 add_counts(previous, in_count, out_count)
 
+    total_day_in = sum(int(gate["in_count"]) for gate in gates.values())
+    dedup_summary = _summarize_people_flow_dedup(
+        workflow_ids,
+        day_start,
+        end,
+        gates,
+        total_day_in,
+    )
+
     for gate in gates.values():
         del gate["latest"]
     return {
         "hours": [{"start": start, **counts[start]} for start in sorted(counts)],
         "gates": [gates[key] for key in sorted(gates)],
         "previous": previous,
+        "dedup": dedup_summary,
     }
 
 
@@ -873,9 +1112,14 @@ def list_crossing_events(
     *,
     direction: Optional[str] = None,
     limit: int = 36,
+    only_unique: bool = False,
+    visitor_id: Optional[str] = None,
 ) -> Tuple[List[dict], int]:
-    """Return recent crossing events (newest first) and total matching count in [start, end)."""
-    from app.core.database_models import PeopleCrossingEvent as Event
+    """Return recent crossing events (newest first, or chronological for visitor_id) and total count."""
+    from app.core.database_models import (
+        PeopleCrossingEvent as Event,
+        PeopleFlowVisitor as Visitor,
+    )
 
     ids = list(workflow_ids or [])
     if not ids:
@@ -891,37 +1135,147 @@ def list_crossing_events(
     )
     if direction in ("in", "out"):
         conditions &= Event.direction == direction
-
-    total = int(Event.select(Event.event_id).where(conditions).count())
-    if total == 0:
-        return [], 0
+    if visitor_id:
+        conditions &= Event.visitor_id == str(visitor_id)
 
     clamped_limit = max(1, min(100, int(limit)))
-    rows = (
-        Event.select(
-            Event.event_id,
-            Event.workflow,
-            Event.source_id,
-            Event.node_id,
-            Event.gate_id,
-            Event.gate_name,
-            Event.direction,
-            Event.occurred_at,
-            Event.track_id,
-            Event.crop_path,
-            Event.frame_path,
-            Event.crop_bbox,
+
+    if only_unique and not visitor_id:
+        unique_cond = conditions & Event.visitor_id.is_null(False)
+        total = int(
+            Event.select(pw.fn.COUNT(pw.fn.DISTINCT(Event.visitor_id)))
+            .where(unique_cond)
+            .scalar()
+            or 0
         )
-        .where(conditions)
-        .order_by(Event.occurred_at.desc(), Event.event_id.desc())
-        .limit(clamped_limit)
-        .dicts()
-    )
+        if total == 0:
+            return [], 0
+        # Use window function (supported in SQLite 3.25+ and PostgreSQL) to select each visitor's first crossing.
+        rn = pw.fn.ROW_NUMBER().over(
+            partition_by=[Event.visitor_id],
+            order_by=[Event.occurred_at.asc(), Event.event_id.asc()],
+        ).alias("rn")
+        ranked = (
+            Event.select(
+                Event.event_id,
+                Event.workflow,
+                Event.source_id,
+                Event.node_id,
+                Event.gate_id,
+                Event.gate_name,
+                Event.direction,
+                Event.occurred_at,
+                Event.track_id,
+                Event.crop_path,
+                Event.frame_path,
+                Event.crop_bbox,
+                Event.visitor_id,
+                Event.dedup_status,
+                Event.dedup_similarity,
+                rn,
+            )
+            .where(unique_cond)
+            .alias("ranked_crossings")
+        )
+        rows = list(
+            Event.select(
+                ranked.c.event_id,
+                ranked.c.workflow_id.alias("workflow"),
+                ranked.c.source_id,
+                ranked.c.node_id,
+                ranked.c.gate_id,
+                ranked.c.gate_name,
+                ranked.c.direction,
+                ranked.c.occurred_at,
+                ranked.c.track_id,
+                ranked.c.crop_path,
+                ranked.c.frame_path,
+                ranked.c.crop_bbox,
+                ranked.c.visitor_id,
+                ranked.c.dedup_status,
+                ranked.c.dedup_similarity,
+            )
+            .from_(ranked)
+            .where(ranked.c.rn == 1)
+            .order_by(ranked.c.occurred_at.desc(), ranked.c.event_id.desc())
+            .limit(clamped_limit)
+            .dicts()
+        )
+    else:
+        total = int(Event.select(Event.event_id).where(conditions).count())
+        if total == 0:
+            return [], 0
+        order_clauses = (
+            (Event.occurred_at.asc(), Event.event_id.asc())
+            if visitor_id
+            else (Event.occurred_at.desc(), Event.event_id.desc())
+        )
+        rows = list(
+            Event.select(
+                Event.event_id,
+                Event.workflow,
+                Event.source_id,
+                Event.node_id,
+                Event.gate_id,
+                Event.gate_name,
+                Event.direction,
+                Event.occurred_at,
+                Event.track_id,
+                Event.crop_path,
+                Event.frame_path,
+                Event.crop_bbox,
+                Event.visitor_id,
+                Event.dedup_status,
+                Event.dedup_similarity,
+            )
+            .where(conditions)
+            .order_by(*order_clauses)
+            .limit(clamped_limit)
+            .dicts()
+        )
+
+    # Batch-enrich visitor_seq, per-scope visit_seq, and visitor_in_count.
+    visitor_ids = {row["visitor_id"] for row in rows if row.get("visitor_id")}
+    visitor_seq_map: Dict[str, int] = {}
+    visit_seq_by_event: Dict[str, int] = {}
+    visitor_in_counts: Dict[str, int] = defaultdict(int)
+
+    if visitor_ids:
+        if database.table_exists(Visitor._meta.table_name):
+            for vrow in (
+                Visitor.select(Visitor.visitor_id, Visitor.visitor_seq)
+                .where(Visitor.visitor_id.in_(list(visitor_ids)))
+                .dicts()
+            ):
+                visitor_seq_map[vrow["visitor_id"]] = int(vrow["visitor_seq"])
+
+        seq_counters: Dict[str, int] = defaultdict(int)
+        for ev_row in (
+            Event.select(Event.event_id, Event.visitor_id, Event.direction)
+            .where(
+                Event.workflow.in_(ids),
+                Event.occurred_at >= float(start),
+                Event.occurred_at < float(end),
+                Event.visitor_id.in_(list(visitor_ids)),
+            )
+            .order_by(Event.occurred_at.asc(), Event.event_id.asc())
+            .dicts()
+        ):
+            vid = ev_row["visitor_id"]
+            if ev_row["direction"] == "in":
+                visitor_in_counts[vid] += 1
+                seq_counters[vid] += 1
+                visit_seq_by_event[ev_row["event_id"]] = seq_counters[vid]
+            else:
+                # For 'out' events, associate the latest visit sequence (at least 1).
+                visit_seq_by_event[ev_row["event_id"]] = max(1, seq_counters[vid])
+
     items = []
     for row in rows:
         bbox = parse_crossing_bbox(row.get("crop_bbox"))
         has_frame = bool(row.get("frame_path"))
         has_crop = bool(row.get("crop_path") or has_frame)
+        vid = row.get("visitor_id")
         items.append({
             "event_id": row["event_id"],
             "workflow_id": row["workflow"],
@@ -935,6 +1289,12 @@ def list_crossing_events(
             "has_crop": has_crop,
             "has_frame": has_frame,
             "bbox": bbox,
+            "visitor_id": vid,
+            "visitor_seq": visitor_seq_map.get(vid) if vid else None,
+            "dedup_status": row.get("dedup_status"),
+            "dedup_similarity": row.get("dedup_similarity"),
+            "visit_seq": visit_seq_by_event.get(row["event_id"]) if vid else None,
+            "visitor_in_count": visitor_in_counts.get(vid, 0) if vid else None,
         })
     return items, total
 
@@ -969,15 +1329,76 @@ def _sweep_stale_crop_files(cutoff: float, *, base_dir: Optional[str] = None) ->
         pass
 
 
+def purge_expired_dedup_embeddings(
+    *,
+    now: Optional[float] = None,
+    embedding_retention_days: Optional[int] = None,
+) -> int:
+    """Purge expired ReID visitor embeddings and stale pending_embedding payloads."""
+    from app.core.database_models import (
+        PeopleCrossingEvent as Event,
+        PeopleFlowVisitorEmbedding as Embedding,
+    )
+    from app.core.people_flow_dedup_config import get_people_flow_dedup_config
+
+    now_ts = time.time() if now is None else float(now)
+    if embedding_retention_days is None:
+        retention = get_people_flow_dedup_config().embedding_retention_days
+    else:
+        retention = max(1, int(embedding_retention_days))
+
+    dt_now = datetime.fromtimestamp(now_ts, REPORT_TIMEZONE)
+    today_start = int(datetime.combine(dt_now.date(), datetime.min.time(), REPORT_TIMEZONE).timestamp())
+    grace_days = 1 if (now_ts - today_start) < HOUR_SECONDS else 0
+    cutoff_day_start = today_start - (max(1, retention) - 1 + grace_days) * 24 * HOUR_SECONDS
+
+    removed_embeddings = 0
+    database = Event._meta.database
+    if database.table_exists(Embedding._meta.table_name):
+        removed_embeddings = int(
+            Embedding.delete()
+            .where(Embedding.day_start < cutoff_day_start)
+            .execute()
+        )
+    if database.table_exists(Event._meta.table_name):
+        stale_cutoff = now_ts - 24 * HOUR_SECONDS
+        (
+            Event.update(
+                pending_embedding=None,
+                pending_embedding_contract=None,
+            )
+            .where(
+                Event.pending_embedding.is_null(False)
+                & (Event.occurred_at < stale_cutoff)
+            )
+            .execute()
+        )
+    return removed_embeddings
+
+
 def cleanup_expired_crossings(
     retention_days: int,
     *,
     now: Optional[float] = None,
     batch_size: int = 2000,
     crop_base_dir: Optional[str] = None,
+    embedding_retention_days: Optional[int] = None,
 ) -> int:
-    """Purge expired raw crossing details and crop images while preserving hourly summaries."""
-    from app.core.database_models import PeopleCrossingEvent as Event
+    """Purge expired raw crossing details, visitor embeddings, and crop images while preserving rollups."""
+    from app.core.database_models import (
+        PeopleCrossingEvent as Event,
+        PeopleFlowVisitor as Visitor,
+    )
+
+    now_ts = time.time() if now is None else float(now)
+    # Always run biometric embedding TTL purge even if event detail retention is disabled.
+    try:
+        purge_expired_dedup_embeddings(
+            now=now_ts,
+            embedding_retention_days=embedding_retention_days,
+        )
+    except Exception as exc:
+        logger.debug("清理过期客流去重特征向量失败: %s", exc)
 
     days = int(retention_days or 0)
     if days <= 0:
@@ -986,7 +1407,6 @@ def cleanup_expired_crossings(
     if not database.table_exists(Event._meta.table_name):
         return 0
 
-    now_ts = time.time() if now is None else float(now)
     # Align down to a full hour boundary so partial-hour boundary queries remain intact.
     cutoff = float(math.floor((now_ts - days * 86400.0) / HOUR_SECONDS) * HOUR_SECONDS)
     limit = max(1, int(batch_size))
@@ -1020,6 +1440,8 @@ def cleanup_expired_crossings(
                 remove_crossing_crop(frame_path, base_dir=crop_base_dir)
         if len(ids) < limit:
             break
+    if database.table_exists(Visitor._meta.table_name):
+        Visitor.delete().where(Visitor.day_start < int(cutoff)).execute()
     _sweep_stale_crop_files(cutoff, base_dir=crop_base_dir)
     return removed
 
@@ -1062,6 +1484,21 @@ class PeopleCrossingWriter:
         self._failed_batches = 0
         self._dropped_events = 0
         self._last_drop_log_at = 0.0
+        self._dedup_enabled_cached = False
+        self._dedup_enabled_checked_at = 0.0
+
+    def _is_dedup_enabled(self) -> bool:
+        now = time.monotonic()
+        if (now - self._dedup_enabled_checked_at) < 5.0:
+            return self._dedup_enabled_cached
+        self._dedup_enabled_checked_at = now
+        try:
+            from app.core.people_flow_dedup_config import get_people_flow_dedup_config
+
+            self._dedup_enabled_cached = bool(get_people_flow_dedup_config().enabled)
+        except Exception:
+            self._dedup_enabled_cached = False
+        return self._dedup_enabled_cached
 
     def _ensure_started_locked(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -1166,7 +1603,26 @@ class PeopleCrossingWriter:
         return batch
 
     def _materialize_crops(self, node_events: List[dict]) -> None:
+        dedup_enabled = self._is_dedup_enabled()
+        encode_fp16 = None
+        if dedup_enabled:
+            try:
+                from app.core.people_flow_dedup import encode_embedding_fp16
+                encode_fp16 = encode_embedding_fp16
+            except Exception:
+                encode_fp16 = None
+
         for event in node_events:
+            raw_embedding = event.pop("_reid_embedding", None)
+            raw_contract = event.pop("_reid_model_contract", None)
+            if dedup_enabled:
+                event.setdefault("dedup_status", "pending")
+                if raw_embedding is not None and raw_contract and encode_fp16 is not None:
+                    encoded = encode_fp16(raw_embedding)
+                    if encoded is not None:
+                        event["pending_embedding"] = encoded
+                        event["pending_embedding_contract"] = str(raw_contract)
+
             frame_ref = event.pop("_frame_ref", None)
             if isinstance(frame_ref, dict) and not event.get("frame_path"):
                 existing_path = frame_ref.get("frame_path")

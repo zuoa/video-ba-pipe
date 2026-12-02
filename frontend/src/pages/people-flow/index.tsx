@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { history, Link, useIntl, useModel, useSearchParams } from '@umijs/max';
-import { Alert, Avatar, Button, DatePicker, Dropdown, message, Segmented, Select } from 'antd';
+import { Alert, Avatar, Button, DatePicker, Dropdown, message, Segmented, Select, Tooltip } from 'antd';
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -10,6 +10,8 @@ import {
   DownOutlined,
   EditOutlined,
   ExportOutlined,
+  FilterOutlined,
+  IdcardOutlined,
   ImportOutlined,
   InfoCircleOutlined,
   ReloadOutlined,
@@ -20,18 +22,22 @@ import {
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import LicenseBanner from '@/components/LicenseBanner';
-import { getDateLocale, tr } from '@/i18n/tr';
+import { getDateLocale, tr, trf } from '@/i18n/tr';
 import {
   getFlowRegions,
   getFlowSettings,
   getFlowSummary,
   getFlowWorkflows,
   updateFlowSettings,
+  type FlowDedupConfig,
+  type FlowDedupRuntime,
   type FlowRegionSettings,
+  type FlowSettings,
   type FlowSummary,
   type FlowWorkflow,
 } from '@/services/people-flow';
 import { clearAuthStorage, LOGIN_PATH } from '@/utils/auth';
+import DedupSettingsModal from './DedupSettingsModal';
 import FlowChart, { hourLabel, type FlowPoint } from './FlowChart';
 import FlowPhotoWall from './FlowPhotoWall';
 import FlowRegionsModal from './FlowRegionsModal';
@@ -92,6 +98,8 @@ function dailyMetrics(summary?: FlowSummary) {
   let peakHour = 0;
   if (summary) {
     const counts = new Map(summary.hours.map((hour) => [hour.start, hour]));
+    const dedupHours = new Map((summary.dedup?.hours ?? []).map((hour) => [hour.start, hour]));
+    let lastCumulativeUv = 0;
     for (let hour = 0; hour < 24; hour += 1) {
       const start = summary.day_start + hour * 3600;
       if (start >= summary.end) break;
@@ -104,15 +112,24 @@ function dailyMetrics(summary?: FlowSummary) {
         peak = occupancy;
         peakHour = hour;
       }
-      points.push({ hour, in_count, out_count, occupancy });
+      const uvBucket = dedupHours.get(start);
+      const new_visitors = uvBucket?.new_visitors ?? 0;
+      const cumulative_uv = uvBucket ? uvBucket.cumulative_uv : lastCumulativeUv;
+      lastCumulativeUv = cumulative_uv;
+      points.push({ hour, in_count, out_count, occupancy, new_visitors, cumulative_uv });
     }
   }
   return { points, entered, exited, peak, peakHour, occupancy: Math.max(0, entered - exited) };
 }
 
-function FlowLegend({ occupancy = false }: { occupancy?: boolean }) {
+function FlowLegend({ mode = 'flow' }: { mode?: 'flow' | 'occupancy' | 'uv' }) {
   return <div className="people-flow__legend">
-    {occupancy ? <span><i className="people-flow__dot is-occupancy" />{tr('估算在场')}</span> : <>
+    {mode === 'uv' ? <>
+      <span><i className="people-flow__dot is-uv-bar" />{tr('新增独立访客')}</span>
+      <span><i className="people-flow__dot is-uv" />{tr('当日累计 UV')}</span>
+    </> : mode === 'occupancy' ? (
+      <span><i className="people-flow__dot is-occupancy" />{tr('估算在场')}</span>
+    ) : <>
       <span><i className="people-flow__dot is-in" />{tr('进入人数')}</span>
       <span><i className="people-flow__dot is-out" />{tr('离开人数')}</span>
     </>}
@@ -274,10 +291,13 @@ export default function PeopleFlowPage() {
   const regionRequest = useRef<AbortController>();
   const [customTitle, setCustomTitle] = useState('');
   const [canEditTitle, setCanEditTitle] = useState(initialState?.currentUser?.role === 'admin');
+  const [dedupConfig, setDedupConfig] = useState<FlowDedupConfig>();
+  const [dedupRuntime, setDedupRuntime] = useState<FlowDedupRuntime>();
+  const [editingDedup, setEditingDedup] = useState(false);
   const [revision, setRevision] = useState(0);
   const [today, setToday] = useState(todayInReportTimezone);
   const [selectedDate, setSelectedDate] = useState<string>();
-  const [trend, setTrend] = useState<'flow' | 'occupancy'>('flow');
+  const [trend, setTrend] = useState<'flow' | 'occupancy' | 'uv'>('flow');
   const legacySelection = search.has('region') ? null : search.get('workflows');
   const userId = initialState?.currentUser?.id;
   const regionStorageKey = userId == null ? null : `people-flow:region:v1:${userId}`;
@@ -297,6 +317,7 @@ export default function PeopleFlowPage() {
   const locale = getDateLocale();
   const numbers = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   const formatChange = useMemo(() => new Intl.NumberFormat(locale, { style: 'percent', signDisplay: 'exceptZero', maximumFractionDigits: 1 }), [locale]);
+  const formatRate = useMemo(() => new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 1 }), [locale]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setToday(todayInReportTimezone()), REFRESH_MS);
@@ -310,6 +331,8 @@ export default function PeopleFlowPage() {
         if (controller.signal.aborted) return;
         setCustomTitle(settings.title || '');
         setCanEditTitle(Boolean(settings.can_edit));
+        if (settings.dedup) setDedupConfig(settings.dedup);
+        if (settings.dedup_runtime) setDedupRuntime(settings.dedup_runtime);
       })
       .catch(() => {
         // Keep default title on transient error
@@ -354,7 +377,20 @@ export default function PeopleFlowPage() {
 
   const result = useSummary(date, selected, live, revision);
   const summary = result?.summary;
+  const dedup = summary?.dedup;
+  const showDedup = Boolean(
+    dedupConfig?.enabled ||
+      dedup?.enabled ||
+      (dedup?.unique_visitors ?? 0) > 0 ||
+      (dedup?.pending_count ?? 0) > 0,
+  );
   const metrics = useMemo(() => dailyMetrics(summary), [summary]);
+
+  useEffect(() => {
+    if (!showDedup && trend === 'uv') {
+      setTrend('flow');
+    }
+  }, [showDedup, trend]);
   const filtersReady = Boolean(workflows && (regionSettings || legacySelection !== null));
   const loading = !workflowError && !regionError && !result?.error && (!filtersReady || (!!selected.length && !summary));
   const refreshedAt = summary ? new Intl.DateTimeFormat(locale, { timeZone: TIMEZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(summary.updated_at * 1000) : '';
@@ -390,7 +426,7 @@ export default function PeopleFlowPage() {
 
   async function saveTitle(nextTitle: string) {
     try {
-      const saved = await updateFlowSettings(nextTitle);
+      const saved = await updateFlowSettings({ title: nextTitle });
       setCustomTitle(saved.title || '');
       message.success(saved.title ? tr('页面标题已更新') : tr('已恢复默认标题'));
     } catch (error: any) {
@@ -400,17 +436,65 @@ export default function PeopleFlowPage() {
     }
   }
 
+  function handleDedupSaved(saved: FlowSettings) {
+    if (saved.dedup) setDedupConfig(saved.dedup);
+    if (saved.dedup_runtime) setDedupRuntime(saved.dedup_runtime);
+    setEditingDedup(false);
+    setRevision((value) => value + 1);
+  }
+
   function comparison(value: number, previous?: number) {
     if (previous === undefined) return { detail: '—' };
     if (!previous) return { detail: value ? tr('前一日为 0') : formatChange.format(0) };
     return { detail: formatChange.format((value - previous) / previous), direction: Math.sign(value - previous) };
   }
 
-  const cards = [
+  const uvCount = dedup?.unique_visitors ?? 0;
+  const repeatEntries = dedup?.repeat_entries ?? 0;
+  const dedupRateText = formatRate.format(dedup?.dedup_rate ?? 0);
+  const uvCoverageTooltip = dedup && (dedup.pending_count > 0 || dedup.low_quality_count > 0)
+    ? [
+        trf('已去重覆盖率 __VAR0__', [formatRate.format(dedup.coverage_rate)]),
+        dedup.pending_count > 0 ? trf('待处理 __VAR0__ 条', [numbers.format(dedup.pending_count)]) : null,
+        dedup.low_quality_count > 0 ? trf('画质不足 __VAR0__ 条', [numbers.format(dedup.low_quality_count)]) : null,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined;
+
+  const cards: Array<{
+    tone: string;
+    icon: JSX.Element;
+    title: string;
+    value: number;
+    unit: string;
+    note: string;
+    detail?: string;
+    direction?: number;
+    extra?: string;
+    extraTooltip?: string;
+  }> = [
     { tone: 'is-in', icon: <ImportOutlined />, title: tr('累计进入人数'), value: metrics.entered, unit: tr('人次'),
       note: tr('较前一日同期'), ...comparison(metrics.entered, summary?.previous.in_count) },
     { tone: 'is-out', icon: <ExportOutlined />, title: tr('累计离开人数'), value: metrics.exited, unit: tr('人次'),
       note: tr('较前一日同期'), ...comparison(metrics.exited, summary?.previous.out_count) },
+    ...(showDedup
+      ? [
+          {
+            tone: 'is-uv',
+            icon: <IdcardOutlined />,
+            title: tr('去重访客数'),
+            value: uvCount,
+            unit: tr('人'),
+            note: tr('较前一日同期'),
+            ...comparison(uvCount, dedup?.previous_unique_visitors),
+            extra: summary
+              ? trf('复访 __VAR0__ 人次 · 去重率 __VAR1__', [numbers.format(repeatEntries), dedupRateText])
+              : undefined,
+            extraTooltip: uvCoverageTooltip,
+          },
+        ]
+      : []),
     { tone: 'is-occupancy', icon: <TeamOutlined />, title: live ? tr('当前在场人数') : tr('日末在场人数'), value: metrics.occupancy, unit: tr('人'),
       note: tr('净流入估算 · 日初按 0 计'), detail: undefined, direction: undefined },
     { tone: 'is-peak', icon: <RiseOutlined />, title: tr('峰值在场人数'), value: metrics.peak, unit: tr('人'),
@@ -462,6 +546,16 @@ export default function PeopleFlowPage() {
                 {tr('区域管理')}
               </Button>
             )}
+            {canEditTitle && (
+              <Button
+                className={`people-flow__manage-regions people-flow__dedup-btn${dedupConfig?.enabled ? ' is-enabled' : ''}`}
+                icon={<FilterOutlined />}
+                onClick={() => setEditingDedup(true)}
+              >
+                {tr('去重设置')}
+                {dedupConfig?.enabled && <i className="people-flow__dedup-btn-dot" aria-hidden="true" />}
+              </Button>
+            )}
           </div>
         </div>
         <button
@@ -485,7 +579,7 @@ export default function PeopleFlowPage() {
           <Alert className="people-flow__notice" showIcon type="info" message={emptySelectionMessage()} action={workflows?.length ? undefined : <Link to="/workflows">{tr('进入算法编排')}</Link>} />
         ) : null}
 
-        <div className="people-flow__metrics" aria-busy={loading}>
+        <div className={`people-flow__metrics${showDedup ? ' is-five' : ''}`} aria-busy={loading}>
           {cards.map((card) => (
             <article key={card.title} className={`people-flow__metric ${card.tone}`}>
               <div className="people-flow__metric-icon" aria-hidden="true">{card.icon}</div>
@@ -500,6 +594,16 @@ export default function PeopleFlowPage() {
                     {card.detail}
                   </b>}
                 </div>
+                {card.extra && (
+                  <div className="people-flow__metric-sub">
+                    <span>{card.extra}</span>
+                    {card.extraTooltip && (
+                      <Tooltip title={card.extraTooltip}>
+                        <InfoCircleOutlined className="people-flow__metric-info" />
+                      </Tooltip>
+                    )}
+                  </div>
+                )}
               </div>
             </article>
           ))}
@@ -512,15 +616,29 @@ export default function PeopleFlowPage() {
               <Segmented
                 aria-label={tr('趋势指标')}
                 value={trend}
-                onChange={setTrend}
-                options={[{ label: tr('进出客流'), value: 'flow' }, { label: tr('估算在场'), value: 'occupancy' }]}
+                onChange={(value) => setTrend(value as 'flow' | 'occupancy' | 'uv')}
+                options={[
+                  { label: tr('进出客流'), value: 'flow' },
+                  { label: tr('估算在场'), value: 'occupancy' },
+                  ...(showDedup ? [{ label: tr('去重访客'), value: 'uv' }] : []),
+                ]}
               />
             </div>
-            <FlowLegend occupancy={trend === 'occupancy'} />
-            <FlowChart key={date} points={metrics.points} mode={trend} numbers={numbers} label={tr('客流变化趋势，使用方向键查看各时段')} />
+            <FlowLegend mode={trend} />
+            <FlowChart key={`${date}/${trend}`} points={metrics.points} mode={trend} numbers={numbers} label={tr('客流变化趋势，使用方向键查看各时段')} />
             <div className="people-flow__chart-foot">
               <InfoCircleOutlined />
-              <span>{summary && !metrics.entered && !metrics.exited ? tr('所选编排在这一天暂无穿越记录') : trend === 'occupancy' ? tr('日初按 0 计，以累计净流入估算在场，最低为 0') : tr('人次按计数线穿越记录累计')}</span>
+              <span>
+                {summary && !metrics.entered && !metrics.exited
+                  ? tr('所选编排在这一天暂无穿越记录')
+                  : trend === 'uv'
+                    ? dedup?.model_name
+                      ? trf('按自然日跨点位 ReID 去重（__VAR0__），柱状为小时新增 UV，曲线为当日累计 UV', [dedup.model_name])
+                      : tr('按自然日 00:00–24:00 跨点位 ReID 去重，柱状为小时新增 UV，曲线为当日累计 UV')
+                    : trend === 'occupancy'
+                      ? tr('日初按 0 计，以累计净流入估算在场，最低为 0')
+                      : tr('人次按计数线穿越记录累计')}
+              </span>
             </div>
           </section>
           <div className="people-flow__reports">
@@ -530,7 +648,7 @@ export default function PeopleFlowPage() {
         </div>
 
         <div className="people-flow__bottom">
-          <FlowPhotoWall date={date} workflows={selected} live={live} revision={revision} numbers={numbers} />
+          <FlowPhotoWall date={date} workflows={selected} live={live} revision={revision} numbers={numbers} dedupEnabled={showDedup} />
           <section className="people-flow__panel people-flow__hourly">
             <div className="people-flow__panel-head"><h2>{live ? tr('今日客流概况') : tr('当日客流概况')}</h2></div>
             <FlowLegend />
@@ -544,6 +662,16 @@ export default function PeopleFlowPage() {
           workflows={workflows}
           onCancel={() => setEditingRegions(undefined)}
           onSave={saveRegions}
+        />
+      )}
+      {editingDedup && (
+        <DedupSettingsModal
+          date={date}
+          config={dedupConfig}
+          runtime={dedupRuntime}
+          onCancel={() => setEditingDedup(false)}
+          onSaved={handleDedupSaved}
+          onRecomputed={() => setRevision((value) => value + 1)}
         />
       )}
     </div>

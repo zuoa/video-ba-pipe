@@ -2071,14 +2071,19 @@ class WorkflowExecutor:
                 box = det.get('box') or det.get('bbox')
                 if box is not None:
                     box_by_event_id[event_id] = box
-        events = [
+        raw_events = [
             event for event in metadata.get('crossing_events', [])
             if event['event_id'] in emitted_ids
         ]
+        # Strip internal ReID vectors before keeping crossing_events in metadata/logs/test output.
+        sanitized_events = [
+            {k: v for k, v in event.items() if not str(k).startswith('_')}
+            for event in raw_events
+        ]
         if metadata.get('event') == EVENT_LINE_COUNT:
-            metadata['crossing_events'] = events
-            metadata['event_count'] = len(events)
-        if not events or self.test_mode:
+            metadata['crossing_events'] = sanitized_events
+            metadata['event_count'] = len(sanitized_events)
+        if not raw_events or self.test_mode:
             return
         frame_bgr = self._extract_crossing_frame_bgr(context)
         frame_ref = None
@@ -2087,12 +2092,12 @@ class WorkflowExecutor:
             if prepared_frame is not None:
                 frame_ref = {
                     'bgr': prepared_frame,
-                    'frame_key': events[0]['event_id'],
-                    'occurred_at': events[0].get('occurred_at'),
+                    'frame_key': raw_events[0]['event_id'],
+                    'occurred_at': raw_events[0].get('occurred_at'),
                     'frame_path': None,
                 }
         queued_events = []
-        for event in events:
+        for event in raw_events:
             item = dict(event)
             if frame_ref is not None:
                 item['_frame_ref'] = frame_ref

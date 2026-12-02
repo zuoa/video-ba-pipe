@@ -884,22 +884,34 @@ def process(
         )
         state["last_count_timestamp"] = frame_timestamp
         state["last_count_clock"] = clock_ts
+        crossing_events_payload = []
+        tracker_obj = state.get("tracker")
+        reid_contract = state.get("reid_contract")
+        for det in emitted:
+            ev_item = {
+                **{key: det["attributes"][key] for key in (
+                    "event_id", "gate_id", "gate_name", "direction", "occurred_at",
+                )},
+                "track_id": det["track_id"],
+                "tracking_session_id": state["tracking_session_id"],
+            }
+            if (
+                backend == "botsort_reid"
+                and reid_contract
+                and hasattr(tracker_obj, "get_track_appearance")
+            ):
+                appearance = tracker_obj.get_track_appearance(det["track_id"])
+                if appearance is not None and not appearance.provisional and appearance.ema is not None:
+                    ev_item["_reid_embedding"] = appearance.ema.copy()
+                    ev_item["_reid_model_contract"] = reid_contract
+            crossing_events_payload.append(ev_item)
         event_meta = {
             "event": EVENT_LINE_COUNT,
             "event_count": len(emitted),
             "sample_interval_seconds": sample_interval,
             "gap_resets": state["event"].get("gap_resets", 0),
             "scene_cut": scene_cut,
-            "crossing_events": [
-                {
-                    **{key: det["attributes"][key] for key in (
-                        "event_id", "gate_id", "gate_name", "direction", "occurred_at",
-                    )},
-                    "track_id": det["track_id"],
-                    "tracking_session_id": state["tracking_session_id"],
-                }
-                for det in emitted
-            ],
+            "crossing_events": crossing_events_payload,
         }
     else:
         emitted, event_meta = apply_event(

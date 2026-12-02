@@ -12,18 +12,82 @@ export interface FlowWorkflow {
   source: { id: number; name: string; source_code: string } | null;
 }
 
+export interface FlowDedupConfig {
+  enabled: boolean;
+  model_bundle_id: number | null;
+  reid_backend: string;
+  same_camera_threshold: number;
+  cross_camera_threshold: number;
+  min_crop_height: number;
+  min_cross_camera_seconds: number;
+  embedding_retention_days: number;
+}
+
+export interface FlowDedupRuntime {
+  worker_alive: boolean;
+  active_bundle_id: number | null;
+  active_bundle_name: string | null;
+  active_model_contract: string | null;
+  active_backend: string | null;
+  pending_count: number;
+  recomputing_date: string | null;
+  last_error: string | null;
+  updated_at: number | null;
+}
+
+export interface FlowDedupHour {
+  start: number;
+  new_visitors: number;
+  cumulative_uv: number;
+}
+
+export interface FlowDedupSummary {
+  enabled: boolean;
+  model_name: string | null;
+  model_contract?: string | null;
+  unique_visitors: number;
+  deduped_in_count: number;
+  repeat_entries: number;
+  dedup_rate: number;
+  coverage_rate: number;
+  pending_count: number;
+  low_quality_count: number;
+  failed_count?: number;
+  previous_unique_visitors: number;
+  hours: FlowDedupHour[];
+  daily_7d: Array<{ day_start: number; unique_visitors: number }>;
+}
+
 export interface FlowSummary {
   day_start: number;
   end: number;
   updated_at: number;
   hours: Array<FlowCounts & { start: number }>;
-  gates: Array<FlowCounts & { workflow_id: number; source_id: number; node_id: string; gate_id: string; gate_name: string }>;
+  gates: Array<
+    FlowCounts & {
+      workflow_id: number;
+      source_id: number;
+      node_id: string;
+      gate_id: string;
+      gate_name: string;
+      unique_visitors?: number;
+    }
+  >;
   previous: FlowCounts;
+  dedup?: FlowDedupSummary;
 }
 
 export interface FlowSettings {
   title: string;
   can_edit: boolean;
+  dedup?: FlowDedupConfig;
+  dedup_runtime?: FlowDedupRuntime;
+}
+
+export interface FlowDedupRecomputeResponse {
+  date: string;
+  queued_events: number;
+  status: string;
 }
 
 export interface FlowRegion {
@@ -57,6 +121,12 @@ export interface FlowCrossingEvent {
   has_crop: boolean;
   has_frame: boolean;
   bbox?: [number, number, number, number] | null;
+  visitor_id?: string | null;
+  visitor_seq?: number | null;
+  dedup_status?: string | null;
+  dedup_similarity?: number | null;
+  visit_seq?: number | null;
+  visitor_in_count?: number | null;
 }
 
 export interface FlowEventsResponse {
@@ -71,10 +141,20 @@ export function getFlowSettings(signal?: AbortSignal) {
   return request<FlowSettings>('/api/people-flow/settings', { signal });
 }
 
-export function updateFlowSettings(title: string) {
+export function updateFlowSettings(
+  payload: string | { title?: string; dedup?: Partial<FlowDedupConfig> },
+) {
+  const data = typeof payload === 'string' ? { title: payload } : payload;
   return request<FlowSettings>('/api/people-flow/settings', {
     method: 'PUT',
-    data: { title },
+    data,
+  });
+}
+
+export function recomputeFlowDedup(date: string) {
+  return request<FlowDedupRecomputeResponse>('/api/people-flow/dedup/recompute', {
+    method: 'POST',
+    data: { date },
   });
 }
 
@@ -102,13 +182,20 @@ export function getFlowSummary(date: string, workflowIds: number[], signal: Abor
 export function getFlowEvents(
   date: string,
   workflowIds: number[],
-  options: { direction?: FlowDirection; limit?: number },
+  options: {
+    direction?: FlowDirection;
+    limit?: number;
+    onlyUnique?: boolean;
+    visitorId?: string;
+  },
   signal: AbortSignal,
 ) {
   const params = new URLSearchParams({ date });
   workflowIds.forEach((id) => params.append('workflow_id', String(id)));
   if (options.direction) params.set('direction', options.direction);
   if (options.limit) params.set('limit', String(options.limit));
+  if (options.onlyUnique) params.set('only_unique', 'true');
+  if (options.visitorId) params.set('visitor_id', options.visitorId);
   return request<FlowEventsResponse>('/api/people-flow/events', { params, signal });
 }
 

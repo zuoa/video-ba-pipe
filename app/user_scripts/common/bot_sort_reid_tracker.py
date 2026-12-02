@@ -185,6 +185,10 @@ class BoTSortReIdTracker(BaseTracker):
         """Backward-compatible mapping of track_id -> L2-normalized EMA vector."""
         return {tid: app.ema for tid, app in self._appearances.items()}
 
+    def get_track_appearance(self, track_id: int) -> Optional[TrackAppearance]:
+        """Return the internal TrackAppearance for an active track, if available."""
+        return self._appearances.get(int(track_id))
+
     def last_frame_metrics(self) -> Dict[str, Any]:
         return dict(self._last_metrics)
 

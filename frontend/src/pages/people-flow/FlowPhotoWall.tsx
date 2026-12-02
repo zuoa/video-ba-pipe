@@ -188,20 +188,114 @@ function useEventFrame(event: FlowCrossingEvent | null) {
   };
 }
 
+function formatVisitorCode(seq?: number | null, visitorId?: string | null) {
+  if (seq != null && Number.isFinite(seq) && seq > 0) {
+    return `#V${String(seq).padStart(4, '0')}`;
+  }
+  if (visitorId) {
+    return `#${visitorId.slice(-6).toUpperCase()}`;
+  }
+  return '—';
+}
+
+function getVisitorBadge(item: FlowCrossingEvent): {
+  label: string;
+  tone: 'is-first' | 'is-repeat' | 'is-pending' | 'is-skipped';
+  title: string;
+} | null {
+  if (item.visitor_id) {
+    const seq = item.visit_seq ?? 1;
+    const code = formatVisitorCode(item.visitor_seq, item.visitor_id);
+    const sim =
+      item.dedup_similarity != null && Number.isFinite(item.dedup_similarity)
+        ? trf('相似度 __VAR0__%', [String(Math.round(item.dedup_similarity * 100))])
+        : null;
+    if (seq <= 1) {
+      return {
+        label: tr('首次'),
+        tone: 'is-first',
+        title: [code, tr('首次到访'), sim].filter(Boolean).join(' · '),
+      };
+    }
+    return {
+      label: trf('复访 ×__VAR0__', [String(seq)]),
+      tone: 'is-repeat',
+      title: [code, trf('第 __VAR0__ 次到访', [String(seq)]), sim].filter(Boolean).join(' · '),
+    };
+  }
+  if (item.dedup_status === 'pending') {
+    return {
+      label: tr('去重中'),
+      tone: 'is-pending',
+      title: tr('正在异步提取特征并执行去重'),
+    };
+  }
+  if (item.dedup_status === 'skipped_low_quality') {
+    return {
+      label: tr('画质不足'),
+      tone: 'is-skipped',
+      title: tr('行人框过小或模糊，未计入去重特征库'),
+    };
+  }
+  return null;
+}
+
+function useVisitorTimeline(date: string, ids: string, visitorId: string | null | undefined) {
+  const [timeline, setTimeline] = useState<{
+    key: string;
+    events: FlowCrossingEvent[];
+    loading: boolean;
+  }>({ key: '', events: [], loading: false });
+
+  const key = visitorId && ids ? `${date}/${ids}/${visitorId}` : '';
+
+  useEffect(() => {
+    if (!key || !visitorId || !ids) {
+      setTimeline({ key: '', events: [], loading: false });
+      return;
+    }
+    const controller = new AbortController();
+    const workflowIds = ids.split(',').map(Number);
+    setTimeline({ key, events: [], loading: true });
+
+    getFlowEvents(
+      date,
+      workflowIds,
+      { visitorId, limit: 100 },
+      controller.signal,
+    )
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setTimeline({ key, events: res.events || [], loading: false });
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setTimeline({ key, events: [], loading: false });
+      });
+
+    return () => controller.abort();
+  }, [date, ids, key, visitorId]);
+
+  return timeline.key === key ? timeline : { key: '', events: [], loading: false };
+}
+
 export default function FlowPhotoWall({
   date,
   workflows,
   live,
   revision,
   numbers,
+  dedupEnabled = false,
 }: {
   date: string;
   workflows: FlowWorkflow[];
   live: boolean;
   revision: number;
   numbers: Intl.NumberFormat;
+  dedupEnabled?: boolean;
 }) {
   const [direction, setDirection] = useState<FlowDirectionFilter>('all');
+  const [onlyUnique, setOnlyUnique] = useState(false);
   const [state, setState] = useState<{
     key: string;
     events: FlowCrossingEvent[];
@@ -209,6 +303,12 @@ export default function FlowPhotoWall({
     error: boolean;
   }>();
   const [previewEvent, setPreviewEvent] = useState<FlowCrossingEvent | null>(null);
+
+  useEffect(() => {
+    if (!dedupEnabled && onlyUnique) {
+      setOnlyUnique(false);
+    }
+  }, [dedupEnabled, onlyUnique]);
 
   const ids = useMemo(
     () => workflows.map((workflow) => workflow.id).sort((a, b) => a - b).join(','),
@@ -218,7 +318,8 @@ export default function FlowPhotoWall({
     () => new Map(workflows.map((workflow) => [workflow.id, workflow])),
     [workflows],
   );
-  const requestKey = `${date}/${ids}/${direction}`;
+  const effectiveOnlyUnique = dedupEnabled && onlyUnique;
+  const requestKey = `${date}/${ids}/${direction}/${effectiveOnlyUnique ? 'uv' : 'all'}`;
 
   const locale = getDateLocale();
   const formatTime = useMemo(
@@ -262,6 +363,7 @@ export default function FlowPhotoWall({
             {
               direction: direction === 'all' ? undefined : direction,
               limit: WALL_LIMIT,
+              onlyUnique: effectiveOnlyUnique || undefined,
             },
             controller.signal,
           );
@@ -290,13 +392,18 @@ export default function FlowPhotoWall({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [date, direction, ids, live, requestKey, revision]);
+  }, [date, direction, effectiveOnlyUnique, ids, live, requestKey, revision]);
 
   const current = state?.key === requestKey ? state : undefined;
   const events = current?.events ?? [];
   const total = current?.total ?? 0;
   const loading = !!ids && !current;
-  const crops = useCropCache(events);
+  const visitorTimeline = useVisitorTimeline(date, ids, previewEvent?.visitor_id);
+  const cachedEvents = useMemo(
+    () => (visitorTimeline.events.length ? [...events, ...visitorTimeline.events] : events),
+    [events, visitorTimeline.events],
+  );
+  const crops = useCropCache(cachedEvents);
 
   const countLabel = !ids
     ? ''
@@ -317,18 +424,33 @@ export default function FlowPhotoWall({
           <h2>{tr('客流记录')}</h2>
           {countLabel && <span className="people-flow__panel-meta">{countLabel}</span>}
         </div>
-        <Segmented
-          aria-label={tr('方向筛选')}
-          className="people-flow__wall-filter"
-          size="small"
-          value={direction}
-          onChange={(value) => setDirection(value as FlowDirectionFilter)}
-          options={[
-            { label: tr('全部'), value: 'all' },
-            { label: tr('进入'), value: 'in' },
-            { label: tr('离开'), value: 'out' },
-          ]}
-        />
+        <div className="people-flow__wall-controls">
+          {dedupEnabled && (
+            <Segmented
+              aria-label={tr('访客去重筛选')}
+              className="people-flow__wall-filter"
+              size="small"
+              value={onlyUnique ? 'unique' : 'all'}
+              onChange={(value) => setOnlyUnique(value === 'unique')}
+              options={[
+                { label: tr('全部记录'), value: 'all' },
+                { label: tr('仅首次'), value: 'unique' },
+              ]}
+            />
+          )}
+          <Segmented
+            aria-label={tr('方向筛选')}
+            className="people-flow__wall-filter"
+            size="small"
+            value={direction}
+            onChange={(value) => setDirection(value as FlowDirectionFilter)}
+            options={[
+              { label: tr('全部'), value: 'all' },
+              { label: tr('进入'), value: 'in' },
+              { label: tr('离开'), value: 'out' },
+            ]}
+          />
+        </div>
       </div>
 
       {current?.error && events.length > 0 && (
@@ -372,7 +494,13 @@ export default function FlowPhotoWall({
               const cropUrl = crops.getUrl(item.event_id);
               const noImage = !item.has_crop || crops.isFailed(item.event_id);
               const gateLabel = item.gate_name || tr('未命名通道');
-              const locationTip = [gateLabel, workflow?.source?.name || workflow?.name, timeLabel]
+              const visitorBadge = getVisitorBadge(item);
+              const locationTip = [
+                gateLabel,
+                workflow?.source?.name || workflow?.name,
+                timeLabel,
+                visitorBadge?.title,
+              ]
                 .filter(Boolean)
                 .join(' · ');
 
@@ -397,6 +525,14 @@ export default function FlowPhotoWall({
                     {isIn ? <ImportOutlined /> : <ExportOutlined />}
                     {directionLabel}
                   </span>
+                  {visitorBadge && (
+                    <span
+                      className={`people-flow__capture-visitor ${visitorBadge.tone}`}
+                      title={visitorBadge.title}
+                    >
+                      {visitorBadge.label}
+                    </span>
+                  )}
                   <div className="people-flow__capture-meta">
                     <time>{timeLabel}</time>
                     <span>{gateLabel}</span>
@@ -501,7 +637,90 @@ export default function FlowPhotoWall({
                 <dt>{tr('追踪编号')}</dt>
                 <dd>#{previewEvent.track_id}</dd>
               </div>
+              {(previewEvent.visitor_id || previewEvent.dedup_status) && (
+                <>
+                  <div>
+                    <dt>{tr('访客编号')}</dt>
+                    <dd>{formatVisitorCode(previewEvent.visitor_seq, previewEvent.visitor_id)}</dd>
+                  </div>
+                  <div>
+                    <dt>{tr('去重结果')}</dt>
+                    <dd>
+                      {previewEvent.visitor_id ? (
+                        [
+                          (previewEvent.visit_seq ?? 1) <= 1
+                            ? tr('首次到访')
+                            : trf('第 __VAR0__ 次到访', [String(previewEvent.visit_seq)]),
+                          previewEvent.dedup_similarity != null
+                            ? trf('相似度 __VAR0__%', [
+                                String(Math.round(previewEvent.dedup_similarity * 100)),
+                              ])
+                            : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')
+                      ) : previewEvent.dedup_status === 'pending' ? (
+                        tr('去重处理中')
+                      ) : previewEvent.dedup_status === 'skipped_low_quality' ? (
+                        tr('画质不足（未归并）')
+                      ) : (
+                        '—'
+                      )}
+                    </dd>
+                  </div>
+                </>
+              )}
             </dl>
+            {previewEvent.visitor_id && (
+              <div className="people-flow__visitor-timeline">
+                <div className="people-flow__visitor-timeline-head">
+                  <strong>
+                    {tr('同日关联抓拍')} · {formatVisitorCode(previewEvent.visitor_seq, previewEvent.visitor_id)}
+                  </strong>
+                  <span>
+                    {visitorTimeline.loading
+                      ? tr('正在加载…')
+                      : trf('共 __VAR0__ 条', [String(visitorTimeline.events.length)])}
+                  </span>
+                </div>
+                {visitorTimeline.loading ? (
+                  <div className="people-flow__visitor-timeline-loading">
+                    <Spin size="small" />
+                  </div>
+                ) : visitorTimeline.events.length > 0 ? (
+                  <div className="people-flow__visitor-timeline-strip">
+                    {visitorTimeline.events.map((rel) => {
+                      const relIsIn = rel.direction === 'in';
+                      const relUrl = crops.getUrl(rel.event_id);
+                      const isCurrent = rel.event_id === previewEvent.event_id;
+                      return (
+                        <button
+                          key={rel.event_id}
+                          type="button"
+                          className={`people-flow__timeline-item ${relIsIn ? 'is-in' : 'is-out'}${isCurrent ? ' is-current' : ''}`}
+                          onClick={() => setPreviewEvent(rel)}
+                        >
+                          <div className="people-flow__timeline-thumb">
+                            {relUrl ? (
+                              <img src={relUrl} alt={rel.gate_name || tr('未命名通道')} />
+                            ) : (
+                              <UserOutlined />
+                            )}
+                            <span className="people-flow__timeline-dir">
+                              {relIsIn ? tr('进') : tr('出')}
+                            </span>
+                          </div>
+                          <time>{formatTime.format(rel.occurred_at * 1000)}</time>
+                          <span title={rel.gate_name || tr('未命名通道')}>
+                            {rel.gate_name || tr('未命名通道')}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            )}
           </div>
         )}
       </AppModal>

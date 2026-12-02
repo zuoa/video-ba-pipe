@@ -5,9 +5,11 @@ import type { FlowCounts } from '@/services/people-flow';
 export interface FlowPoint extends FlowCounts {
   hour: number;
   occupancy: number;
+  new_visitors?: number;
+  cumulative_uv?: number;
 }
 
-type ChartMode = 'flow' | 'occupancy' | 'bars';
+type ChartMode = 'flow' | 'occupancy' | 'uv' | 'bars';
 
 const LEFT = 48;
 const RIGHT = 14;
@@ -37,7 +39,9 @@ export default function FlowChart({ points, mode, label, numbers }: {
   const [focus, setFocus] = useState<number | null>(null);
   const { firstHour, lastHour, visiblePoints } = useMemo(() => {
     // Expand the default daytime window to include all hours with recorded activity.
-    const traffic = points.filter((point) => point.in_count || point.out_count);
+    const traffic = points.filter(
+      (point) => point.in_count || point.out_count || point.new_visitors || point.cumulative_uv,
+    );
     const first = traffic[0]?.hour ?? 8;
     const last = traffic[traffic.length - 1]?.hour ?? 20;
     const firstHour = Math.min(8, 2 * Math.floor(first / 2));
@@ -46,6 +50,7 @@ export default function FlowChart({ points, mode, label, numbers }: {
   }, [points]);
   const active = visiblePoints[hover ?? focus ?? -1];
   const occupancy = mode === 'occupancy';
+  const uvMode = mode === 'uv';
   const plotWidth = Math.max(0, size.width - LEFT - RIGHT);
   const spacing = plotWidth / (lastHour - firstHour + 1);
   const activeX = active ? LEFT + spacing * (active.hour - firstHour + 0.5) : 0;
@@ -77,7 +82,16 @@ export default function FlowChart({ points, mode, label, numbers }: {
     const gridColor = css.getPropertyValue('--flow-line').trim();
     const axisLineColor = css.getPropertyValue('--flow-axis').trim();
     const bottom = height - BOTTOM;
-    const maximum = Math.max(0, ...points.map((point) => occupancy ? point.occupancy : Math.max(point.in_count, point.out_count)));
+    const maximum = Math.max(
+      0,
+      ...points.map((point) =>
+        uvMode
+          ? Math.max(point.new_visitors ?? 0, point.cumulative_uv ?? 0)
+          : occupancy
+            ? point.occupancy
+            : Math.max(point.in_count, point.out_count),
+      ),
+    );
     const step = tickStep(maximum);
     const topValue = Math.max(3 * step, Math.ceil(maximum / step) * step);
     const x = (hour: number) => LEFT + spacing * (hour - firstHour + 0.5);
@@ -120,6 +134,63 @@ export default function FlowChart({ points, mode, label, numbers }: {
     ctx.setLineDash([]);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
+
+    if (uvMode) {
+      if (visiblePoints.length) {
+        const barInk = css.getPropertyValue('--flow-uv-bar').trim() || '#8bd5c5';
+        const lineInk = css.getPropertyValue('--flow-uv').trim() || '#0f9f8a';
+        const barWidth = Math.min(22, spacing * 0.44);
+        ctx.fillStyle = barInk;
+        for (const point of visiblePoints) {
+          const val = point.new_visitors ?? 0;
+          const barTop = y(val);
+          if (barTop >= bottom) continue;
+          ctx.beginPath();
+          if (ctx.roundRect) {
+            ctx.roundRect(x(point.hour) - barWidth / 2, barTop, barWidth, bottom - barTop, [4, 4, 0, 0]);
+          } else {
+            ctx.rect(x(point.hour) - barWidth / 2, barTop, barWidth, bottom - barTop);
+          }
+          ctx.fill();
+        }
+
+        ctx.beginPath();
+        visiblePoints.forEach((point, index) => {
+          const val = point.cumulative_uv ?? 0;
+          if (index === 0) ctx.moveTo(x(point.hour), y(val));
+          else {
+            const previous = visiblePoints[index - 1];
+            const prevVal = previous.cumulative_uv ?? 0;
+            const middle = (x(previous.hour) + x(point.hour)) / 2;
+            ctx.bezierCurveTo(middle, y(prevVal), middle, y(val), x(point.hour), y(val));
+          }
+        });
+        ctx.strokeStyle = lineInk;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        ctx.lineTo(x(visiblePoints[visiblePoints.length - 1].hour), bottom);
+        ctx.lineTo(x(visiblePoints[0].hour), bottom);
+        ctx.closePath();
+        const shade = ctx.createLinearGradient(0, TOP, 0, bottom);
+        shade.addColorStop(0, `${lineInk}33`);
+        shade.addColorStop(1, `${lineInk}08`);
+        ctx.fillStyle = shade;
+        ctx.fill();
+
+        ctx.fillStyle = lineInk;
+        for (const point of visiblePoints) {
+          const val = point.cumulative_uv ?? 0;
+          ctx.beginPath();
+          ctx.arc(x(point.hour), y(val), point === active ? 5 : 3.9, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+        }
+      }
+      return;
+    }
+
     const series = occupancy
       ? [{ field: 'occupancy', color: '--flow-occupancy' }] as const
       : [{ field: 'in_count', color: '--flow-in' }, { field: 'out_count', color: '--flow-out' }] as const;
@@ -173,7 +244,7 @@ export default function FlowChart({ points, mode, label, numbers }: {
         ctx.stroke();
       }
     }
-  }, [size, spacing, active, activeX, mode, points, visiblePoints, firstHour, lastHour, occupancy, numbers]);
+  }, [size, spacing, active, activeX, mode, points, visiblePoints, firstHour, lastHour, occupancy, uvMode, numbers]);
 
   return (
     <div
@@ -203,9 +274,14 @@ export default function FlowChart({ points, mode, label, numbers }: {
     >
       <canvas ref={canvasRef} aria-hidden="true" />
       {active && (
-        <div className="people-flow__chart-tooltip" role="status" style={{ left: Math.min(Math.max(6, activeX + 10), Math.max(6, size.width - 158)) }}>
+        <div className="people-flow__chart-tooltip" role="status" style={{ left: Math.min(Math.max(6, activeX + 10), Math.max(6, size.width - 176)) }}>
           <strong>{hourLabel(active.hour)} – {hourLabel(active.hour + 1)}</strong>
-          {occupancy ? (
+          {uvMode ? (
+            <>
+              <span><i className="people-flow__dot is-uv-bar" />{tr('新增独立访客')} <b>{numbers.format(active.new_visitors ?? 0)}</b></span>
+              <span><i className="people-flow__dot is-uv" />{tr('当日累计 UV')} <b>{numbers.format(active.cumulative_uv ?? 0)}</b></span>
+            </>
+          ) : occupancy ? (
             <span><i className="people-flow__dot is-occupancy" />{tr('估算在场')} <b>{numbers.format(active.occupancy)}</b></span>
           ) : (
             <>

@@ -710,7 +710,10 @@ def test_people_flow_settings_title_permissions_and_persistence(tmp_path):
         assert client.get('/api/people-flow/settings').status_code == 401
         res = client.get('/api/people-flow/settings', headers=member_headers)
         assert res.status_code == 200
-        assert res.json == {'title': '', 'can_edit': False}
+        assert res.json['title'] == ''
+        assert res.json['can_edit'] is False
+        assert res.json['dedup']['enabled'] is False
+        assert 'dedup_runtime' in res.json
 
         assert client.put('/api/people-flow/settings', json={'title': 'A'}, headers=member_headers).status_code == 403
         assert client.put('/api/people-flow/settings', json={'title': 'x' * 61}, headers=admin_headers).status_code == 400
@@ -722,15 +725,16 @@ def test_people_flow_settings_title_permissions_and_persistence(tmp_path):
             headers=admin_headers,
         )
         assert updated.status_code == 200
-        assert updated.json == {'title': '一号航站楼 出入口监测', 'can_edit': True}
-        assert client.get('/api/people-flow/settings', headers=member_headers).json == {
-            'title': '一号航站楼 出入口监测',
-            'can_edit': False,
-        }
+        assert updated.json['title'] == '一号航站楼 出入口监测'
+        assert updated.json['can_edit'] is True
+        member_after = client.get('/api/people-flow/settings', headers=member_headers).json
+        assert member_after['title'] == '一号航站楼 出入口监测'
+        assert member_after['can_edit'] is False
 
         cleared = client.put('/api/people-flow/settings', json={'title': '   '}, headers=admin_headers)
         assert cleared.status_code == 200
-        assert cleared.json == {'title': '', 'can_edit': True}
+        assert cleared.json['title'] == ''
+        assert cleared.json['can_edit'] is True
 
 
 def test_people_flow_regions_persist_and_respect_workflow_scope(tmp_path):

@@ -11,6 +11,7 @@ from flask import Blueprint, Response, jsonify, request, send_file
 from app.core.database_models import (
     PeopleCrossingEvent,
     PeopleCrossingHourly,
+    ReIdModelBundle,
     SystemSetting,
     VideoSource,
     Workflow,
@@ -22,6 +23,13 @@ from app.core.people_counting import (
     resolve_crossing_crop_path,
     summarize_people_flow,
     workflow_counting_configs,
+)
+from app.core.people_flow_dedup import recompute_dedup_for_date
+from app.core.people_flow_dedup_config import (
+    get_people_flow_dedup_config,
+    get_people_flow_dedup_status,
+    save_people_flow_dedup_config,
+    validate_people_flow_dedup_payload,
 )
 from app.web.api.auth import (
     apply_owner_scope,
@@ -82,6 +90,8 @@ def get_settings():
     return jsonify({
         'title': _get_saved_title(),
         'can_edit': is_admin_user(),
+        'dedup': get_people_flow_dedup_config().to_dict(),
+        'dedup_runtime': get_people_flow_dedup_status(),
     })
 
 
@@ -90,37 +100,91 @@ def get_settings():
 @require_admin
 def update_settings():
     payload = request.get_json(silent=True)
-    if not isinstance(payload, dict) or 'title' not in payload:
-        return jsonify({'error': '请提供有效的页面标题'}), 400
-    raw_title = payload.get('title')
-    if raw_title is None:
-        raw_title = ''
-    if not isinstance(raw_title, str):
-        return jsonify({'error': '页面标题必须为文本'}), 400
-    title = ' '.join(raw_title.strip().split())
-    if len(title) > MAX_TITLE_LENGTH:
-        return jsonify({'error': f'页面标题不能超过 {MAX_TITLE_LENGTH} 个字符'}), 400
+    if not isinstance(payload, dict) or ('title' not in payload and 'dedup' not in payload):
+        return jsonify({'error': '请提供有效的页面标题或去重配置'}), 400
 
-    now = datetime.now()
     updated_by = current_username('admin') or 'admin'
-    SystemSetting.insert(
-        key=PEOPLE_FLOW_TITLE_SETTING_KEY,
-        value=title,
-        description='客流监测页面标题',
-        updated_at=now,
-        updated_by=updated_by,
-    ).on_conflict(
-        conflict_target=[SystemSetting.key],
-        update={
-            SystemSetting.value: title,
-            SystemSetting.updated_at: now,
-            SystemSetting.updated_by: updated_by,
-        },
-    ).execute()
+    title = _get_saved_title()
+    if 'title' in payload:
+        raw_title = payload.get('title')
+        if raw_title is None:
+            raw_title = ''
+        if not isinstance(raw_title, str):
+            return jsonify({'error': '页面标题必须为文本'}), 400
+        title = ' '.join(raw_title.strip().split())
+        if len(title) > MAX_TITLE_LENGTH:
+            return jsonify({'error': f'页面标题不能超过 {MAX_TITLE_LENGTH} 个字符'}), 400
+
+    dedup_cfg = get_people_flow_dedup_config()
+    if 'dedup' in payload:
+        validated, err = validate_people_flow_dedup_payload(payload['dedup'], base=dedup_cfg)
+        if err is not None or validated is None:
+            return jsonify({'error': err or '去重配置无效'}), 400
+        if validated.model_bundle_id is not None:
+            bundle = ReIdModelBundle.get_or_none(ReIdModelBundle.id == validated.model_bundle_id)
+            if bundle is None:
+                return jsonify({'error': '所选 ReID 模型包不存在'}), 400
+            if not bundle.enabled:
+                return jsonify({'error': '所选 ReID 模型包已禁用'}), 400
+        dedup_cfg = validated
+
+    if 'title' in payload:
+        now = datetime.now()
+        SystemSetting.insert(
+            key=PEOPLE_FLOW_TITLE_SETTING_KEY,
+            value=title,
+            description='客流监测页面标题',
+            updated_at=now,
+            updated_by=updated_by,
+        ).on_conflict(
+            conflict_target=[SystemSetting.key],
+            update={
+                SystemSetting.value: title,
+                SystemSetting.updated_at: now,
+                SystemSetting.updated_by: updated_by,
+            },
+        ).execute()
+
+    if 'dedup' in payload:
+        dedup_cfg = save_people_flow_dedup_config(dedup_cfg, updated_by=updated_by)
+
     return jsonify({
         'title': title,
         'can_edit': True,
+        'dedup': dedup_cfg.to_dict(),
+        'dedup_runtime': get_people_flow_dedup_status(),
     })
+
+
+@people_flow_bp.post('/dedup/recompute')
+@require_auth
+@require_admin
+def recompute_dedup():
+    from app.config import PEOPLE_CROSSING_DETAIL_RETENTION_DAYS
+
+    payload = request.get_json(silent=True) or {}
+    raw_date = str(payload.get('date') or '').strip()
+    now = datetime.now(REPORT_TIMEZONE)
+    try:
+        selected_date = date.fromisoformat(raw_date)
+    except ValueError:
+        return jsonify({'error': '请提供有效的日期 (YYYY-MM-DD)'}), 400
+
+    if selected_date > now.date():
+        return jsonify({'error': '不能重算未来日期的客流去重'}), 400
+
+    retention_days = max(1, int(PEOPLE_CROSSING_DETAIL_RETENTION_DAYS or 90))
+    earliest_date = now.date() - timedelta(days=retention_days)
+    if selected_date < earliest_date:
+        return jsonify({'error': f'仅支持重算最近 {retention_days} 天保留期内的客流去重'}), 400
+
+    requested_by = current_username('admin') or 'admin'
+    queued_events = recompute_dedup_for_date(selected_date, requested_by=requested_by)
+    return jsonify({
+        'date': selected_date.isoformat(),
+        'queued_events': queued_events,
+        'status': 'queued',
+    }), 202
 
 
 def _counting_workflows(workflows):
@@ -320,12 +384,20 @@ def get_events():
         if limit < 1 or limit > 100:
             return jsonify({'error': '条数参数需在 1 至 100 之间'}), 400
 
+    raw_only_unique = (request.args.get('only_unique') or '').strip().lower()
+    only_unique = raw_only_unique in ('1', 'true', 'yes', 'on')
+    visitor_id = (request.args.get('visitor_id') or '').strip() or None
+    if visitor_id and len(visitor_id) > 32:
+        return jsonify({'error': '访客编号参数无效'}), 400
+
     events, total = list_crossing_events(
         workflow_ids,
         day_start,
         end,
         direction=direction or None,
         limit=limit,
+        only_unique=only_unique,
+        visitor_id=visitor_id,
     )
     return jsonify({
         'day_start': day_start,
