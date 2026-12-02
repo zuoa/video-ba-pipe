@@ -290,6 +290,44 @@
   color: var(--app-text-muted);
 }
 
+.workflow-status-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.workflow-debug-status-trigger {
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.workflow-debug-status-trigger:focus-visible,
+.workflow-debug-log-link:focus-visible {
+  outline: 2px solid var(--app-signal);
+  outline-offset: 2px;
+  border-radius: var(--app-radius-xs);
+}
+
+.workflow-debug-log-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--app-info);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.workflow-debug-log-link:hover {
+  text-decoration: underline;
+}
+
 .workflow-table .ant-table-tbody > tr.ant-table-row-selected > td,
 .workflow-table .ant-table-tbody > tr.ant-table-row-selected:hover > td {
   background: var(--app-info-soft) !important;

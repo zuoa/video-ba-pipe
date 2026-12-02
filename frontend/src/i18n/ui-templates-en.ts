@@ -220,5 +220,13 @@ export const uiTemplatesEnglish: Record<string, string> = {
   "绑定的模型包 #__VAR0__ 不存在，运行时将降级": "Bound model bundle #__VAR0__ does not exist; tracking will degrade at runtime",
   "留空则继承算法默认：__VAR0__": "Leave empty to inherit algorithm default: __VAR0__",
   "继承默认（__VAR0__）": "Inherit default (__VAR0__)",
-  "下载中 __VAR0__%": "Downloading __VAR0__%"
+  "下载中 __VAR0__%": "Downloading __VAR0__%",
+  "已复制 __VAR0__ 条日志": "Copied __VAR0__ log entries",
+  "显示 __VAR0__ / __VAR1__ 条匹配日志（共 __VAR2__ 条）": "Showing __VAR0__ of __VAR1__ matched logs (__VAR2__ total)",
+  "调试录制中 · __VAR0__": "Recording debug · __VAR0__",
+  "当前展示最新 __VAR0__ 条匹配记录（共 __VAR1__ 条）": "Showing latest __VAR0__ of __VAR1__ matched entries",
+  "加载最新 __VAR0__ 条": "Load latest __VAR0__",
+  "查看 __VAR0__ 的实时调试日志": "View live debug logs for __VAR0__",
+  "调试中 __VAR0__": "Debugging __VAR0__",
+  "停止调试 (__VAR0__)": "Stop debug (__VAR0__)"
 };

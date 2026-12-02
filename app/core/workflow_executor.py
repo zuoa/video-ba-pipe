@@ -3,6 +3,8 @@
 可以被实时执行模式和测试模式复用
 """
 import base64
+import contextlib
+import contextvars
 import inspect
 import json
 import logging
@@ -63,6 +65,16 @@ from app.core.frame_utils import (
 from app.core.ringbuffer import VideoRingBuffer
 from app.core.utils import save_frame
 from app.core.video_recorder import VideoRecorderManager
+from app.core.workflow_debug_log import (
+    close_workflow_debug_handle,
+    flush_workflow_debug,
+    get_current_debug_workflow_id,
+    install_workflow_debug_log_handler,
+    is_workflow_debugging,
+    record_workflow_debug_event,
+    workflow_debug_context,
+    workflow_debug_node_context,
+)
 from app.core.alert_delivery import enqueue_alert_delivery
 from app.core.recording_storage_config import get_recording_storage_config
 from app.core.storage_pressure import (
@@ -1403,6 +1415,15 @@ class WorkflowExecutor:
                 logger.info(
                     f"[Workflow-{self.workflow_id}] 算法节点 {node_id} "
                     f"处理完成，检测到目标: {has_detection}"
+                )
+            elif get_current_debug_workflow_id() == self.workflow_id:
+                record_workflow_debug_event(
+                    self.workflow_id,
+                    'INFO',
+                    f"[Workflow-{self.workflow_id}] 算法节点 {node_id} 处理完成，检测到目标: {has_detection}",
+                    node_id=node_id,
+                    event='algorithm_result',
+                    frame_ts=frame_timestamp,
                 )
 
             # 记录本节点最近一次检测结果，供「最新检测帧」快照聚合使用。
@@ -2907,6 +2928,15 @@ class WorkflowExecutor:
         metadata['calculation_summary'] = summary
         if WORKFLOW_FRAME_LOGS_ENABLED:
             logger.info("[Workflow-%s] [%s] %s", self.workflow_id, node_id, summary)
+        elif context.get('_debug_active'):
+            record_workflow_debug_event(
+                self.workflow_id,
+                'INFO',
+                f"[Workflow-{self.workflow_id}] [{node_id}] {summary}",
+                node_id=node_id,
+                event='function_result',
+                frame_ts=context.get('frame_timestamp'),
+            )
         if log_collector:
             log_collector.add_info(
                 node_id,
@@ -3342,142 +3372,197 @@ class WorkflowExecutor:
 
         测试和运行模式使用完全相同的执行路径
         """
+        debug_active = bool(context.get('_debug_active'))
         node = self.nodes.get(node_id)
         if not node:
             logger.warning(f"[Workflow-{self.workflow_id}] 节点 {node_id} 不在 self.nodes 中，可用节点: {list(self.nodes.keys())}")
             return None
 
-        if node_id in context.get('_time_schedule_blocked_nodes', set()):
-            logger.debug(
-                f"[Workflow-{self.workflow_id}] 节点 {node_id} 位于未启用的时间分支，跳过执行"
-            )
-            return None
-
-        claimed, completion_event, cached = self._await_or_claim_node_execution(node_id, context)
-        if not claimed:
-            logger.debug(
-                f"[Workflow-{self.workflow_id}] 节点 {node_id} 本帧已执行或已 skip，跳过重复调度"
-            )
-            return cached
-
-        try:
-            had_last_exec = node_id in self.node_last_exec_time
-            prev_last_exec = self.node_last_exec_time.get(node_id)
-
-            sample_time = context.get('_replay_timestamp')
-            should_execute = (
-                self._should_execute_node(node_id) if sample_time is None
-                else self._should_execute_node(node_id, sample_time)
-            )
-            if not should_execute:
-                # 禁止对本帧 skip 哨兵 del cache（skipped_nodes 已在入口返回，此处再守一层）
-                if node_id in self.skipped_nodes:
-                    return self._copy_cached_node_result(node_id, context)
-                # 算法节点或函数节点因间隔被跳过时，清除旧缓存结果，避免下游节点使用过期数据
-                if (isinstance(node, (AlgorithmNodeData, ExternalApiNodeData, HttpRequestNodeData, FunctionNodeData, DetectionFilterNodeData))
-                    and node_id in self.node_results_cache):
-                    logger.debug(f"[Workflow-{self.workflow_id}] 节点 {node_id} 因间隔被跳过，清除旧缓存结果")
-                    with self._state_lock:
-                        if node_id in self.node_results_cache:
-                            del self.node_results_cache[node_id]
+        node_debug_cm = (
+            workflow_debug_node_context(node_id)
+            if debug_active
+            else contextlib.nullcontext()
+        )
+        with node_debug_cm:
+            if node_id in context.get('_time_schedule_blocked_nodes', set()):
+                logger.debug(
+                    f"[Workflow-{self.workflow_id}] 节点 {node_id} 位于未启用的时间分支，跳过执行"
+                )
                 return None
 
-            # ========== 追踪执行状态 ==========
-            start_time = time.time()
-            execution_success = True
-            execution_error = None
-
-            node_type = node.node_type
-            handler = self.node_handlers.get(node_type)
-
-            if not handler:
-                # 从 context 中获取 log_collector 并记录警告
-                log_collector = context.get('log_collector')
-                if log_collector:
-                    log_collector.add_warning(node_id, f"未知节点类型: {node_type}")
-                logger.warning(f"[Workflow-{self.workflow_id}] 未知节点类型: {node_type} (节点 {node_id})")
-
-                # 记录失败状态
-                execution_success = False
-                execution_error = f"未知节点类型: {node_type}"
-
-                # 更新追踪状态
-                with self._state_lock:
-                    self.execution_results[node_id] = {
-                        'success': False,
-                        'error': execution_error,
-                        'execution_time': int((time.time() - start_time) * 1000)
-                    }
-                return context
-
-            if WORKFLOW_FRAME_LOGS_ENABLED:
-                logger.info(
-                    f"[Workflow-{self.workflow_id}] 执行节点 {node_id} "
-                    f"(类型: {node_type})"
+            claimed, completion_event, cached = self._await_or_claim_node_execution(node_id, context)
+            if not claimed:
+                logger.debug(
+                    f"[Workflow-{self.workflow_id}] 节点 {node_id} 本帧已执行或已 skip，跳过重复调度"
                 )
+                return cached
 
             try:
-                result = handler(node_id, context)
+                had_last_exec = node_id in self.node_last_exec_time
+                prev_last_exec = self.node_last_exec_time.get(node_id)
 
-                if result is None and isinstance(node, (AlgorithmNodeData, FunctionNodeData, DetectionFilterNodeData, ExternalApiNodeData, HttpRequestNodeData)):
-                    with self._state_lock:
-                        self.node_results_cache.pop(node_id, None)
+                sample_time = context.get('_replay_timestamp')
+                should_execute = (
+                    self._should_execute_node(node_id) if sample_time is None
+                    else self._should_execute_node(node_id, sample_time)
+                )
+                if not should_execute:
+                    # 禁止对本帧 skip 哨兵 del cache（skipped_nodes 已在入口返回，此处再守一层）
+                    if node_id in self.skipped_nodes:
+                        return self._copy_cached_node_result(node_id, context)
+                    # 算法节点或函数节点因间隔被跳过时，清除旧缓存结果，避免下游节点使用过期数据
+                    if (isinstance(node, (AlgorithmNodeData, ExternalApiNodeData, HttpRequestNodeData, FunctionNodeData, DetectionFilterNodeData))
+                        and node_id in self.node_results_cache):
+                        logger.debug(f"[Workflow-{self.workflow_id}] 节点 {node_id} 因间隔被跳过，清除旧缓存结果")
+                        with self._state_lock:
+                            if node_id in self.node_results_cache:
+                                del self.node_results_cache[node_id]
+                    elif debug_active:
+                        record_workflow_debug_event(
+                            self.workflow_id,
+                            'DEBUG',
+                            f"[Workflow-{self.workflow_id}] 节点 {node_id} 因执行间隔未到跳过本帧",
+                            node_id=node_id,
+                            event='node_skip',
+                            frame_ts=context.get('frame_timestamp'),
+                        )
                     return None
 
-                if self._is_skip_result(node_id, result):
+                # ========== 追踪执行状态 ==========
+                start_time = time.time()
+                execution_success = True
+                execution_error = None
+
+                node_type = node.node_type
+                handler = self.node_handlers.get(node_type)
+
+                if not handler:
+                    # 从 context 中获取 log_collector 并记录警告
+                    log_collector = context.get('log_collector')
+                    if log_collector:
+                        log_collector.add_warning(node_id, f"未知节点类型: {node_type}")
+                    logger.warning(f"[Workflow-{self.workflow_id}] 未知节点类型: {node_type} (节点 {node_id})")
+
+                    # 记录失败状态
+                    execution_success = False
+                    execution_error = f"未知节点类型: {node_type}"
+
+                    # 更新追踪状态
                     with self._state_lock:
-                        if had_last_exec:
-                            self.node_last_exec_time[node_id] = prev_last_exec
-                        else:
-                            self.node_last_exec_time.pop(node_id, None)
-                        self.skipped_nodes.add(node_id)
-                        if isinstance(result, dict):
-                            self.node_results_cache[node_id] = result
+                        self.execution_results[node_id] = {
+                            'success': False,
+                            'error': execution_error,
+                            'execution_time': int((time.time() - start_time) * 1000)
+                        }
+                    return context
+
+                if WORKFLOW_FRAME_LOGS_ENABLED:
+                    logger.info(
+                        f"[Workflow-{self.workflow_id}] 执行节点 {node_id} "
+                        f"(类型: {node_type})"
+                    )
+                elif debug_active:
+                    record_workflow_debug_event(
+                        self.workflow_id,
+                        'DEBUG',
+                        f"[Workflow-{self.workflow_id}] 开始执行节点 {node_id} (类型: {node_type})",
+                        node_id=node_id,
+                        event='node_start',
+                        frame_ts=context.get('frame_timestamp'),
+                    )
+
+                try:
+                    result = handler(node_id, context)
+
+                    if result is None and isinstance(node, (AlgorithmNodeData, FunctionNodeData, DetectionFilterNodeData, ExternalApiNodeData, HttpRequestNodeData)):
+                        with self._state_lock:
+                            self.node_results_cache.pop(node_id, None)
+                        return None
+
+                    if self._is_skip_result(node_id, result):
+                        with self._state_lock:
+                            if had_last_exec:
+                                self.node_last_exec_time[node_id] = prev_last_exec
+                            else:
+                                self.node_last_exec_time.pop(node_id, None)
+                            self.skipped_nodes.add(node_id)
+                            if isinstance(result, dict):
+                                self.node_results_cache[node_id] = result
+                            self.execution_results[node_id] = {
+                                'success': True,
+                                'skipped': True,
+                                'execution_time': 0,
+                            }
+                        if debug_active:
+                            skip_reason = result.get('skip_reason') if isinstance(result, dict) else None
+                            record_workflow_debug_event(
+                                self.workflow_id,
+                                'DEBUG',
+                                f"[Workflow-{self.workflow_id}] 节点 {node_id} ({node_type}) 本帧跳过"
+                                + (f": {skip_reason}" if skip_reason else ""),
+                                node_id=node_id,
+                                event='node_skip',
+                                frame_ts=context.get('frame_timestamp'),
+                            )
+                        return result
+
+                    # 记录成功执行
+                    elapsed_ms = int((time.time() - start_time) * 1000)
+                    if node_id not in self.executed_nodes:
+                        with self._state_lock:
+                            if node_id not in self.executed_nodes:
+                                self.executed_nodes.append(node_id)
+
+                    with self._state_lock:
                         self.execution_results[node_id] = {
                             'success': True,
-                            'skipped': True,
-                            'execution_time': 0,
+                            'execution_time': elapsed_ms
                         }
+
+                    if debug_active:
+                        detail_parts = [f"耗时 {elapsed_ms}ms"]
+                        if isinstance(result, dict):
+                            if 'has_detection' in result:
+                                detail_parts.append(f"has_detection={bool(result.get('has_detection'))}")
+                            inner = result.get('result')
+                            if isinstance(inner, dict) and isinstance(inner.get('detections'), list):
+                                detail_parts.append(f"detections={len(inner['detections'])}")
+                        record_workflow_debug_event(
+                            self.workflow_id,
+                            'DEBUG',
+                            f"[Workflow-{self.workflow_id}] 节点 {node_id} ({node_type}) 完成 ({', '.join(detail_parts)})",
+                            node_id=node_id,
+                            event='node_done',
+                            frame_ts=context.get('frame_timestamp'),
+                        )
+
                     return result
 
-                # 记录成功执行
-                if node_id not in self.executed_nodes:
+                except Exception as e:
+                    execution_success = False
+                    execution_error = str(e)
+                    logger.error(
+                        f"[Workflow-{self.workflow_id}] 节点 {node_id} 执行异常: {e}",
+                        exc_info=True,
+                    )
+
+                    # 记录失败状态
                     with self._state_lock:
-                        if node_id not in self.executed_nodes:
-                            self.executed_nodes.append(node_id)
+                        self.execution_results[node_id] = {
+                            'success': False,
+                            'error': execution_error,
+                            'execution_time': int((time.time() - start_time) * 1000)
+                        }
 
-                with self._state_lock:
-                    self.execution_results[node_id] = {
-                        'success': True,
-                        'execution_time': int((time.time() - start_time) * 1000)
-                    }
+                    # 从 context 获取 log_collector 并记录错误
+                    log_collector = context.get('log_collector')
+                    if log_collector:
+                        log_collector.add_error(node_id, f"执行异常: {execution_error}")
 
-                return result
-
-            except Exception as e:
-                execution_success = False
-                execution_error = str(e)
-                logger.error(f"[Workflow-{self.workflow_id}] 节点 {node_id} 执行异常: {e}")
-                import traceback
-                traceback.print_exc()
-
-                # 记录失败状态
-                with self._state_lock:
-                    self.execution_results[node_id] = {
-                        'success': False,
-                        'error': execution_error,
-                        'execution_time': int((time.time() - start_time) * 1000)
-                    }
-
-                # 从 context 获取 log_collector 并记录错误
-                log_collector = context.get('log_collector')
-                if log_collector:
-                    log_collector.add_error(node_id, f"执行异常: {execution_error}")
-
-                return None
-        finally:
-            if claimed:
-                self._release_node_execution(node_id, completion_event)
+                    return None
+            finally:
+                if claimed:
+                    self._release_node_execution(node_id, completion_event)
 
     def _execute_single_node(self, node_id, context):
         """执行单个节点（不处理后续节点）"""
@@ -3551,16 +3636,18 @@ class WorkflowExecutor:
         can_parallel = self._can_execute_level_parallel(level_nodes) and executor is not None
 
         if can_parallel:
-            # 并行执行当前层级的节点
+            # 并行执行当前层级的节点（复制 ContextVar 确保调试日志隔离到各自编排）
             logger.debug(f"[Workflow-{self.workflow_id}] 并行执行层级节点: {[f'{nid}({self.nodes[nid].node_type})' for nid in level_nodes]}")
-            future_to_node = {
-                executor.submit(
+            future_to_node = {}
+            for nid in level_nodes:
+                ctx = contextvars.copy_context()
+                future = executor.submit(
+                    ctx.run,
                     self._execute_level_node_in_worker,
                     nid,
                     context.copy(),
-                ): nid
-                for nid in level_nodes
-            }
+                )
+                future_to_node[future] = nid
 
             for future in as_completed(future_to_node):
                 node_id = future_to_node[future]
@@ -4661,56 +4748,127 @@ class WorkflowExecutor:
             if review.publish_to_mq:
                 enqueue_review_delivery(review)
 
+    def _emit_debug_frame_summary(self, context: dict, log_collector: ExecutionLogCollector, elapsed_ms: float):
+        """在编排调试模式下写入本帧结构化诊断信息与汇总。"""
+        frame_ts = context.get('frame_timestamp')
+        try:
+            for item in getattr(log_collector, 'logs', []) or []:
+                level = str(item.get('level') or 'info').upper()
+                node_id = item.get('node_id')
+                content = str(item.get('content') or '')
+                if not content:
+                    continue
+                record_workflow_debug_event(
+                    self.workflow_id,
+                    level,
+                    content,
+                    logger_name='workflow_diagnostic',
+                    node_id=node_id,
+                    event='node_diagnostic',
+                    frame_ts=frame_ts,
+                )
+
+            with self._state_lock:
+                exec_results = dict(self.execution_results)
+                executed = list(self.executed_nodes)
+                skipped = sorted(self.skipped_nodes)
+
+            failed = [
+                f"{nid}({info.get('error')})"
+                for nid, info in exec_results.items()
+                if isinstance(info, dict) and info.get('success') is False
+            ]
+            executed_parts = [
+                f"{nid}:{exec_results.get(nid, {}).get('execution_time', 0)}ms"
+                for nid in executed
+            ]
+            summary_parts = [f"单帧完成 {elapsed_ms:.1f}ms"]
+            if executed_parts:
+                summary_parts.append(f"执行 [{', '.join(executed_parts)}]")
+            if skipped:
+                summary_parts.append(f"跳过 [{', '.join(skipped)}]")
+            if failed:
+                summary_parts.append(f"异常 [{', '.join(failed)}]")
+
+            record_workflow_debug_event(
+                self.workflow_id,
+                'WARNING' if failed else 'DEBUG',
+                ' | '.join(summary_parts),
+                logger_name='workflow_executor',
+                node_id=None,
+                event='frame_summary',
+                frame_ts=frame_ts,
+            )
+        except Exception:
+            pass
+
     def run_once(self, frame_nv12: np.ndarray, frame_timestamp: float, executor=None, source_code: str = None):
         """执行单帧工作流，用于 source host 统一驱动多个工作流。"""
         if not self.running:
             return
 
-        started_at = time.perf_counter()
-        frame_pixel_format = normalize_pixel_format(VIDEO_FRAME_PIXEL_FORMAT)
-        readonly_frame = frame_nv12.view()
-        readonly_frame.setflags(write=False)
-        frame_width, frame_height = infer_frame_dimensions(
-            readonly_frame,
-            pixel_format=frame_pixel_format,
+        debug_active = (not self.test_mode) and is_workflow_debugging(self.workflow_id)
+        owns_debug_ctx = debug_active and (get_current_debug_workflow_id() != self.workflow_id)
+        debug_cm = (
+            workflow_debug_context(self.workflow_id, frame_ts=frame_timestamp)
+            if owns_debug_ctx
+            else contextlib.nullcontext()
         )
 
-        log_collector = ExecutionLogCollector()
-        context = FrameExecutionContext({
-            'frame_nv12': readonly_frame,
-            'frame_pixel_format': frame_pixel_format,
-            'frame_width': frame_width,
-            'frame_height': frame_height,
-            'frame_timestamp': frame_timestamp,
-            'frame_monotonic': time.monotonic(),
-            'log_collector': log_collector,
-            'roi_regions': [],
-        })
-
-        with self._state_lock:
-            review_cache_before = {node_id: id(value)
-                                   for node_id, value in self.node_results_cache.items()}
-            self.execution_results.clear()
-            self.executed_nodes.clear()
-            self.skipped_nodes.clear()
-            self._in_progress_nodes.clear()
-            self._node_completion_events.clear()
-
-        self._execute_by_topology_levels(executor=executor, context=context)
-        self._record_to_window_detector_for_all_alerts(context)
-        if not self.test_mode:
+        with debug_cm:
             try:
-                self._process_due_reviews(context, review_cache_before)
-            except Exception:
-                logger.exception('[Workflow-%s] 复核处理失败', self.workflow_id)
-        self._record_run_once_profile((time.perf_counter() - started_at) * 1000)
+                started_at = time.perf_counter()
+                frame_pixel_format = normalize_pixel_format(VIDEO_FRAME_PIXEL_FORMAT)
+                readonly_frame = frame_nv12.view()
+                readonly_frame.setflags(write=False)
+                frame_width, frame_height = infer_frame_dimensions(
+                    readonly_frame,
+                    pixel_format=frame_pixel_format,
+                )
 
-        # 周期性写入「最新检测帧」快照（供视频源管理页预览）。节流 + 异常吞掉，绝不影响主流程。
-        if source_code:
-            try:
-                self._maybe_save_detection_snapshot(context, source_code)
-            except Exception as exc:  # noqa: BLE001
-                logger.debug(f"[Workflow-{self.workflow_id}] 写入检测帧快照失败（忽略）: {exc}")
+                log_collector = ExecutionLogCollector()
+                context = FrameExecutionContext({
+                    'frame_nv12': readonly_frame,
+                    'frame_pixel_format': frame_pixel_format,
+                    'frame_width': frame_width,
+                    'frame_height': frame_height,
+                    'frame_timestamp': frame_timestamp,
+                    'frame_monotonic': time.monotonic(),
+                    'log_collector': log_collector,
+                    'roi_regions': [],
+                    '_debug_active': debug_active,
+                })
+
+                with self._state_lock:
+                    review_cache_before = {node_id: id(value)
+                                           for node_id, value in self.node_results_cache.items()}
+                    self.execution_results.clear()
+                    self.executed_nodes.clear()
+                    self.skipped_nodes.clear()
+                    self._in_progress_nodes.clear()
+                    self._node_completion_events.clear()
+
+                self._execute_by_topology_levels(executor=executor, context=context)
+                self._record_to_window_detector_for_all_alerts(context)
+                if not self.test_mode:
+                    try:
+                        self._process_due_reviews(context, review_cache_before)
+                    except Exception:
+                        logger.exception('[Workflow-%s] 复核处理失败', self.workflow_id)
+                elapsed_ms = (time.perf_counter() - started_at) * 1000
+                self._record_run_once_profile(elapsed_ms)
+                if debug_active:
+                    self._emit_debug_frame_summary(context, log_collector, elapsed_ms)
+
+                # 周期性写入「最新检测帧」快照（供视频源管理页预览）。节流 + 异常吞掉，绝不影响主流程。
+                if source_code:
+                    try:
+                        self._maybe_save_detection_snapshot(context, source_code)
+                    except Exception as exc:  # noqa: BLE001
+                        logger.debug(f"[Workflow-{self.workflow_id}] 写入检测帧快照失败（忽略）: {exc}")
+            finally:
+                if owns_debug_ctx:
+                    flush_workflow_debug(self.workflow_id)
 
     def _maybe_save_detection_snapshot(self, context, source_code: str):
         """周期性写入「最新检测帧」快照（带检测框 + ROI）到 detection_snapshots/{source_code}.jpg。
@@ -4862,6 +5020,7 @@ class WorkflowExecutor:
             logger.error(f"[Workflow-{self.workflow_id}] 未初始化 buffer，无法运行")
             return
 
+        install_workflow_debug_log_handler()
         logger.info(f"[Workflow-{self.workflow_id}] 开始实时运行工作流 {self.workflow_id}")
 
         frame_count = 0
@@ -4915,6 +5074,7 @@ class WorkflowExecutor:
                     time.sleep(0.1)
         finally:
             self.cleanup()
+            close_workflow_debug_handle(self.workflow_id)
 
         logger.info(f"[Workflow-{self.workflow_id}] 工作流 {self.workflow_id} 运行结束，共处理 {frame_count} 帧")
 

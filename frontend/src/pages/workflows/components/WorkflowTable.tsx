@@ -8,19 +8,26 @@ import Button from '@/components/common/AppButton';
 import AppEmptyState from '@/components/common/AppEmptyState';
 import {
   ApartmentOutlined,
+  BugOutlined,
   CloseOutlined,
   ControlOutlined,
   CopyOutlined,
   DeleteOutlined,
   EditOutlined,
   EllipsisOutlined,
+  FileSearchOutlined,
   FileTextOutlined,
   ExportOutlined,
   PauseCircleOutlined,
   PlayCircleOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
+import { StatusBadge } from '@/components/common';
 import type { VideoSource, Workflow } from '@/services/api';
+import {
+  computeLiveDurationSeconds,
+  formatDebugDuration,
+} from './WorkflowDebugLogModal';
 import {
   defaultRuntimeFilters,
   filterRuntimeWorkflows,
@@ -47,6 +54,10 @@ export interface WorkflowTableProps {
   onBatchDeactivate?: (ids: number[]) => void;
   onBatchDelete?: (ids: number[]) => void;
   onBatchConfig?: (workflows: Workflow[]) => void;
+  onStartDebug?: (workflow: Workflow) => void;
+  onStopDebug?: (workflow: Workflow) => void;
+  onViewDebugLogs?: (workflow: Workflow) => void;
+  debugLoadingId?: number | null;
 }
 
 const formatUpdatedAt = (date?: string | null) => {
@@ -74,6 +85,10 @@ const WorkflowTable: React.FC<WorkflowTableProps> = ({
   onBatchDeactivate,
   onBatchDelete,
   onBatchConfig,
+  onStartDebug,
+  onStopDebug,
+  onViewDebugLogs,
+  debugLoadingId,
 }) => {
   const navigate = useNavigate();
   const [templateSearch, setTemplateSearch] = useState('');
@@ -82,8 +97,21 @@ const WorkflowTable: React.FC<WorkflowTableProps> = ({
   const [templatePage, setTemplatePage] = useState(1);
   const [runtimePage, setRuntimePage] = useState(1);
   const [runtimePageSize, setRuntimePageSize] = useState(10);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const deferredTemplateSearch = useDeferredValue(templateSearch);
   const deferredRuntimeSearch = useDeferredValue(runtimeFilters.search);
+
+  const hasRecordingDebug = useMemo(
+    () => workflows.some((wf) => !wf.is_template && wf.debug_session?.status === 'recording'),
+    [workflows],
+  );
+
+  useEffect(() => {
+    if (!hasRecordingDebug) return;
+    setNowMs(Date.now());
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [hasRecordingDebug]);
 
   const effectiveRuntimeFilters = useMemo(
     () => ({
@@ -202,22 +230,46 @@ const WorkflowTable: React.FC<WorkflowTableProps> = ({
     },
   });
 
-  const getRuntimeMenu = (record: Workflow): MenuProps => ({
-    items: [
+  const getRuntimeMenu = (record: Workflow): MenuProps => {
+    const isDebugging = record.debug_session?.status === 'recording';
+    const hasDebugLogs = Boolean(record.debug_session?.has_logs);
+    const items: MenuProps['items'] = [
       { key: 'details', icon: <EditOutlined />, label: tr("编辑基本信息") },
       record.is_active
         ? { key: 'deactivate', icon: <PauseCircleOutlined />, label: tr("停用编排") }
         : { key: 'activate', icon: <PlayCircleOutlined />, label: tr("激活编排") },
       { type: 'divider' },
+      isDebugging
+        ? { key: 'stop-debug', icon: <PauseCircleOutlined />, label: tr("停止调试并查看日志") }
+        : {
+            key: 'start-debug',
+            icon: <BugOutlined />,
+            label: record.is_active ? tr("进入调试模式") : tr("进入调试模式（需先激活）"),
+            disabled: !record.is_active,
+          },
+      ...(isDebugging || hasDebugLogs
+        ? [{
+            key: 'view-debug-logs',
+            icon: <FileSearchOutlined />,
+            label: isDebugging ? tr("查看实时调试日志") : tr("查看调试日志"),
+          }]
+        : []),
+      { type: 'divider' },
       { key: 'delete', icon: <DeleteOutlined />, label: tr("删除编排"), danger: true },
-    ],
-    onClick: ({ key }) => {
-      if (key === 'details') onEdit(record);
-      if (key === 'activate') onActivate(record.id);
-      if (key === 'deactivate') onDeactivate(record.id);
-      if (key === 'delete') onDelete(record.id);
-    },
-  });
+    ];
+    return {
+      items,
+      onClick: ({ key }) => {
+        if (key === 'details') onEdit(record);
+        if (key === 'activate') onActivate(record.id);
+        if (key === 'deactivate') onDeactivate(record.id);
+        if (key === 'start-debug') onStartDebug?.(record);
+        if (key === 'stop-debug') onStopDebug?.(record);
+        if (key === 'view-debug-logs') onViewDebugLogs?.(record);
+        if (key === 'delete') onDelete(record.id);
+      },
+    };
+  };
 
   const templateColumns = [
     {
@@ -320,13 +372,47 @@ const WorkflowTable: React.FC<WorkflowTableProps> = ({
       title: tr("状态"),
       dataIndex: 'is_active',
       key: 'is_active',
-      width: 120,
-      render: (isActive: boolean) => (
-        <Badge
-          status={isActive ? 'processing' : 'default'}
-          text={<span className={isActive ? 'status-active' : 'status-inactive'}>{isActive ? tr("运行中") : tr("已停用")}</span>}
-        />
-      ),
+      width: 170,
+      render: (isActive: boolean, record: Workflow) => {
+        const debugSession = record.debug_session;
+        const isDebugging = debugSession?.status === 'recording';
+        const hasStoppedLogs = debugSession?.status === 'stopped' && debugSession.has_logs;
+        const elapsedText = isDebugging
+          ? formatDebugDuration(computeLiveDurationSeconds(debugSession, nowMs))
+          : '';
+        return (
+          <div className="workflow-status-cell">
+            <Badge
+              status={isActive ? 'processing' : 'default'}
+              text={<span className={isActive ? 'status-active' : 'status-inactive'}>{isActive ? tr("运行中") : tr("已停用")}</span>}
+            />
+            {isDebugging ? (
+              <button
+                type="button"
+                className="workflow-debug-status-trigger"
+                onClick={() => onViewDebugLogs?.(record)}
+                aria-label={trf("查看 __VAR0__ 的实时调试日志", [record.name])}
+              >
+                <StatusBadge
+                  status="RUNNING"
+                  tone="warning"
+                  size="small"
+                  text={trf("调试中 __VAR0__", [elapsedText])}
+                />
+              </button>
+            ) : hasStoppedLogs ? (
+              <button
+                type="button"
+                className="workflow-debug-log-link"
+                onClick={() => onViewDebugLogs?.(record)}
+              >
+                <FileSearchOutlined />
+                <span>{tr("上次调试日志")}</span>
+              </button>
+            ) : null}
+          </div>
+        );
+      },
     },
     {
       title: tr("更新时间"),
@@ -338,18 +424,34 @@ const WorkflowTable: React.FC<WorkflowTableProps> = ({
     {
       title: tr("操作"),
       key: 'action',
-      width: 150,
+      width: 210,
       fixed: 'right' as const,
-      render: (_: unknown, record: Workflow) => (
-        <Space size={8}>
-          <Button size="small" icon={<ApartmentOutlined />} onClick={() => navigate(`/workflows/editor/${record.id}`)}>
-            {tr("编排")}
-          </Button>
-          <Dropdown menu={getRuntimeMenu(record)} trigger={['click']} placement="bottomRight">
-            <Button iconOnly size="small" icon={<EllipsisOutlined />} aria-label={trf("更多编排操作：__VAR0__", [record.name])} />
-          </Dropdown>
-        </Space>
-      ),
+      render: (_: unknown, record: Workflow) => {
+        const isDebugging = record.debug_session?.status === 'recording';
+        const isBusy = debugLoadingId === record.id;
+        return (
+          <Space size={8}>
+            {isDebugging ? (
+              <Button
+                size="small"
+                tone="warning"
+                variant="outline"
+                icon={<PauseCircleOutlined />}
+                loading={isBusy}
+                onClick={() => onStopDebug?.(record)}
+              >
+                {tr("停止调试")}
+              </Button>
+            ) : null}
+            <Button size="small" icon={<ApartmentOutlined />} onClick={() => navigate(`/workflows/editor/${record.id}`)}>
+              {tr("编排")}
+            </Button>
+            <Dropdown menu={getRuntimeMenu(record)} trigger={['click']} placement="bottomRight">
+              <Button iconOnly size="small" icon={<EllipsisOutlined />} aria-label={trf("更多编排操作：__VAR0__", [record.name])} />
+            </Dropdown>
+          </Space>
+        );
+      },
     },
   ];
 

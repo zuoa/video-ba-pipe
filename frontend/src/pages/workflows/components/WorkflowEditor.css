@@ -84,6 +84,19 @@
   color: #000000;
 }
 
+.workflow-editor-page .header-right .ant-btn.editor-debug-btn--recording {
+  background: rgba(180, 83, 9, 0.85);
+  border-color: rgba(251, 191, 36, 0.7);
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.workflow-editor-page .header-right .ant-btn.editor-debug-btn--recording:hover {
+  background: rgba(180, 83, 9, 1);
+  border-color: #fde68a;
+  color: #ffffff;
+}
+
 /* 编辑器主体 */
 .editor-body {
   display: flex;

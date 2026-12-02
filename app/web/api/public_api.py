@@ -651,6 +651,8 @@ def register_public_api(app):
                 updated_at=datetime.now(),
             ).where(Workflow.id == workflow.id).execute()
             workflow.is_active = False
+            from app.core.workflow_debug_log import stop_debug_session
+            stop_debug_session(workflow.id, reason='deactivated')
         return _success({'workflow_id': workflow.id, 'is_active': False})
 
     @app.route('/openapi/v1/workflows', methods=['GET'])

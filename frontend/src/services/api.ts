@@ -1096,6 +1096,54 @@ export async function deleteUser(id: number) {
   });
 }
 
+// 编排调试会话与日志
+export interface WorkflowDebugSessionSummary {
+  status: 'idle' | 'recording' | 'stopped';
+  session_id?: string | null;
+  started_at?: string | null;
+  started_ts?: number | null;
+  stopped_at?: string | null;
+  stopped_ts?: number | null;
+  stop_reason?: 'manual' | 'expired' | 'deactivated' | 'max_size' | string | null;
+  expires_at?: string | null;
+  expires_ts?: number | null;
+  max_duration_seconds: number;
+  max_bytes: number;
+  duration_seconds: number;
+  file_size: number;
+  truncated: boolean;
+  has_logs: boolean;
+  started_by?: string | null;
+}
+
+export interface WorkflowDebugLogEntry {
+  seq?: number;
+  ts: string;
+  ts_epoch?: number;
+  level: 'DEBUG' | 'INFO' | 'WARNING' | 'ERROR' | string;
+  logger?: string;
+  thread?: string;
+  node_id?: string | null;
+  event?: string;
+  frame_ts?: number | null;
+  message: string;
+  extra?: Record<string, any>;
+}
+
+export interface WorkflowDebugLogsResponse {
+  workflow_id: number;
+  workflow_name: string;
+  is_active: boolean;
+  debug_session: WorkflowDebugSessionSummary;
+  entries: WorkflowDebugLogEntry[];
+  total_entries: number;
+  matched_entries: number;
+  returned_entries: number;
+  has_more: boolean;
+  available_nodes: string[];
+  level_counts: Record<string, number>;
+}
+
 // 工作流
 export interface Workflow {
   id: number;
@@ -1111,6 +1159,7 @@ export interface Workflow {
   source_template_name?: string | null;
   video_source_id?: number | null;
   config_version: number;
+  debug_session?: WorkflowDebugSessionSummary | null;
   created_at?: string | null;
   updated_at?: string | null;
   created_by?: string;
@@ -1212,6 +1261,92 @@ export async function deactivateWorkflow(id: number) {
   return request(`/api/workflows/${id}/deactivate`, {
     method: 'POST',
   });
+}
+
+export async function startWorkflowDebug(
+  id: number,
+  options?: { max_duration_seconds?: number },
+) {
+  return request<{
+    message: string;
+    workflow_id: number;
+    already_active: boolean;
+    debug_session: WorkflowDebugSessionSummary;
+    warning?: string | null;
+  }>(`/api/workflows/${id}/debug/start`, {
+    method: 'POST',
+    data: options || {},
+  });
+}
+
+export async function stopWorkflowDebug(id: number) {
+  return request<{
+    message: string;
+    workflow_id: number;
+    debug_session: WorkflowDebugSessionSummary;
+  }>(`/api/workflows/${id}/debug/stop`, {
+    method: 'POST',
+  });
+}
+
+export async function getWorkflowDebugStatus(id: number) {
+  return request<{
+    workflow_id: number;
+    workflow_name: string;
+    is_active: boolean;
+    debug_session: WorkflowDebugSessionSummary;
+  }>(`/api/workflows/${id}/debug/status`);
+}
+
+export async function getWorkflowDebugLogs(
+  id: number,
+  params?: {
+    level?: string;
+    node_id?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+    tail?: boolean;
+  },
+) {
+  return request<WorkflowDebugLogsResponse>(`/api/workflows/${id}/debug/logs`, {
+    params,
+  });
+}
+
+export async function clearWorkflowDebugLogs(id: number) {
+  return request<{
+    message: string;
+    workflow_id: number;
+    debug_session: WorkflowDebugSessionSummary;
+  }>(`/api/workflows/${id}/debug/logs`, {
+    method: 'DELETE',
+  });
+}
+
+export async function downloadWorkflowDebugLogs(id: number) {
+  const response = await fetch(`/api/workflows/${id}/debug/logs/download`, {
+    headers: getAuthHeaders(),
+  });
+
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error || tr("下载调试日志失败"));
+  }
+
+  const blob = await response.blob();
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const matched = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = matched?.[1] || `workflow-${id}-debug.log`;
+
+  const url = window.URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = decodeURIComponent(filename);
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.URL.revokeObjectURL(url);
 }
 
 export async function batchCopyWorkflow(

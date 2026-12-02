@@ -33,6 +33,12 @@ from app.core.people_counting import summarize_crossings, workflow_counting_conf
 from app.core.workflow_batch_config import apply_batch_node_changes
 from app.core.workflow_configuration import ConfigurationError
 from app.core.workflow_configuration_service import configure_batch, WorkflowAccessDenied
+from app.core.workflow_debug_log import (
+    delete_debug_artifacts,
+    get_workflow_debug_summaries,
+    get_workflow_debug_summary,
+    stop_debug_session,
+)
 from app.config import SNAPSHOT_SAVE_PATH
 from app.core.ocr_algorithm_config import is_ocr_algorithm_runtime_available
 from app.web.api.auth import (
@@ -57,13 +63,22 @@ from app.core.workflow_validation import (
 def register_workflows_api(app):
     """注册工作流管理 API 路由"""
 
-    def serialize_workflow(workflow):
+    def serialize_workflow(workflow, debug_summary=None):
         source_template_name = None
         if workflow.source_template_id is not None:
             try:
                 source_template_name = workflow.source_template.name
             except Workflow.DoesNotExist:
                 source_template_name = None
+        resolved_debug_session = (
+            None
+            if workflow.is_template
+            else (
+                debug_summary
+                if debug_summary is not None
+                else get_workflow_debug_summary(workflow.id)
+            )
+        )
         return {
             'id': workflow.id,
             'name': workflow.name,
@@ -77,6 +92,7 @@ def register_workflows_api(app):
             'source_template_name': source_template_name,
             'video_source_id': workflow.video_source_id,
             'config_version': workflow.config_version,
+            'debug_session': resolved_debug_session,
             'created_at': workflow.created_at.isoformat() if workflow.created_at else None,
             'updated_at': workflow.updated_at.isoformat() if workflow.updated_at else None,
             'created_by': workflow.created_by,
@@ -113,11 +129,17 @@ def register_workflows_api(app):
     def get_workflows():
         """获取所有工作流"""
         try:
-            workflows = apply_owner_scope(
+            workflows = list(apply_owner_scope(
                 Workflow.select().order_by(Workflow.updated_at.desc()),
                 Workflow,
+            ))
+            debug_summaries = get_workflow_debug_summaries(
+                [w.id for w in workflows if not w.is_template]
             )
-            return jsonify([serialize_workflow(w) for w in workflows])
+            return jsonify([
+                serialize_workflow(w, debug_summary=debug_summaries.get(w.id))
+                for w in workflows
+            ])
         except Exception as e:
             app.logger.error(f"获取工作流列表失败: {e}")
             return jsonify({'error': str(e)}), 500
@@ -292,6 +314,7 @@ def register_workflows_api(app):
 
             need_version_bump = False
             crop_warnings = []
+            was_active = bool(workflow.is_active)
 
             if 'name' in data:
                 workflow.name = data['name']
@@ -399,6 +422,9 @@ def register_workflows_api(app):
                 )
                 return jsonify(duplicate_template_source_response(duplicate)), 409
 
+            if was_active and not workflow.is_active:
+                stop_debug_session(workflow.id, reason='deactivated')
+
             payload = {
                 'message': '工作流更新成功',
                 'config_version': workflow.config_version
@@ -439,6 +465,7 @@ def register_workflows_api(app):
                     'error': '该模板已有派生编排，不能删除',
                     'code': 'template_in_use',
                 }), 409
+            delete_debug_artifacts(workflow.id)
             return jsonify({'message': '工作流删除成功'})
         except Workflow.DoesNotExist:
             return jsonify({'error': '工作流不存在'}), 404
@@ -489,7 +516,8 @@ def register_workflows_api(app):
                 return owner_response
             workflow.is_active = False
             workflow.save()
-            
+            stop_debug_session(workflow.id, reason='deactivated')
+
             return jsonify({'message': '工作流已停用'})
         except Workflow.DoesNotExist:
             return jsonify({'error': '工作流不存在'}), 404
@@ -908,6 +936,7 @@ def register_workflows_api(app):
                     workflow.is_active = False
                     workflow.updated_at = datetime.now()
                     workflow.save()
+                    stop_debug_session(workflow.id, reason='deactivated')
                     success_count += 1
                 except Exception as e:
                     failed.append({
@@ -955,6 +984,7 @@ def register_workflows_api(app):
                                 f"模板已有派生编排: {derived.name} (ID={derived.id})"
                             )
                     workflow.delete_instance(recursive=True)
+                    delete_debug_artifacts(workflow.id)
                     success_count += 1
                 except Exception as e:
                     failed.append({

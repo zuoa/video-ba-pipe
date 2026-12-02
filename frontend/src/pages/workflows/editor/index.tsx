@@ -1,16 +1,19 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'umi';
-import { Space, message, Spin, Tag } from 'antd';
+import { Space, message, Spin, Tag, Tooltip } from 'antd';
 import Button from '@/components/common/AppButton';
 import AppEmptyState from '@/components/common/AppEmptyState';
 import {
+  BugOutlined,
   CloseOutlined,
   SaveOutlined,
   ExperimentOutlined,
   DeleteOutlined,
   ArrowLeftOutlined,
+  FileSearchOutlined,
   FileTextOutlined,
+  PauseCircleOutlined,
 } from '@ant-design/icons';
 import ReactFlow, {
   Node,
@@ -31,7 +34,22 @@ import { nodeTypes } from '../components/nodes';
 import ComponentSidebar from '../components/ComponentSidebar';
 import PropertyPanel, { EdgePropertyPanel } from '../components/PropertyPanel';
 import TestPanel from '../components/TestPanel';
-import { getWorkflow, updateWorkflow, getVideoSources, getVlConfig, getAlgorithms, getExternalApis } from '@/services/api';
+import WorkflowDebugLogModal, {
+  computeLiveDurationSeconds,
+  formatDebugDuration,
+} from '../components/WorkflowDebugLogModal';
+import {
+  getWorkflow,
+  updateWorkflow,
+  getVideoSources,
+  getVlConfig,
+  getAlgorithms,
+  getExternalApis,
+  getWorkflowDebugStatus,
+  startWorkflowDebug,
+  stopWorkflowDebug,
+  type WorkflowDebugSessionSummary,
+} from '@/services/api';
 import { getAlgorithmDefaultConfidence } from '../utils/algorithmDefaults';
 import { createDefaultWeeklySchedule, normalizeWeeklySchedule } from '../utils/timeSchedule';
 import '../components/WorkflowEditor.css';
@@ -79,6 +97,10 @@ export default function WorkflowEditorPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resourcesLoaded, setResourcesLoaded] = useState(false);
+  const [debugSession, setDebugSession] = useState<WorkflowDebugSessionSummary | null>(null);
+  const [debugBusy, setDebugBusy] = useState(false);
+  const [debugModalOpen, setDebugModalOpen] = useState(false);
+  const [debugNowMs, setDebugNowMs] = useState(() => Date.now());
 
   // 先加载视频源列表，再加载工作流数据
   useEffect(() => {
@@ -107,6 +129,7 @@ export default function WorkflowEditorPage() {
       setLoading(true);
       const data = await getWorkflow(Number(id));
       setWorkflow(data);
+      setDebugSession(data.debug_session || null);
 
       // 加载节点和连线数据
       const workflowData = data.workflow_data || data.graph_json;
@@ -960,6 +983,70 @@ export default function WorkflowEditorPage() {
     }
   };
 
+  const isDebugRecording = debugSession?.status === 'recording';
+
+  useEffect(() => {
+    if (!isDebugRecording) return;
+    setDebugNowMs(Date.now());
+    const tick = window.setInterval(() => setDebugNowMs(Date.now()), 1000);
+    const poll = window.setInterval(async () => {
+      if (!id) return;
+      try {
+        const res = await getWorkflowDebugStatus(Number(id));
+        if (res?.debug_session) {
+          setDebugSession(res.debug_session);
+        }
+      } catch {
+        // 静默忽略后台轮询失败
+      }
+    }, 15000);
+    return () => {
+      window.clearInterval(tick);
+      window.clearInterval(poll);
+    };
+  }, [id, isDebugRecording]);
+
+  const handleStartDebug = async () => {
+    if (!workflow || workflow.is_template) return;
+    if (!workflow.is_active) {
+      message.warning(tr("仅运行中的编排可进入调试模式，请先激活编排"));
+      return;
+    }
+    setDebugBusy(true);
+    try {
+      const res = await startWorkflowDebug(workflow.id);
+      if (res?.debug_session) {
+        setDebugSession(res.debug_session);
+      }
+      if (res?.warning) {
+        message.warning(res.warning);
+      } else {
+        message.success(res?.message || tr("已进入调试模式，正在记录运行日志"));
+      }
+    } catch (error: any) {
+      message.error(getApiErrorMessage(error) || tr("进入调试模式失败"));
+    } finally {
+      setDebugBusy(false);
+    }
+  };
+
+  const handleStopDebug = async () => {
+    if (!workflow) return;
+    setDebugBusy(true);
+    try {
+      const res = await stopWorkflowDebug(workflow.id);
+      if (res?.debug_session) {
+        setDebugSession(res.debug_session);
+      }
+      message.success(tr("已停止调试模式"));
+      setDebugModalOpen(true);
+    } catch (error: any) {
+      message.error(getApiErrorMessage(error) || tr("停止调试失败"));
+    } finally {
+      setDebugBusy(false);
+    }
+  };
+
   const handleBack = () => {
     navigate('/workflows');
   };
@@ -1006,6 +1093,57 @@ export default function WorkflowEditorPage() {
             >
               {tr("删除")}
             </Button>
+            {!workflow?.is_template ? (
+              isDebugRecording ? (
+                <>
+                  <Button
+                    icon={<FileSearchOutlined />}
+                    onClick={() => setDebugModalOpen(true)}
+                  >
+                    {tr("实时日志")}
+                  </Button>
+                  <Button
+                    icon={<PauseCircleOutlined />}
+                    loading={debugBusy}
+                    className="editor-debug-btn--recording"
+                    onClick={handleStopDebug}
+                  >
+                    {trf("停止调试 (__VAR0__)", [
+                      formatDebugDuration(computeLiveDurationSeconds(debugSession, debugNowMs)),
+                    ])}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  {debugSession?.has_logs ? (
+                    <Button
+                      icon={<FileSearchOutlined />}
+                      onClick={() => setDebugModalOpen(true)}
+                    >
+                      {tr("调试日志")}
+                    </Button>
+                  ) : null}
+                  <Tooltip
+                    title={
+                      workflow?.is_active
+                        ? tr("开启后将持续记录该编排的运行日志，不影响正常告警推送")
+                        : tr("仅运行中的编排可进入调试模式，请先激活编排")
+                    }
+                  >
+                    <span>
+                      <Button
+                        icon={<BugOutlined />}
+                        loading={debugBusy}
+                        disabled={!workflow?.is_active}
+                        onClick={handleStartDebug}
+                      >
+                        {tr("进入调试")}
+                      </Button>
+                    </span>
+                  </Tooltip>
+                </>
+              )
+            ) : null}
             <Button
               icon={<ExperimentOutlined />}
               onClick={() => setRightPanel('test')}
@@ -1126,6 +1264,14 @@ export default function WorkflowEditorPage() {
           )}
         </div>
       </div>
+
+      <WorkflowDebugLogModal
+        open={debugModalOpen}
+        workflowId={workflow?.id ?? null}
+        workflowName={workflow?.name}
+        onClose={() => setDebugModalOpen(false)}
+        onSessionChange={(_wid, nextSession) => setDebugSession(nextSession)}
+      />
     </div>
   );
 }

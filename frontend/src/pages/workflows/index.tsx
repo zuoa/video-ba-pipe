@@ -21,13 +21,21 @@ import {
   batchActivateWorkflows,
   batchDeactivateWorkflows,
   batchDeleteWorkflows,
+  startWorkflowDebug,
+  stopWorkflowDebug,
 } from '@/services/api';
-import type { VideoSource, Workflow, WorkflowFormValues } from '@/services/api';
+import type {
+  VideoSource,
+  Workflow,
+  WorkflowDebugSessionSummary,
+  WorkflowFormValues,
+} from '@/services/api';
 import { PageHeader, useAppConfirm } from '@/components/common';
 import WorkflowTable from './components/WorkflowTable';
 import WorkflowForm from './components/WorkflowForm';
 import CopyWorkflowModal from './components/CopyWorkflowModal';
 import BatchConfigDrawer from './components/BatchConfigDrawer';
+import WorkflowDebugLogModal from './components/WorkflowDebugLogModal';
 import './index.css';
 
 const TemplateTransferModal = lazy(() => import('./components/TemplateTransferModal'));
@@ -48,17 +56,30 @@ export default function Workflows() {
     mode: 'export' | 'import';
     template?: Workflow | null;
   } | null>(null);
+  const [debugLoadingId, setDebugLoadingId] = useState<number | null>(null);
+  const [debugLogTarget, setDebugLogTarget] = useState<{ id: number; name: string } | null>(null);
   const confirmAction = useAppConfirm();
 
-  const loadWorkflows = useCallback(async () => {
-    setLoading(true);
+  const patchWorkflowDebugSession = useCallback(
+    (workflowId: number, session: WorkflowDebugSessionSummary) => {
+      setWorkflows((current) =>
+        current.map((item) =>
+          item.id === workflowId ? { ...item, debug_session: session } : item,
+        ),
+      );
+    },
+    [],
+  );
+
+  const loadWorkflows = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const data = await getWorkflows();
       setWorkflows(data || []);
     } catch (error) {
-      message.error(tr("加载工作流失败"));
+      if (!silent) message.error(tr("加载工作流失败"));
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
@@ -75,6 +96,61 @@ export default function Workflows() {
     loadWorkflows();
     loadVideoSources();
   }, [loadWorkflows, loadVideoSources]);
+
+  const hasRecordingDebug = workflows.some(
+    (wf) => !wf.is_template && wf.debug_session?.status === 'recording',
+  );
+
+  useEffect(() => {
+    if (!hasRecordingDebug) return;
+    const timer = window.setInterval(() => {
+      void loadWorkflows(true);
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [hasRecordingDebug, loadWorkflows]);
+
+  const handleStartDebug = async (workflow: Workflow) => {
+    if (!workflow.is_active) {
+      message.warning(tr("仅运行中的编排可进入调试模式，请先激活编排"));
+      return;
+    }
+    setDebugLoadingId(workflow.id);
+    try {
+      const res = await startWorkflowDebug(workflow.id);
+      if (res?.debug_session) {
+        patchWorkflowDebugSession(workflow.id, res.debug_session);
+      }
+      if (res?.warning) {
+        message.warning(res.warning);
+      } else {
+        message.success(res?.message || tr("已进入调试模式，正在记录运行日志"));
+      }
+    } catch (error: any) {
+      message.error(error?.data?.error || error?.message || tr("进入调试模式失败"));
+    } finally {
+      setDebugLoadingId(null);
+    }
+  };
+
+  const handleStopDebug = async (workflow: Workflow) => {
+    setDebugLoadingId(workflow.id);
+    try {
+      const res = await stopWorkflowDebug(workflow.id);
+      if (res?.debug_session) {
+        patchWorkflowDebugSession(workflow.id, res.debug_session);
+      }
+      message.success(tr("已停止调试模式"));
+      setDebugLogTarget({ id: workflow.id, name: workflow.name });
+    } catch (error: any) {
+      message.error(error?.data?.error || error?.message || tr("停止调试失败"));
+    } finally {
+      setDebugLoadingId(null);
+    }
+  };
+
+  const handleViewDebugLogs = (workflow: Workflow) => {
+    setDebugLogTarget({ id: workflow.id, name: workflow.name });
+  };
 
   const handleCreate = () => {
     setEditingWorkflow(null);
@@ -270,6 +346,10 @@ export default function Workflows() {
         onBatchDeactivate={handleBatchDeactivate}
         onBatchDelete={handleBatchDelete}
         onBatchConfig={setBatchConfigWorkflows}
+        onStartDebug={handleStartDebug}
+        onStopDebug={handleStopDebug}
+        onViewDebugLogs={handleViewDebugLogs}
+        debugLoadingId={debugLoadingId}
       />
 
       <WorkflowForm
@@ -309,6 +389,14 @@ export default function Workflows() {
           />
         </Suspense>
       ) : null}
+
+      <WorkflowDebugLogModal
+        open={debugLogTarget !== null}
+        workflowId={debugLogTarget?.id ?? null}
+        workflowName={debugLogTarget?.name}
+        onClose={() => setDebugLogTarget(null)}
+        onSessionChange={patchWorkflowDebugSession}
+      />
 
     </div>
   );

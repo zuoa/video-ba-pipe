@@ -116,6 +116,22 @@ DECODER_FAILURE_LOG_PATH = os.path.join(LOG_SAVE_PATH, 'decoder_failures.log')
 WORKFLOW_LOG_PATH = os.path.join(LOG_SAVE_PATH, 'workflow.log')
 WORKFLOW_DEBUG_LOG_PATH = os.path.join(LOG_SAVE_PATH, 'workflow_debug.log')
 
+# ============ 编排按需调试日志（仅存本地文件，不入数据库） ============
+WORKFLOW_DEBUG_DIR = os.path.join(LOG_SAVE_PATH, 'workflow_debug')
+WORKFLOW_DEBUG_DEFAULT_MAX_DURATION_SECONDS = max(
+    60, int(os.getenv('WORKFLOW_DEBUG_DEFAULT_MAX_DURATION_SECONDS', '1800'))
+)
+WORKFLOW_DEBUG_MAX_DURATION_LIMIT_SECONDS = max(
+    WORKFLOW_DEBUG_DEFAULT_MAX_DURATION_SECONDS,
+    int(os.getenv('WORKFLOW_DEBUG_MAX_DURATION_LIMIT_SECONDS', '7200')),
+)
+WORKFLOW_DEBUG_MAX_BYTES = max(
+    256 * 1024, int(os.getenv('WORKFLOW_DEBUG_MAX_BYTES', str(10 * 1024 * 1024)))
+)
+WORKFLOW_DEBUG_STATE_POLL_INTERVAL_SECONDS = max(
+    0.1, float(os.getenv('WORKFLOW_DEBUG_STATE_POLL_INTERVAL_SECONDS', '0.5'))
+)
+
 ALERT_IMAGE_CLEANUP_ENABLED = os.getenv('ALERT_IMAGE_CLEANUP_ENABLED', 'true').lower() in ('true', '1', 'yes')
 ALERT_IMAGE_RETENTION_DAYS = max(0, int(os.getenv('ALERT_IMAGE_RETENTION_DAYS', '7')))
 ALERT_VIDEO_RETENTION_DAYS = max(

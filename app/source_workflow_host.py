@@ -5,6 +5,7 @@
 下所有激活工作流，避免为每个工作流重复起进程和重复读取 ring buffer。
 """
 import argparse
+import contextlib
 import os
 import signal
 import sys
@@ -41,6 +42,13 @@ from app.core.database_models import (
     db,
 )
 from app.core.ringbuffer import VideoRingBuffer
+from app.core.workflow_debug_log import (
+    close_workflow_debug_handle,
+    flush_workflow_debug,
+    install_workflow_debug_log_handler,
+    is_workflow_debugging,
+    workflow_debug_context,
+)
 from app.core.workflow_executor import WorkflowExecutor
 from app.core.workflow_runtime import extract_source_id_from_workflow_data
 
@@ -124,6 +132,7 @@ class WorkflowRunner:
             return False
 
         self.executor.cleanup()
+        close_workflow_debug_handle(self.workflow_id)
         return True
 
     def _run(self):
@@ -140,35 +149,44 @@ class WorkflowRunner:
                 self._pending_frame = None
                 self._pending_timestamp = None
 
-            try:
-                self.executor.run_once(
-                    frame_nv12,
-                    frame_timestamp,
-                    executor=self.node_executor,
-                    source_code=self.source_code,
-                )
-                self._consecutive_errors = 0
-            except Exception as exc:
-                self._consecutive_errors += 1
-                logger.warning(
-                    f"[SourceHost:{self.workflow_id}] 单帧执行失败 "
-                    f"({self._consecutive_errors}/{self.max_consecutive_errors}): {exc}",
-                    exc_info=(type(exc), exc, exc.__traceback__),
-                )
-                if self._consecutive_errors < self.max_consecutive_errors:
-                    continue
+            debug_active = is_workflow_debugging(self.workflow_id)
+            debug_cm = (
+                workflow_debug_context(self.workflow_id, frame_ts=frame_timestamp)
+                if debug_active
+                else contextlib.nullcontext()
+            )
+            with debug_cm:
+                try:
+                    self.executor.run_once(
+                        frame_nv12,
+                        frame_timestamp,
+                        executor=self.node_executor,
+                        source_code=self.source_code,
+                    )
+                    self._consecutive_errors = 0
+                except Exception as exc:
+                    self._consecutive_errors += 1
+                    logger.warning(
+                        f"[SourceHost:{self.workflow_id}] 单帧执行失败 "
+                        f"({self._consecutive_errors}/{self.max_consecutive_errors}): {exc}",
+                        exc_info=(type(exc), exc, exc.__traceback__),
+                    )
+                    if self._consecutive_errors < self.max_consecutive_errors:
+                        continue
 
-                with self._condition:
-                    self._failure = exc
-                    self._running = False
-                self.executor.stop()
-                return
-            finally:
-                # Peewee stores one connection per thread. Runner threads live
-                # for the lifetime of a workflow, so leaving an on-demand
-                # connection attached here eventually exhausts PostgreSQL as
-                # more workflows reach a database-backed node.
-                close_database_connection(db)
+                    with self._condition:
+                        self._failure = exc
+                        self._running = False
+                    self.executor.stop()
+                    return
+                finally:
+                    if debug_active:
+                        flush_workflow_debug(self.workflow_id)
+                    # Peewee stores one connection per thread. Runner threads live
+                    # for the lifetime of a workflow, so leaving an on-demand
+                    # connection attached here eventually exhausts PostgreSQL as
+                    # more workflows reach a database-backed node.
+                    close_database_connection(db)
 
 
 class SourceWorkflowHost:
@@ -221,13 +239,22 @@ class SourceWorkflowHost:
 
     def _activate_workflow(self, workflow):
         workflow_id = workflow.id
-        try:
-            executor = WorkflowExecutor(workflow_id)
-        except Exception as exc:
-            self._schedule_workflow_retry(workflow, exc)
-            return False
-        finally:
-            close_database_connection(db)
+        debug_active = is_workflow_debugging(workflow_id)
+        debug_cm = (
+            workflow_debug_context(workflow_id)
+            if debug_active
+            else contextlib.nullcontext()
+        )
+        with debug_cm:
+            try:
+                executor = WorkflowExecutor(workflow_id)
+            except Exception as exc:
+                self._schedule_workflow_retry(workflow, exc)
+                return False
+            finally:
+                if debug_active:
+                    flush_workflow_debug(workflow_id)
+                close_database_connection(db)
 
         runner = WorkflowRunner(
             workflow,
@@ -330,6 +357,7 @@ class SourceWorkflowHost:
                 self._schedule_workflow_retry(workflow, failure)
 
     def setup(self):
+        install_workflow_debug_log_handler()
         self._setup_buffer()
         self._wait_for_first_frame()
         self._setup_executors()

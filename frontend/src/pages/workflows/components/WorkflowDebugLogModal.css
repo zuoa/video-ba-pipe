@@ -1,0 +1,317 @@
+.workflow-debug-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.workflow-debug-modal__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface-muted);
+}
+
+.workflow-debug-modal__meta-primary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  min-width: 0;
+}
+
+.workflow-debug-modal__stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  font-size: 12px;
+  color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.workflow-debug-modal__stats span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.workflow-debug-modal__stats label {
+  color: var(--app-text-subtle);
+}
+
+.workflow-debug-modal__stats strong {
+  color: var(--app-text);
+  font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-weight: 600;
+}
+
+.workflow-debug-modal__live-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--app-text-muted);
+}
+
+.workflow-debug-modal__notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid rgba(180, 83, 9, 0.22);
+  border-radius: var(--app-radius-s);
+  background: var(--app-warning-soft);
+  color: var(--app-warning);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.workflow-debug-modal__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+}
+
+.workflow-debug-modal__levels {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.workflow-debug-level-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-surface-strong);
+  color: var(--app-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.workflow-debug-level-chip em {
+  font-style: normal;
+  font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.workflow-debug-level-chip:hover {
+  border-color: var(--app-line);
+  color: var(--app-text);
+}
+
+.workflow-debug-level-chip:focus-visible {
+  outline: 2px solid var(--app-signal);
+  outline-offset: 2px;
+}
+
+.workflow-debug-level-chip.is-active {
+  border-color: var(--app-accent);
+  background: var(--app-accent);
+  color: var(--app-on-solid);
+}
+
+.workflow-debug-level-chip--info.is-active {
+  border-color: var(--app-info);
+  background: var(--app-info-soft);
+  color: var(--app-info);
+}
+
+.workflow-debug-level-chip--warning.is-active {
+  border-color: var(--app-warning);
+  background: var(--app-warning-soft);
+  color: var(--app-warning);
+}
+
+.workflow-debug-level-chip--danger.is-active {
+  border-color: var(--app-danger);
+  background: var(--app-danger-soft);
+  color: var(--app-danger);
+}
+
+.workflow-debug-modal__controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.workflow-debug-modal__node-select {
+  width: 176px;
+}
+
+.workflow-debug-modal__search {
+  width: 240px;
+}
+
+.workflow-debug-modal__log-container {
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface-strong);
+  min-height: 360px;
+  max-height: 54vh;
+  overflow-y: auto;
+}
+
+.workflow-debug-modal__loading,
+.workflow-debug-modal__state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 320px;
+  padding: 24px;
+}
+
+.workflow-debug-modal__truncated-bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--app-line-soft);
+  background: var(--app-info-soft);
+  color: var(--app-info);
+  font-size: 12px;
+}
+
+.workflow-debug-log-list {
+  font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  font-variant-numeric: tabular-nums;
+}
+
+.workflow-debug-log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--app-line-soft);
+  color: var(--app-text);
+}
+
+.workflow-debug-log-row:last-child {
+  border-bottom: none;
+}
+
+.workflow-debug-log-row--warning {
+  background: rgba(180, 83, 9, 0.04);
+}
+
+.workflow-debug-log-row--error {
+  background: rgba(190, 18, 60, 0.05);
+}
+
+.workflow-debug-log-row__seq {
+  flex: 0 0 46px;
+  color: var(--app-text-subtle);
+  text-align: right;
+  user-select: none;
+}
+
+.workflow-debug-log-row__time {
+  flex: 0 0 88px;
+  color: var(--app-text-muted);
+}
+
+.workflow-debug-log-row__level {
+  flex: 0 0 60px;
+  display: inline-flex;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: var(--app-radius-xs);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.workflow-debug-log-row__level.is-debug {
+  background: var(--app-surface-muted);
+  color: var(--app-text-muted);
+}
+
+.workflow-debug-log-row__level.is-info {
+  background: var(--app-info-soft);
+  color: var(--app-info);
+}
+
+.workflow-debug-log-row__level.is-warning {
+  background: var(--app-warning-soft);
+  color: var(--app-warning);
+}
+
+.workflow-debug-log-row__level.is-error {
+  background: var(--app-danger-soft);
+  color: var(--app-danger);
+}
+
+.workflow-debug-log-row__node {
+  flex: 0 0 auto;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-surface-muted);
+  color: var(--app-text);
+  font-size: 11px;
+}
+
+.workflow-debug-log-row__msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.workflow-debug-modal__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  width: 100%;
+}
+
+.workflow-debug-modal__footer-meta {
+  font-size: 12px;
+  color: var(--app-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 768px) {
+  .workflow-debug-modal__node-select,
+  .workflow-debug-modal__search {
+    width: 100%;
+  }
+
+  .workflow-debug-log-row {
+    flex-wrap: wrap;
+  }
+
+  .workflow-debug-log-row__msg {
+    flex-basis: 100%;
+  }
+}
