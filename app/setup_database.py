@@ -561,6 +561,8 @@ def _ensure_people_counting_schema():
         _ensure_nullable_text_column(event_table, 'crop_path', 255)
         _ensure_nullable_text_column(event_table, 'frame_path', 255)
         _ensure_nullable_text_column(event_table, 'crop_bbox', 128)
+        if not _column_exists(event_table, 'frame_overlay'):
+            db.execute_sql(f'ALTER TABLE {event_table} ADD COLUMN frame_overlay TEXT NULL')
         _ensure_nullable_text_column(event_table, 'visitor_id', 32)
         _ensure_nullable_text_column(event_table, 'dedup_status', 24)
         _ensure_nullable_float_column(event_table, 'dedup_similarity')

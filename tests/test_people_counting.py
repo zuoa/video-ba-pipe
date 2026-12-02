@@ -563,6 +563,10 @@ def test_custom_counting_labels_and_center_anchor():
     events = second['metadata']['crossing_events']
     assert len(events) == 1
     assert events[0]['direction'] == 'in'
+    assert events[0]['_frame_overlay'] == {
+        'gate': ((0.2, 0.5), (0.8, 0.5)),
+        'trajectory': [(0.5, 0.4), (0.5, 0.6)],
+    }
 
 
 def test_min_hits_replays_initial_history_so_early_crossing_is_not_missed():
@@ -599,6 +603,8 @@ def test_adaptive_buffer_step_jump_guard_and_reentry_cooldown():
     settings_jump = line_settings(cfg_jump)
     assert not apply_line_count([detection(50, 20)], state=state_jump, settings=settings_jump, timestamp=0, width=100, height=100)
     assert not apply_line_count([detection(50, 80)], state=state_jump, settings=settings_jump, timestamp=1, width=100, height=100)
+    after_jump = apply_line_count([detection(50, 45)], state=state_jump, settings=settings_jump, timestamp=2, width=100, height=100)
+    assert after_jump[0]['_frame_overlay']['trajectory'] == [(0.5, 0.8), (0.5, 0.45)]
 
     # Cooldown: reentry within 5s is ignored; after 5s counts again.
     cfg_cool = {**CONFIG, 'reentry_cooldown_seconds': 5.0}
@@ -823,6 +829,8 @@ def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
         executor._crossing_writer = PeopleCrossingWriter(
             wf.id, source.id, flush_interval=0.01, backoff_seconds=(0.01,),
         )
+        overlay = {'gate': [[0.2, 0.5], [0.8, 0.5]], 'trajectory': [[0.4375, 0.4], [0.4375, 0.75]]}
+        second_overlay = {**overlay, 'trajectory': [[0.75, 0.4], [0.75, 0.70833]]}
         try:
             counting_result = {
                 'result': {
@@ -841,8 +849,8 @@ def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
                     'metadata': {
                         'event': 'line_count',
                         'crossing_events': [
-                            event('crop-in-1', ts_base + 60.0, 'in', '北门'),
-                            event('crop-in-2', ts_base + 60.0, 'in', '北门'),
+                            {**event('crop-in-1', ts_base + 60.0, 'in', '北门'), '_frame_overlay': overlay},
+                            {**event('crop-in-2', ts_base + 60.0, 'in', '北门'), '_frame_overlay': second_overlay},
                         ],
                     },
                 },
@@ -850,6 +858,7 @@ def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
             executor._commit_counting_result('counter', counting_result, context={'frame_bgr': frame_bgr})
             # Metadata must stay JSON-serializable without numpy arrays
             json.dumps(counting_result['result']['metadata'])
+            assert '_frame_overlay' not in counting_result['result']['metadata']['crossing_events'][0]
             assert executor._crossing_writer.flush(timeout=2.0) is True
         finally:
             assert executor._crossing_writer.stop(timeout=2.0) is True
@@ -917,9 +926,21 @@ def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
         frame_resp = client.get('/api/people-flow/events/crop-in-1/frame', headers=owner_headers)
         assert frame_resp.status_code == 200
         assert frame_resp.mimetype == 'image/jpeg'
+        assert json.loads(frame_resp.headers['X-People-Flow-Overlay']) == overlay
+        assert frame_resp.headers['Access-Control-Expose-Headers'] == 'X-People-Flow-Overlay'
         decoded_frame = cv2.imdecode(np.frombuffer(frame_resp.data, dtype=np.uint8), cv2.IMREAD_COLOR)
         assert decoded_frame is not None
         assert decoded_frame.shape[:2] == (240, 320)
+        second_frame_resp = client.get('/api/people-flow/events/crop-in-2/frame', headers=owner_headers)
+        assert second_frame_resp.data == frame_resp.data
+        assert json.loads(second_frame_resp.headers['X-People-Flow-Overlay']) == second_overlay
+
+        # Full-frame records saved before overlay capture can still be opened.
+        row2.frame_overlay = None
+        row2.save(only=[PeopleCrossingEvent.frame_overlay])
+        legacy_frame_resp = client.get('/api/people-flow/events/crop-in-2/frame', headers=owner_headers)
+        assert legacy_frame_resp.data == frame_resp.data
+        assert 'X-People-Flow-Overlay' not in legacy_frame_resp.headers
 
         # Legacy crop-only record still serves /crop and returns 404 for /frame
         assert client.get('/api/people-flow/events/legacy-crop-1/crop', headers=owner_headers).status_code == 200

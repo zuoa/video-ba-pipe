@@ -54,6 +54,8 @@ export const uiEnglish: Record<string, string> = {
   "所选条件下暂无离开记录": "No exit records for the current filter",
   "暂无客流记录": "No people flow records",
   "正在加载原帧大图": "Loading full-frame image",
+  "绊线": "Counting line",
+  "行人轨迹": "Pedestrian path",
   "原帧大图加载失败，当前显示目标小图": "Failed to load full-frame image; showing target crop",
   "原帧大图加载失败": "Failed to load full-frame image",
   "历史记录仅保存目标小图": "Legacy record only stores the target crop",

@@ -894,6 +894,7 @@ def process(
                 )},
                 "track_id": det["track_id"],
                 "tracking_session_id": state["tracking_session_id"],
+                "_frame_overlay": det.pop("_frame_overlay"),
             }
             if (
                 backend == "botsort_reid"

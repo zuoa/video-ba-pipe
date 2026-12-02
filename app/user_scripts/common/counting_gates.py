@@ -21,6 +21,7 @@ DEFAULT_BUFFER_RATIO = 0.15
 DEFAULT_MAX_STEP_HEIGHT_RATIO = 5.0
 DEFAULT_REENTRY_COOLDOWN_SECONDS = 0.0
 DEFAULT_MAX_CENTER_DIST_RATIO = 1.5
+MAX_CROSSING_TRAJECTORY_POINTS = 32
 
 
 def counting_labels(config: Optional[dict]) -> Tuple[str, ...]:
@@ -206,6 +207,14 @@ def effective_buffer(settings: LineCountSettings, box: Sequence[float], width: f
     return settings.buffer_px
 
 
+def _is_step_jump(previous_point, point, max_step_px):
+    return (
+        previous_point is not None
+        and max_step_px > 0.0
+        and math.hypot(point[0] - previous_point[0], point[1] - previous_point[1]) > max_step_px
+    )
+
+
 @dataclass(frozen=True)
 class CountingLine:
     gate_id: str
@@ -254,18 +263,15 @@ class LineObservation:
         distance = line.distance(point)
         side = 0 if abs(distance) < 1e-9 else (1 if distance > 0 else -1)
 
-        if self.previous_point is not None and max_step_px > 0.0:
-            step_dist = math.hypot(point[0] - self.previous_point[0], point[1] - self.previous_point[1])
-            if step_dist > max_step_px:
-                # Implausible single-step teleport (e.g. occlusion jump / ReID false match):
-                # re-anchor to the new side without bridging a false crossing.
-                self.pending_side = 0
-                self.on_line_contact = False
-                self.previous_point = point
-                if side:
-                    self.previous_side = side
-                self.stable_side = side if (side != 0 and abs(distance) >= buffer) else 0
-                return None
+        if _is_step_jump(self.previous_point, point, max_step_px):
+            # Re-anchor after an implausible jump without bridging a false crossing.
+            self.pending_side = 0
+            self.on_line_contact = False
+            self.previous_point = point
+            if side:
+                self.previous_side = side
+            self.stable_side = side if (side != 0 and abs(distance) >= buffer) else 0
+            return None
 
         if self.previous_point is not None:
             if side == 0:
@@ -355,7 +361,7 @@ def apply_line_count(
         if clock_ts - records[track_id]["last_seen_ts"] > resolved.gap:
             records.pop(track_id)
             state["gap_resets"] = state.get("gap_resets", 0) + 1
-    lines = [CountingLine.from_gate(gate, width, height) for gate in resolved.gates]
+    lines = [(gate, CountingLine.from_gate(gate, width, height)) for gate in resolved.gates]
     emitted = []
     seen = set()
     for det in detections:
@@ -371,10 +377,14 @@ def apply_line_count(
             det_attrs.get("reidentified") or det_attrs.get("reid_status") == "reactivated"
         )
         is_new_track = track_id not in records
-        record = records.setdefault(track_id, {"lines": {}})
+        if is_new_track:
+            records[track_id] = {"lines": {}, "trajectory": deque(maxlen=MAX_CROSSING_TRAJECTORY_POINTS)}
+        record = records[track_id]
+        trajectory = record["trajectory"]
         if reactivated or det_attrs.get("trajectory_discontinuity"):
             # Re-anchor when the last observed position belongs to an earlier segment.
             record["lines"].clear()
+            trajectory.clear()
             is_new_track = False
         record["last_seen_ts"] = clock_ts
         samples = _sample_sequence_for_track(
@@ -392,7 +402,10 @@ def apply_line_count(
             buf = effective_buffer(resolved, sample_box, width, height)
             box_h = max(1.0, float(sample_box[3]) - float(sample_box[1]))
             max_step_px = box_h * resolved.max_step_height_ratio if resolved.max_step_height_ratio > 0 else 0.0
-            for line in lines:
+            if trajectory and _is_step_jump(trajectory[-1], point, max_step_px):
+                trajectory.clear()
+            trajectory.append(point)
+            for gate, line in lines:
                 observation = record["lines"].setdefault(line.gate_id, LineObservation())
                 direction = observation.update(
                     line,
@@ -405,6 +418,12 @@ def apply_line_count(
                 if direction:
                     emitted.append({
                         **det,
+                        "_frame_overlay": {
+                            "gate": (gate["start"], gate["end"]),
+                            "trajectory": [
+                                (round(x / width, 5), round(y / height, 5)) for x, y in trajectory
+                            ],
+                        },
                         "attributes": {
                             **det.get("attributes", {}),
                             "event": EVENT_LINE_COUNT,

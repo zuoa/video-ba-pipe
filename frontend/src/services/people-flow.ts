@@ -107,6 +107,12 @@ export type FlowRegionDraft = Omit<FlowRegion, 'id'> & { id?: string };
 
 export type FlowDirection = 'in' | 'out';
 export type FlowDirectionFilter = 'all' | FlowDirection;
+type FlowFramePoint = [number, number];
+
+export interface FlowFrameOverlay {
+  gate: [FlowFramePoint, FlowFramePoint];
+  trajectory: FlowFramePoint[];
+}
 
 export interface FlowCrossingEvent {
   event_id: string;
@@ -217,9 +223,31 @@ export function getFlowEventCrop(eventId: string, signal?: AbortSignal) {
   });
 }
 
-export function getFlowEventFrame(eventId: string, signal?: AbortSignal) {
-  return request<Blob>(`/api/people-flow/events/${encodeURIComponent(eventId)}/frame`, {
+function isFramePoint(point: unknown): point is FlowFramePoint {
+  return Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
+}
+
+function parseFrameOverlay(raw: unknown): FlowFrameOverlay | undefined {
+  if (typeof raw !== 'string') return undefined;
+  try {
+    const overlay = JSON.parse(raw);
+    if (
+      Array.isArray(overlay?.gate) && overlay.gate.length === 2 && overlay.gate.every(isFramePoint) &&
+      Array.isArray(overlay.trajectory) && overlay.trajectory.length >= 2 && overlay.trajectory.every(isFramePoint)
+    ) {
+      return overlay;
+    }
+  } catch {
+    // The frame can still be viewed if overlay metadata is unavailable.
+  }
+  return undefined;
+}
+
+export async function getFlowEventFrame(eventId: string, signal?: AbortSignal) {
+  const response = await request<Blob>(`/api/people-flow/events/${encodeURIComponent(eventId)}/frame`, {
     responseType: 'blob',
+    getResponse: true,
     signal,
   });
+  return { blob: response.data, overlay: parseFrameOverlay(response.headers['x-people-flow-overlay']) };
 }

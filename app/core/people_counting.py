@@ -122,6 +122,17 @@ def serialize_crossing_bbox(bbox) -> Optional[str]:
     return json.dumps([round(val, 5) for val in parsed], separators=(",", ":"))
 
 
+def _serialize_crossing_overlay(overlay) -> Optional[str]:
+    if not isinstance(overlay, dict):
+        return None
+    try:
+        encoded = json.dumps(overlay, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError):
+        return None
+    # The overlay travels in a response header alongside the original JPEG.
+    return encoded if len(encoded) <= 2048 else None
+
+
 def prepare_crossing_frame(frame_bgr, *, max_edge: int = 1280):
     """Return a bounded BGR copy of a crossing full frame suitable for JPEG archiving."""
     if frame_bgr is None:
@@ -555,6 +566,9 @@ def persist_crossings(workflow_id, source_id, node_id, events) -> int:
             row["crop_bbox"] = serialize_crossing_bbox(row["crop_bbox"])
         else:
             row.setdefault("crop_bbox", None)
+        row["frame_overlay"] = (
+            _serialize_crossing_overlay(event.get("_frame_overlay")) if row["frame_path"] else None
+        )
         row.setdefault("visitor_id", None)
         row.setdefault("dedup_status", None)
         row.setdefault("dedup_similarity", None)

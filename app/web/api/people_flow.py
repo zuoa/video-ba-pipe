@@ -619,6 +619,7 @@ def _find_visible_crossing_event(event_id: str):
             PeopleCrossingEvent.crop_path,
             PeopleCrossingEvent.frame_path,
             PeopleCrossingEvent.crop_bbox,
+            PeopleCrossingEvent.frame_overlay,
         )
         .where(
             (PeopleCrossingEvent.event_id == event_id)
@@ -672,4 +673,7 @@ def get_event_frame(event_id: str):
 
     response = send_file(frame_file, mimetype='image/jpeg', max_age=3600)
     response.headers['Cache-Control'] = 'private, max-age=3600'
+    if event.frame_overlay:
+        response.headers['X-People-Flow-Overlay'] = event.frame_overlay
+        response.headers['Access-Control-Expose-Headers'] = 'X-People-Flow-Overlay'
     return response

@@ -14,6 +14,7 @@ import {
   getFlowEvents,
   type FlowCrossingEvent,
   type FlowDirectionFilter,
+  type FlowFrameOverlay,
   type FlowWorkflow,
 } from '@/services/people-flow';
 
@@ -109,7 +110,7 @@ function useCropCache(events: FlowCrossingEvent[]) {
 }
 
 function useEventFrame(event: FlowCrossingEvent | null) {
-  const cacheRef = useRef<Map<string, string>>(new Map());
+  const cacheRef = useRef<Map<string, { url: string; overlay?: FlowFrameOverlay }>>(new Map());
   const failedRef = useRef<Set<string>>(new Set());
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [, setVersion] = useState(0);
@@ -118,7 +119,7 @@ function useEventFrame(event: FlowCrossingEvent | null) {
     const cache = cacheRef.current;
     const failed = failedRef.current;
     return () => {
-      cache.forEach((url) => URL.revokeObjectURL(url));
+      cache.forEach(({ url }) => URL.revokeObjectURL(url));
       cache.clear();
       failed.clear();
     };
@@ -141,19 +142,19 @@ function useEventFrame(event: FlowCrossingEvent | null) {
     setLoadingId(eventId);
 
     getFlowEventFrame(eventId, controller.signal)
-      .then((blob) => {
+      .then(({ blob, overlay }) => {
         if (!active || controller.signal.aborted) return;
         if (!blob || !blob.size) {
           failedRef.current.add(eventId);
         } else {
           const url = URL.createObjectURL(blob);
           const cache = cacheRef.current;
-          cache.set(eventId, url);
+          cache.set(eventId, { url, overlay });
           while (cache.size > MAX_CACHED_FRAMES) {
             const oldestKey = cache.keys().next().value;
             if (!oldestKey) break;
-            const oldestUrl = cache.get(oldestKey);
-            if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+            const oldestFrame = cache.get(oldestKey);
+            if (oldestFrame) URL.revokeObjectURL(oldestFrame.url);
             cache.delete(oldestKey);
           }
         }
@@ -176,16 +177,25 @@ function useEventFrame(event: FlowCrossingEvent | null) {
     };
   }, [eventId]);
 
-  if (!eventId) {
-    return { url: undefined, loading: false, failed: false };
-  }
-  const url = cacheRef.current.get(eventId);
-  const failed = failedRef.current.has(eventId);
+  const frame = eventId ? cacheRef.current.get(eventId) : undefined;
   return {
-    url,
-    loading: !url && !failed && loadingId === eventId,
-    failed,
+    url: frame?.url,
+    overlay: frame?.overlay,
+    loading: Boolean(eventId && !frame && loadingId === eventId),
   };
+}
+
+function FrameOverlay({ overlay }: { overlay: FlowFrameOverlay }) {
+  const toSvgPoints = (points: FlowFrameOverlay['trajectory']) => points
+    .map(([x, y]) => `${(x * 100).toFixed(3)},${(y * 100).toFixed(3)}`)
+    .join(' ');
+
+  return (
+    <svg className="people-flow__frame-overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+      <polyline className="people-flow__frame-gate" points={toSvgPoints(overlay.gate)} vectorEffect="non-scaling-stroke" />
+      <polyline className="people-flow__frame-track" points={toSvgPoints(overlay.trajectory)} vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
 }
 
 function formatVisitorCode(seq?: number | null, visitorId?: string | null) {
@@ -575,6 +585,7 @@ export default function FlowPhotoWall({
                         }}
                       />
                     )}
+                    {previewFrame.overlay ? <FrameOverlay overlay={previewFrame.overlay} /> : null}
                   </div>
                 ) : previewFrame.loading ? (
                   <div className="people-flow__frame-loading">
@@ -610,6 +621,12 @@ export default function FlowPhotoWall({
                 </div>
               )}
             </div>
+            {previewFrame.overlay ? (
+              <div className="people-flow__frame-legend">
+                <span className="people-flow__frame-legend-gate">{tr('绊线')}</span>
+                <span className="people-flow__frame-legend-track">{tr('行人轨迹')}</span>
+              </div>
+            ) : null}
             <dl className="people-flow__capture-info">
               <div>
                 <dt>{tr('方向')}</dt>

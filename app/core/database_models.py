@@ -265,6 +265,7 @@ class PeopleCrossingEvent(BaseModel):
     crop_path = pw.CharField(max_length=255, null=True)
     frame_path = pw.CharField(max_length=255, null=True)
     crop_bbox = pw.CharField(max_length=128, null=True)
+    frame_overlay = pw.TextField(null=True)
     visitor_id = pw.CharField(max_length=32, null=True)
     dedup_status = pw.CharField(max_length=24, null=True)
     dedup_similarity = pw.DoubleField(null=True)

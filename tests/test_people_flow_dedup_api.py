@@ -461,6 +461,7 @@ def test_legacy_people_crossing_events_schema_migration_is_idempotent(tmp_path, 
         _ensure_people_counting_schema()
         cols = {col.name for col in database.get_columns("people_crossing_events")}
         for expected in (
+            "frame_overlay",
             "visitor_id",
             "dedup_status",
             "dedup_similarity",
