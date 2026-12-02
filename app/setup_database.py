@@ -203,6 +203,7 @@ def _apply_schema_changes():
     if db.table_exists(AlertReview._meta.table_name):
         _ensure_alert_review_columns()
     _ensure_portability_columns(create_indexes=False)
+    _ensure_people_crossing_event_columns()
     # 创建所有数据库表，按依赖顺序
     db.create_tables(_DATABASE_MODELS, safe=True)
     _ensure_ownership_columns()
@@ -555,20 +556,26 @@ def _ensure_workflow_indexes():
         )
 
 
+def _ensure_people_crossing_event_columns():
+    event_table = PeopleCrossingEvent._meta.table_name
+    if not db.table_exists(event_table):
+        return
+    _ensure_nullable_text_column(event_table, 'crop_path', 255)
+    _ensure_nullable_text_column(event_table, 'frame_path', 255)
+    _ensure_nullable_text_column(event_table, 'crop_bbox', 128)
+    if not _column_exists(event_table, 'frame_overlay'):
+        db.execute_sql(f'ALTER TABLE {event_table} ADD COLUMN frame_overlay TEXT NULL')
+    _ensure_nullable_text_column(event_table, 'visitor_id', 32)
+    _ensure_nullable_text_column(event_table, 'dedup_status', 24)
+    _ensure_nullable_float_column(event_table, 'dedup_similarity')
+    _ensure_nullable_text_column(event_table, 'dedup_model_contract', 128)
+    _ensure_nullable_blob_column(event_table, 'pending_embedding')
+    _ensure_nullable_text_column(event_table, 'pending_embedding_contract', 128)
+
+
 def _ensure_people_counting_schema():
     event_table = PeopleCrossingEvent._meta.table_name
     if db.table_exists(event_table):
-        _ensure_nullable_text_column(event_table, 'crop_path', 255)
-        _ensure_nullable_text_column(event_table, 'frame_path', 255)
-        _ensure_nullable_text_column(event_table, 'crop_bbox', 128)
-        if not _column_exists(event_table, 'frame_overlay'):
-            db.execute_sql(f'ALTER TABLE {event_table} ADD COLUMN frame_overlay TEXT NULL')
-        _ensure_nullable_text_column(event_table, 'visitor_id', 32)
-        _ensure_nullable_text_column(event_table, 'dedup_status', 24)
-        _ensure_nullable_float_column(event_table, 'dedup_similarity')
-        _ensure_nullable_text_column(event_table, 'dedup_model_contract', 128)
-        _ensure_nullable_blob_column(event_table, 'pending_embedding')
-        _ensure_nullable_text_column(event_table, 'pending_embedding_contract', 128)
         indexes = db.get_indexes(event_table)
         if not any(tuple(index.columns) == ('occurred_at',) for index in indexes):
             db.execute_sql(

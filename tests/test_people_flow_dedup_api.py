@@ -42,7 +42,7 @@ from app.core.people_flow_dedup_config import (
     PeopleFlowDedupConfig,
     save_people_flow_dedup_config,
 )
-from app.setup_database import _ensure_people_counting_schema
+from app.setup_database import _DATABASE_MODELS, setup_database, verify_database_schema
 from app.web.api import people_flow
 from app.web.api.auth import generate_token
 
@@ -454,19 +454,23 @@ def test_legacy_people_crossing_events_schema_migration_is_idempotent(tmp_path, 
             """
         )
 
+    create_tables = database.create_tables
+
+    def check_index_columns_then_create_tables(models, **options):
+        # SQLite can accept a missing quoted column as an index expression.
+        # PostgreSQL requires both indexed columns to exist before this call.
+        columns = {col.name for col in database.get_columns("people_crossing_events")}
+        assert {"dedup_status", "visitor_id"} <= columns
+        create_tables(models, **options)
+
     monkeypatch.setattr("app.setup_database.db", database)
-    with database.bind_ctx(ALL_MODELS), database.connection_context():
-        # Run twice to prove full idempotency
-        _ensure_people_counting_schema()
-        _ensure_people_counting_schema()
-        cols = {col.name for col in database.get_columns("people_crossing_events")}
-        for expected in (
-            "frame_overlay",
-            "visitor_id",
-            "dedup_status",
-            "dedup_similarity",
-            "dedup_model_contract",
-            "pending_embedding",
-            "pending_embedding_contract",
-        ):
-            assert expected in cols
+    monkeypatch.setattr(database, "create_tables", check_index_columns_then_create_tables)
+    with database.bind_ctx(_DATABASE_MODELS):
+        setup_database()
+        setup_database()
+        verify_database_schema()
+        with database.connection_context():
+            indexed_columns = {
+                tuple(index.columns) for index in database.get_indexes("people_crossing_events")
+            }
+            assert {("dedup_status", "occurred_at"), ("visitor_id", "occurred_at")} <= indexed_columns
