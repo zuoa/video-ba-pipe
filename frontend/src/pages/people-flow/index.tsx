@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { history, Link, useIntl, useModel, useSearchParams } from '@umijs/max';
-import { Alert, Avatar, DatePicker, Dropdown, message, Segmented, Select } from 'antd';
+import { Alert, Avatar, Button, DatePicker, Dropdown, message, Segmented, Select } from 'antd';
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -14,23 +14,27 @@ import {
   InfoCircleOutlined,
   ReloadOutlined,
   RiseOutlined,
+  SettingOutlined,
   TeamOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import LicenseBanner from '@/components/LicenseBanner';
-import { getDateLocale, tr, trf } from '@/i18n/tr';
+import { getDateLocale, tr } from '@/i18n/tr';
 import {
+  getFlowRegions,
   getFlowSettings,
   getFlowSummary,
   getFlowWorkflows,
   updateFlowSettings,
+  type FlowRegionSettings,
   type FlowSummary,
   type FlowWorkflow,
 } from '@/services/people-flow';
 import { clearAuthStorage, LOGIN_PATH } from '@/utils/auth';
 import FlowChart, { hourLabel, type FlowPoint } from './FlowChart';
 import FlowPhotoWall from './FlowPhotoWall';
+import FlowRegionsModal from './FlowRegionsModal';
 import { FlowHeatmap, GateDistribution } from './FlowReports';
 import './index.css';
 
@@ -38,6 +42,8 @@ const EMPTY_GATES: FlowSummary['gates'] = [];
 const REFRESH_MS = 5000;
 const TIMEZONE = 'Asia/Shanghai';
 const MAX_TITLE_LENGTH = 60;
+const ALL_REGIONS = 'all';
+const LEGACY_WORKFLOWS = 'legacy';
 
 function todayInReportTimezone() {
   return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
@@ -262,13 +268,30 @@ export default function PeopleFlowPage() {
   const [search, setSearch] = useSearchParams();
   const [workflows, setWorkflows] = useState<FlowWorkflow[]>();
   const [workflowError, setWorkflowError] = useState(false);
+  const [regionSettings, setRegionSettings] = useState<FlowRegionSettings>();
+  const [regionError, setRegionError] = useState(false);
+  const [editingRegions, setEditingRegions] = useState<FlowRegionSettings>();
+  const regionRequest = useRef<AbortController>();
   const [customTitle, setCustomTitle] = useState('');
   const [canEditTitle, setCanEditTitle] = useState(initialState?.currentUser?.role === 'admin');
   const [revision, setRevision] = useState(0);
   const [today, setToday] = useState(todayInReportTimezone);
   const [selectedDate, setSelectedDate] = useState<string>();
   const [trend, setTrend] = useState<'flow' | 'occupancy'>('flow');
-  const selection = search.get('workflows');
+  const legacySelection = search.has('region') ? null : search.get('workflows');
+  const userId = initialState?.currentUser?.id;
+  const regionStorageKey = userId == null ? null : `people-flow:region:v1:${userId}`;
+  const requestedRegion = useMemo(() => {
+    const region = search.get('region');
+    if (region) return region;
+    try {
+      return regionStorageKey ? window.localStorage.getItem(regionStorageKey) : null;
+    } catch {
+      return null;
+    }
+  }, [regionStorageKey, search]);
+  const currentRegion = regionSettings?.regions.find(({ id }) => id === requestedRegion);
+  const selectedRegion = legacySelection !== null ? LEGACY_WORKFLOWS : currentRegion?.id ?? ALL_REGIONS;
   const date = selectedDate ?? today;
   const live = date === today;
   const locale = getDateLocale();
@@ -306,23 +329,63 @@ export default function PeopleFlowPage() {
     return () => controller.abort();
   }, [revision]);
 
+  useEffect(() => {
+    const controller = new AbortController();
+    regionRequest.current = controller;
+    getFlowRegions(controller.signal).then((settings) => {
+      if (controller.signal.aborted) return;
+      setRegionSettings(settings);
+      setRegionError(false);
+    }).catch(() => {
+      if (!controller.signal.aborted) setRegionError(true);
+    });
+    return () => controller.abort();
+  }, [revision]);
+
   const selected = useMemo(() => {
     if (!workflows) return [];
-    if (selection === null) return workflows;
-    const ids = new Set(selection.split(',').map(Number));
+    if (legacySelection === null && !regionSettings) return [];
+    if (legacySelection === null && !regionSettings?.configured) return workflows;
+    const ids = new Set(legacySelection !== null
+      ? legacySelection.split(',').map(Number)
+      : currentRegion?.workflow_ids ?? regionSettings?.regions.flatMap(({ workflow_ids }) => workflow_ids));
     return workflows.filter(({ id }) => ids.has(id));
-  }, [workflows, selection]);
+  }, [workflows, legacySelection, regionSettings, currentRegion]);
 
   const result = useSummary(date, selected, live, revision);
   const summary = result?.summary;
   const metrics = useMemo(() => dailyMetrics(summary), [summary]);
-  const loading = !workflowError && !result?.error && (!workflows || (!!selected.length && !summary));
+  const filtersReady = Boolean(workflows && (regionSettings || legacySelection !== null));
+  const loading = !workflowError && !regionError && !result?.error && (!filtersReady || (!!selected.length && !summary));
   const refreshedAt = summary ? new Intl.DateTimeFormat(locale, { timeZone: TIMEZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(summary.updated_at * 1000) : '';
 
-  function changeWorkflows(ids: number[]) {
+  function changeRegion(id: string) {
+    if (id === LEGACY_WORKFLOWS) return;
+    try {
+      if (regionStorageKey) window.localStorage.setItem(regionStorageKey, id);
+    } catch {
+      // The URL still retains the selection when browser storage is unavailable.
+    }
     const next = new URLSearchParams(search);
-    next.set('workflows', ids.join(','));
+    next.delete('workflows');
+    next.set('region', id);
     setSearch(next, { replace: true });
+  }
+
+  function saveRegions(saved: FlowRegionSettings) {
+    regionRequest.current?.abort();
+    setRegionSettings(saved);
+    setRegionError(false);
+    setEditingRegions(undefined);
+    if (currentRegion && !saved.regions.some(({ id }) => id === currentRegion.id)) {
+      changeRegion(ALL_REGIONS);
+    }
+  }
+
+  function emptySelectionMessage() {
+    if (!workflows?.length) return tr('暂无客流编排，请先在编排中配置双向客流计数线');
+    if (legacySelection !== null) return tr('指定的客流编排已不可用，请选择区域');
+    return tr('当前范围内暂无关联的客流编排');
   }
 
   async function saveTitle(nextTitle: string) {
@@ -374,24 +437,32 @@ export default function PeopleFlowPage() {
               renderExtraFooter={() => 'UTC+8'}
             />
           </div>
-          <Select
-            aria-label={tr('纳入统计的编排')}
-            className="people-flow__workflow-select"
-            mode="multiple"
-            allowClear
-            maxTagCount={0}
-            maxTagPlaceholder={() => selected.length === workflows?.length
-              ? tr('全部编排') : trf('已选 __VAR0__ 个编排', [selected.length])}
-            popupMatchSelectWidth={300}
-            loading={!workflows && !workflowError}
-            value={selected.map(({ id }) => id)}
-            onChange={changeWorkflows}
-            placeholder={tr('选择客流编排')}
-            optionFilterProp="label"
-            options={workflows?.map(({ id, name, source, is_active }) => ({
-              value: id, label: [name, source?.name, !is_active ? tr('已停用') : null].filter(Boolean).join(' · '),
-            }))}
-          />
+          <div className="people-flow__region-controls">
+            <Select
+              aria-label={tr('统计区域')}
+              className="people-flow__region-select"
+              popupMatchSelectWidth={260}
+              loading={!regionSettings && !regionError}
+              disabled={!regionSettings}
+              value={selectedRegion}
+              onChange={changeRegion}
+              options={[
+                { value: ALL_REGIONS, label: tr('全部区域') },
+                ...(legacySelection !== null ? [{ value: LEGACY_WORKFLOWS, label: tr('指定编排') }] : []),
+                ...(regionSettings?.regions.map(({ id, name }) => ({ value: id, label: name })) ?? []),
+              ]}
+            />
+            {regionSettings?.can_edit && (
+              <Button
+                className="people-flow__manage-regions"
+                icon={<SettingOutlined />}
+                disabled={!workflows}
+                onClick={() => setEditingRegions(regionSettings)}
+              >
+                {tr('区域管理')}
+              </Button>
+            )}
+          </div>
         </div>
         <button
           className={`people-flow__status${live && summary && !result?.error ? ' is-live' : ''}`}
@@ -407,10 +478,11 @@ export default function PeopleFlowPage() {
 
       <main className="people-flow__body">
         <LicenseBanner />
+        {regionError && <Alert className="people-flow__notice" showIcon type="warning" message={tr('区域配置读取失败，请刷新重试')} />}
         {workflowError || result?.error ? (
           <Alert className="people-flow__notice" showIcon type="warning" message={workflowError ? tr('客流编排列表读取失败') : summary ? tr('客流更新失败，正在显示上次数据') : tr('客流统计加载失败')} />
-        ) : workflows && !selected.length ? (
-          <Alert className="people-flow__notice" showIcon type="info" message={workflows.length ? tr('请选择要纳入统计的编排') : tr('暂无客流编排，请先在编排中配置双向客流计数线')} action={workflows.length ? undefined : <Link to="/workflows">{tr('进入算法编排')}</Link>} />
+        ) : filtersReady && !selected.length ? (
+          <Alert className="people-flow__notice" showIcon type="info" message={emptySelectionMessage()} action={workflows?.length ? undefined : <Link to="/workflows">{tr('进入算法编排')}</Link>} />
         ) : null}
 
         <div className="people-flow__metrics" aria-busy={loading}>
@@ -466,6 +538,14 @@ export default function PeopleFlowPage() {
           </section>
         </div>
       </main>
+      {editingRegions && workflows && (
+        <FlowRegionsModal
+          settings={editingRegions}
+          workflows={workflows}
+          onCancel={() => setEditingRegions(undefined)}
+          onSave={saveRegions}
+        />
+      )}
     </div>
   );
 }

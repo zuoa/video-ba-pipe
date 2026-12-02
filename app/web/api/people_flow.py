@@ -1,6 +1,10 @@
 """Authenticated cross-workflow people flow dashboard."""
 
 from datetime import date, datetime, time, timedelta, timezone
+from hashlib import sha256
+import json
+import re
+from uuid import uuid4
 
 from flask import Blueprint, Response, jsonify, request, send_file
 
@@ -32,7 +36,9 @@ people_flow_bp = Blueprint('people_flow', __name__, url_prefix='/api/people-flow
 # The dashboard uses the reporting day shared by the deployed video boxes.
 REPORT_TIMEZONE = timezone(timedelta(hours=8))
 PEOPLE_FLOW_TITLE_SETTING_KEY = 'people_flow_title'
+PEOPLE_FLOW_REGIONS_SETTING_KEY = 'people_flow_regions'
 MAX_TITLE_LENGTH = 60
+MAX_REGION_NAME_LENGTH = 60
 
 
 def _visible_workflows():
@@ -117,10 +123,7 @@ def update_settings():
     })
 
 
-@people_flow_bp.get('/workflows')
-@require_auth
-def list_counting_workflows():
-    workflows = _visible_workflows().order_by(Workflow.name, Workflow.id)
+def _counting_workflows(workflows):
     database = Workflow._meta.database
     for model, field in ((PeopleCrossingHourly, PeopleCrossingHourly.id),
                          (PeopleCrossingEvent, PeopleCrossingEvent.event_id)):
@@ -137,6 +140,130 @@ def list_counting_workflows():
             if not any(config.get('counting_gates') for config in configs.values()):
                 continue
         counting_workflows.append(workflow)
+    return counting_workflows
+
+
+def _saved_regions_value():
+    database = SystemSetting._meta.database
+    if not database.table_exists(SystemSetting._meta.table_name):
+        return None
+    record = SystemSetting.get_or_none(SystemSetting.key == PEOPLE_FLOW_REGIONS_SETTING_KEY)
+    return record.value if record is not None else None
+
+
+def _regions_version(value):
+    return sha256((value or '').encode('utf-8')).hexdigest()
+
+
+def _region_settings(regions, version, configured):
+    return jsonify({
+        'regions': regions,
+        'version': version,
+        'configured': configured,
+        'can_edit': is_admin_user(),
+    })
+
+
+@people_flow_bp.get('/regions')
+@require_auth
+def get_regions():
+    value = _saved_regions_value()
+    stored = json.loads(value) if value else {'regions': [], 'workflow_refs': {}}
+    workflow_refs = stored['workflow_refs']
+    visible_ids = set()
+    if workflow_refs:
+        stored_ids = [int(id_) for id_ in workflow_refs]
+        workflows = _counting_workflows(_visible_workflows().where(Workflow.id.in_(stored_ids)))
+        for workflow in workflows:
+            # SQLite can reuse the numeric ID of a deleted workflow.
+            if workflow_refs[str(workflow.id)] in (workflow.portable_id, f'created:{workflow.created_at}'):
+                visible_ids.add(workflow.id)
+
+    admin = is_admin_user()
+    visible_regions = []
+    for region in stored['regions']:
+        ids = [id_ for id_ in region['workflow_ids'] if id_ in visible_ids]
+        if ids or admin:
+            visible_regions.append({**region, 'workflow_ids': ids})
+    return _region_settings(visible_regions, _regions_version(value), bool(stored['regions']))
+
+
+@people_flow_bp.put('/regions')
+@require_auth
+@require_admin
+def update_regions():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get('regions'), list):
+        return jsonify({'error': '请提供有效的区域配置'}), 400
+
+    previous = _saved_regions_value()
+    conflict = (jsonify({'error': '区域配置已更新，请刷新页面后重试'}), 409)
+    if payload.get('version') != _regions_version(previous):
+        return conflict
+
+    regions = []
+    region_ids = set()
+    names = set()
+    workflow_ids = set()
+    for region in payload['regions']:
+        if not isinstance(region, dict):
+            return jsonify({'error': '请提供有效的区域配置'}), 400
+        id_ = region.get('id')
+        if id_ is None:
+            id_ = uuid4().hex
+        if not isinstance(id_, str) or not re.fullmatch(r'[0-9a-f]{32}', id_) or id_ in region_ids:
+            return jsonify({'error': '请提供有效的区域配置'}), 400
+        raw_name = region.get('name')
+        name = ' '.join(raw_name.split()) if isinstance(raw_name, str) else ''
+        if not 0 < len(name) <= MAX_REGION_NAME_LENGTH:
+            return jsonify({'error': '区域名称须为 1 至 60 个字符'}), 400
+        if name.casefold() in names:
+            return jsonify({'error': '区域名称不能重复'}), 400
+        ids = region.get('workflow_ids')
+        if not isinstance(ids, list) or any(type(value) is not int or not 0 < value <= 2147483647 for value in ids):
+            return jsonify({'error': '请选择有效的客流编排'}), 400
+        region_ids.add(id_)
+        names.add(name.casefold())
+        workflow_ids.update(ids)
+        regions.append({'id': id_, 'name': name, 'workflow_ids': list(dict.fromkeys(ids))})
+
+    workflow_refs = {}
+    if workflow_ids:
+        available = _counting_workflows(_visible_workflows().where(Workflow.id.in_(workflow_ids)))
+        workflow_refs = {
+            workflow.id: workflow.portable_id or f'created:{workflow.created_at}'
+            for workflow in available
+        }
+        if workflow_refs.keys() != workflow_ids:
+            return jsonify({'error': '部分客流编排已不可用，请刷新页面后重试'}), 400
+
+    value = json.dumps({'regions': regions, 'workflow_refs': workflow_refs}, ensure_ascii=False)
+    now = datetime.now()
+    updated_by = current_username('admin') or 'admin'
+    updated = SystemSetting.insert(
+        key=PEOPLE_FLOW_REGIONS_SETTING_KEY,
+        value=value,
+        description='客流监测区域与编排',
+        updated_at=now,
+        updated_by=updated_by,
+    ).on_conflict(
+        conflict_target=[SystemSetting.key],
+        where=(SystemSetting.value == previous),
+        update={
+            SystemSetting.value: value,
+            SystemSetting.updated_at: now,
+            SystemSetting.updated_by: updated_by,
+        },
+    ).as_rowcount().execute()
+    if not updated:
+        return conflict
+    return _region_settings(regions, _regions_version(value), bool(regions))
+
+
+@people_flow_bp.get('/workflows')
+@require_auth
+def list_counting_workflows():
+    counting_workflows = _counting_workflows(_visible_workflows().order_by(Workflow.name, Workflow.id))
 
     source_ids = {workflow.video_source_id for workflow in counting_workflows} - {None}
     sources = {}

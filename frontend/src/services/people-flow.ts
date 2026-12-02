@@ -26,6 +26,21 @@ export interface FlowSettings {
   can_edit: boolean;
 }
 
+export interface FlowRegion {
+  id: string;
+  name: string;
+  workflow_ids: number[];
+}
+
+export interface FlowRegionSettings {
+  regions: FlowRegion[];
+  version: string;
+  configured: boolean;
+  can_edit: boolean;
+}
+
+export type FlowRegionDraft = Omit<FlowRegion, 'id'> & { id?: string };
+
 export type FlowDirection = 'in' | 'out';
 export type FlowDirectionFilter = 'all' | FlowDirection;
 
@@ -60,6 +75,17 @@ export function updateFlowSettings(title: string) {
   return request<FlowSettings>('/api/people-flow/settings', {
     method: 'PUT',
     data: { title },
+  });
+}
+
+export function getFlowRegions(signal: AbortSignal) {
+  return request<FlowRegionSettings>('/api/people-flow/regions', { signal });
+}
+
+export function updateFlowRegions(regions: FlowRegionDraft[], version: string) {
+  return request<FlowRegionSettings>('/api/people-flow/regions', {
+    method: 'PUT',
+    data: { regions, version },
   });
 }
 

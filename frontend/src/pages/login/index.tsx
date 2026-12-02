@@ -7,7 +7,7 @@ import {
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import { Form, Input, message } from 'antd';
-import { history, useIntl } from '@umijs/max';
+import { history, useIntl, useModel } from '@umijs/max';
 import { useState } from 'react';
 import Button from '@/components/common/AppButton';
 import { SYSTEM_NAME_EN, SYSTEM_NAME_ZH } from '@/constants/branding';
@@ -18,6 +18,7 @@ import './index.css';
 
 export default function Login() {
   const intl = useIntl();
+  const { setInitialState } = useModel('@@initialState');
   const t = (id: string) => intl.formatMessage({ id });
   const [loading, setLoading] = useState(false);
 
@@ -38,6 +39,7 @@ export default function Login() {
       if (data.success) {
         localStorage.setItem('token', data.token);
         localStorage.setItem('user', JSON.stringify(data.user));
+        await setInitialState((state) => ({ ...state, currentUser: data.user }));
         resetSessionExpiredGuard();
         message.success(t('app.loginSuccess'));
         history.replace(resolvePostLoginPath());

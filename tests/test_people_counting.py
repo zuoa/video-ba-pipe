@@ -733,6 +733,62 @@ def test_people_flow_settings_title_permissions_and_persistence(tmp_path):
         assert cleared.json == {'title': '', 'can_edit': True}
 
 
+def test_people_flow_regions_persist_and_respect_workflow_scope(tmp_path):
+    models = [User, VideoSource, Workflow, Algorithm, SystemSetting]
+    database = SqliteDatabase(tmp_path / 'regions.db')
+    now = datetime.now()
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        admin = User.create(username='admin', role='admin', password_hash='unused', created_at=now)
+        member = User.create(username='member', role='user', password_hash='unused', created_at=now)
+        workflow_data = json.dumps({'nodes': [{'id': 'counter', 'type': 'algorithm', 'config': CONFIG}]})
+        common = {'created_at': now, 'updated_at': now}
+        north = Workflow.create(name='北门', workflow_data=workflow_data, created_by=member.username, **common)
+        ignored = Workflow.create(name='无客流计数', **common)
+        south = Workflow.create(name='南门', workflow_data=workflow_data, created_by=admin.username, **common)
+
+        app = Flask(__name__)
+        app.register_blueprint(people_flow.people_flow_bp)
+        client = app.test_client()
+        admin_headers = {'Authorization': f'Bearer {generate_token(admin.id, admin.username, admin.role)}'}
+        member_headers = {'Authorization': f'Bearer {generate_token(member.id, member.username, member.role)}'}
+        path = '/api/people-flow/regions'
+
+        assert client.get(path).status_code == 401
+        initial = client.get(path, headers=admin_headers).json
+        assert initial['regions'] == [] and initial['configured'] is False
+        payload = {'version': initial['version'], 'regions': [
+            {'name': '  区域一 ', 'workflow_ids': [north.id, north.id, south.id]},
+            {'name': '区域二', 'workflow_ids': [south.id]},
+        ]}
+        assert client.put(path, headers=member_headers, json=payload).status_code == 403
+        invalid = {**payload, 'regions': [{'name': '无效关联', 'workflow_ids': [ignored.id]}]}
+        assert client.put(path, headers=admin_headers, json=invalid).status_code == 400
+
+        saved = client.put(path, headers=admin_headers, json=payload)
+        assert saved.status_code == 200
+        first, second = saved.json['regions']
+        assert first == {'id': first['id'], 'name': '区域一', 'workflow_ids': [north.id, south.id]}
+        assert client.get(path, headers=admin_headers).json == saved.json
+        assert client.put(path, headers=admin_headers, json=payload).status_code == 409
+        scoped = client.get(path, headers=member_headers).json
+        assert scoped['configured'] is True and scoped['can_edit'] is False
+        assert scoped['regions'] == [{**first, 'workflow_ids': [north.id]}]
+
+        south.delete_instance()
+        replacement = Workflow.create(name='西门', workflow_data=workflow_data, **common)
+        assert replacement.id == south.id
+        updated = client.get(path, headers=admin_headers).json
+        assert updated['regions'] == [{**first, 'workflow_ids': [north.id]}, {**second, 'workflow_ids': []}]
+
+        renamed = {**updated['regions'][0], 'name': '大厅'}
+        edited = client.put(path, headers=admin_headers, json={'version': updated['version'], 'regions': [renamed]})
+        assert edited.status_code == 200
+        assert edited.json['regions'] == [renamed]
+        cleared = client.put(path, headers=admin_headers, json={'version': edited.json['version'], 'regions': []})
+        assert cleared.status_code == 200 and cleared.json['configured'] is False
+
+
 def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
     crop_dir = tmp_path / 'crops'
     monkeypatch.setattr('app.config.PEOPLE_CROSSING_CROP_PATH', str(crop_dir))

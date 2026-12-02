@@ -340,7 +340,7 @@ export default function FlowPhotoWall({
       {!ids ? (
         <div className="people-flow__wall-empty">
           <CameraOutlined aria-hidden="true" />
-          <span>{tr('选择编排查看客流记录')}</span>
+          <span>{tr('暂无客流记录')}</span>
         </div>
       ) : loading ? (
         <div className="people-flow__wall-grid" aria-label={tr('正在加载客流记录')}>
