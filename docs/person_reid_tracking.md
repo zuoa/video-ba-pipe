@@ -29,6 +29,10 @@ ONNX 制品来自固定版本的 Hugging Face 仓库，可通过 `HF_USE_MIRROR`
 
 两个 OSNet RKNN 制品均使用 batch 1、NHWC 输入，标准化由应用执行。默认 OSNet 的 ONNX 制品仍固定为 batch 16，推理器会补齐较短批次。可在 Linux 编译主机用 `PYTHONPATH=. python scripts/export_reid_rknn.py <原始 ONNX> <输出 RKNN>` 重新编译。
 
+OSNet-AIN 的 RK3588 制品调整了首层 ReLU 和 MaxPool 的顺序，以避开 RKNN-Toolkit2 2.3.2 的融合路径产生的无限值。更新镜像后，在推荐模型卡片点击“重试试运行”，系统会在原模型包内按目录中的 SHA-256 替换旧制品并重新检查。
+
+导出脚本也可将推荐目录中的 CLIP-ReID ONNX 编译为 RK3588 FP16 制品，用于板端评估。本次 148 张真人裁剪的真机对照中，CLIP-ReID 的 Top-1 一致率为 97.97%，低于 99% 验收线，RK 推荐目录保留“当前芯片无可用 RKNN 制品”状态。使用 Toolkit2 2.3.2 的编译环境应保留 `pkg_resources`，例如安装 `setuptools==80.9.0`。
+
 自定义 Hugging Face 下载需填写固定 revision 和 SHA-256。服务端可通过 `REID_MODEL_CATALOG_PATH` 为自定义导入 API 提供目录。下载完成后可在卡片上点击“检查模型”。同一模型包如需补充制品，点击“添加设备版本”，并使用同源权重及相同的输入、输出和预处理。
 
 建议从 `OSNet-x0.25 / 256×128 / 512D` 开始做便携性验证，但第三方权重必须先完成许可证审核。ONNX 为参考输出；FP16 制品与参考 embedding 的余弦一致度应不低于 0.995，RKNN INT8 不低于 0.98，黄金集 Top-1 排名一致率不低于 99%。

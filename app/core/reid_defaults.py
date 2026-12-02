@@ -57,8 +57,8 @@ ADDITIONAL_REID_MODELS = (
         }, {
             **_RK3588_FP16,
             'filename': 'osnet_ain_x1_0_msmt17_rk3588_fp16.rknn',
-            'file_size': 7816628,
-            'sha256': '1bdd6e058d1b298db50d39851ae3be0614fa7b8977362721e5605ab66040df2b',
+            'file_size': 7823476,
+            'sha256': '1c5d780e2deee7274000e6b45438ad0ef2301f7db67e6b27f68a27be72eabf2d',
         },),
     },
     {

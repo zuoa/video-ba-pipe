@@ -522,6 +522,25 @@ def test_recommended_catalog_installs_only_native_artifacts_on_rockchip(reid_api
     assert ReIdModelArtifact.get().validation_status == 'passed'
     assert install('generalization').status_code == 200
 
+    # A failed artifact from an older image is replaced under the same bundle.
+    artifact = ReIdModelArtifact.get()
+    old_path = artifact.file_path
+    old_bytes = b'previous RKNN artifact'
+    with open(old_path, 'wb') as handle:
+        handle.write(old_bytes)
+    artifact.artifact_sha256 = hashlib.sha256(old_bytes).hexdigest()
+    artifact.validation_status = 'failed'
+    artifact.save()
+
+    retry = install('generalization')
+    assert retry.status_code == 202
+    reid._run_import(retry.get_json()['job']['id'])
+    updated = ReIdModelArtifact.get_by_id(artifact.id)
+    assert updated.bundle_id == artifact.bundle_id
+    assert updated.artifact_sha256 != artifact.artifact_sha256
+    assert updated.file_path != old_path
+    assert updated.validation_status == 'passed'
+
 
 def test_validate_persists_artifact_status_and_artifact_crud(reid_api, monkeypatch):
     client, headers = reid_api

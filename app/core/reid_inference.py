@@ -72,13 +72,14 @@ def _parse_input_size(value: Any) -> Tuple[int, int]:
 
 def _l2_normalize(value: np.ndarray) -> np.ndarray:
     vector = np.asarray(value, dtype=np.float32).reshape(-1)
-    norm = float(np.linalg.norm(vector))
-    if not np.isfinite(norm) or norm <= 1e-12:
-        raise ReIdInferenceError('ReID 模型输出了无效特征')
-    result = vector / norm
-    if not np.all(np.isfinite(result)):
+    if not np.all(np.isfinite(vector)):
         raise ReIdInferenceError('ReID 模型输出包含 NaN/Inf')
-    return result
+    norm = float(np.linalg.norm(vector))
+    if not np.isfinite(norm):
+        raise ReIdInferenceError('ReID 模型输出特征的 L2 范数溢出')
+    if norm <= 1e-12:
+        raise ReIdInferenceError('ReID 模型输出特征的 L2 范数接近零')
+    return vector / norm
 
 
 def rockchip_reid_soc(capabilities: Dict[str, Any]) -> Optional[str]:
