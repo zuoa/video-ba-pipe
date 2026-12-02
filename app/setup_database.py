@@ -555,6 +555,8 @@ def _ensure_people_counting_schema():
     event_table = PeopleCrossingEvent._meta.table_name
     if db.table_exists(event_table):
         _ensure_nullable_text_column(event_table, 'crop_path', 255)
+        _ensure_nullable_text_column(event_table, 'frame_path', 255)
+        _ensure_nullable_text_column(event_table, 'crop_bbox', 128)
         indexes = db.get_indexes(event_table)
         if not any(tuple(index.columns) == ('occurred_at',) for index in indexes):
             db.execute_sql(

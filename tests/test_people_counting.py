@@ -752,9 +752,10 @@ def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
         report_day = datetime.now(people_flow.REPORT_TIMEZONE).replace(hour=0, minute=0, second=0, microsecond=0)
         ts_base = int(report_day.timestamp())
 
-        # Capture a crossing crop end-to-end via WorkflowExecutor._commit_counting_result + PeopleCrossingWriter
+        # Capture two simultaneous crossings in one frame via WorkflowExecutor._commit_counting_result + PeopleCrossingWriter
         frame_bgr = np.full((240, 320, 3), 120, dtype=np.uint8)
         frame_bgr[40:180, 100:180] = (30, 180, 220)
+        frame_bgr[30:170, 200:280] = (200, 90, 40)
         executor = WorkflowExecutor.__new__(WorkflowExecutor)
         executor.workflow_id = wf.id
         executor.video_source = SimpleNamespace(id=source.id)
@@ -765,14 +766,24 @@ def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
         try:
             counting_result = {
                 'result': {
-                    'detections': [{
-                        'box': [100, 40, 180, 180],
-                        'track_id': 7,
-                        'attributes': {'event_id': 'crop-in-1'},
-                    }],
+                    'detections': [
+                        {
+                            'box': [100, 40, 180, 180],
+                            'track_id': 7,
+                            'attributes': {'event_id': 'crop-in-1'},
+                        },
+                        {
+                            'box': [200, 30, 280, 170],
+                            'track_id': 8,
+                            'attributes': {'event_id': 'crop-in-2'},
+                        },
+                    ],
                     'metadata': {
                         'event': 'line_count',
-                        'crossing_events': [event('crop-in-1', ts_base + 60.0, 'in', '北门')],
+                        'crossing_events': [
+                            event('crop-in-1', ts_base + 60.0, 'in', '北门'),
+                            event('crop-in-2', ts_base + 60.0, 'in', '北门'),
+                        ],
                     },
                 },
             }
@@ -783,15 +794,26 @@ def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
         finally:
             assert executor._crossing_writer.stop(timeout=2.0) is True
 
-        # Add an exit event without crop and a hidden workflow event with crop
+        # Add a legacy crop-only event, an exit event without image, and a hidden workflow event
+        legacy_crop = save_crossing_crop(extract_crossing_crop(frame_bgr, [100, 40, 180, 180]), 'legacy-crop-1', ts_base + 80.0)
         hidden_crop = save_crossing_crop(extract_crossing_crop(frame_bgr, [100, 40, 180, 180]), 'hidden-crop', ts_base + 70.0)
-        persist_crossings(wf.id, source.id, 'counter', [event('nocrop-out-1', ts_base + 120.0, 'out', '南门')])
+        persist_crossings(wf.id, source.id, 'counter', [
+            {**event('legacy-crop-1', ts_base + 80.0, 'in', '西门'), 'crop_path': legacy_crop},
+            event('nocrop-out-1', ts_base + 120.0, 'out', '南门'),
+        ])
         persist_crossings(hidden.id, source.id, 'counter', [{**event('hidden-crop', ts_base + 70.0, 'in', '私密门'), 'crop_path': hidden_crop}])
 
-        row = PeopleCrossingEvent.get(PeopleCrossingEvent.event_id == 'crop-in-1')
-        assert row.crop_path is not None
-        crop_file = crop_dir / row.crop_path
-        assert crop_file.is_file()
+        row1 = PeopleCrossingEvent.get(PeopleCrossingEvent.event_id == 'crop-in-1')
+        row2 = PeopleCrossingEvent.get(PeopleCrossingEvent.event_id == 'crop-in-2')
+        assert row1.crop_path is None
+        assert row1.frame_path is not None
+        assert row2.frame_path == row1.frame_path  # Same-frame events share one archived full-frame JPEG
+        assert row1.crop_bbox is not None and row2.crop_bbox is not None
+        assert row1.crop_bbox != row2.crop_bbox
+        frame_file = crop_dir / row1.frame_path
+        legacy_crop_file = crop_dir / legacy_crop
+        assert frame_file.is_file()
+        assert legacy_crop_file.is_file()
 
         app = Flask(__name__)
         app.register_blueprint(people_flow.people_flow_bp)
@@ -805,28 +827,91 @@ def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
 
         res = client.get('/api/people-flow/events', query_string=params, headers=owner_headers)
         assert res.status_code == 200
-        assert res.json['total'] == 2
-        assert [(item['event_id'], item['direction'], item['has_crop']) for item in res.json['events']] == [
-            ('nocrop-out-1', 'out', False),
-            ('crop-in-1', 'in', True),
+        assert res.json['total'] == 4
+        assert [(item['event_id'], item['direction'], item['has_crop'], item['has_frame']) for item in res.json['events']] == [
+            ('nocrop-out-1', 'out', False, False),
+            ('legacy-crop-1', 'in', True, False),
+            ('crop-in-2', 'in', True, True),
+            ('crop-in-1', 'in', True, True),
         ]
+        ev1 = next(item for item in res.json['events'] if item['event_id'] == 'crop-in-1')
+        assert ev1['bbox'] == [0.3125, 0.16667, 0.5625, 0.75]
 
         res_in = client.get('/api/people-flow/events', query_string={**params, 'direction': 'in', 'limit': 10}, headers=owner_headers)
         assert res_in.status_code == 200
-        assert [item['event_id'] for item in res_in.json['events']] == ['crop-in-1']
+        assert [item['event_id'] for item in res_in.json['events']] == ['legacy-crop-1', 'crop-in-2', 'crop-in-1']
 
-        # Crop image serving + ownership isolation
+        # Dynamic crop slicing from full frame + full-frame serving + ownership isolation
         assert client.get('/api/people-flow/events/crop-in-1/crop').status_code == 401
+        assert client.get('/api/people-flow/events/crop-in-1/frame').status_code == 401
+
+        import cv2
         crop_resp = client.get('/api/people-flow/events/crop-in-1/crop', headers=owner_headers)
         assert crop_resp.status_code == 200
         assert crop_resp.mimetype == 'image/jpeg'
         assert crop_resp.data[:2] == b'\xff\xd8'
-        assert client.get('/api/people-flow/events/nocrop-out-1/crop', headers=owner_headers).status_code == 404
-        assert client.get('/api/people-flow/events/hidden-crop/crop', headers=owner_headers).status_code == 404
+        decoded_crop = cv2.imdecode(np.frombuffer(crop_resp.data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert decoded_crop is not None
+        assert decoded_crop.shape[1] < 320 and decoded_crop.shape[0] < 240
 
-        # Retention cleanup removes both expired DB rows and crop files
+        frame_resp = client.get('/api/people-flow/events/crop-in-1/frame', headers=owner_headers)
+        assert frame_resp.status_code == 200
+        assert frame_resp.mimetype == 'image/jpeg'
+        decoded_frame = cv2.imdecode(np.frombuffer(frame_resp.data, dtype=np.uint8), cv2.IMREAD_COLOR)
+        assert decoded_frame is not None
+        assert decoded_frame.shape[:2] == (240, 320)
+
+        # Legacy crop-only record still serves /crop and returns 404 for /frame
+        assert client.get('/api/people-flow/events/legacy-crop-1/crop', headers=owner_headers).status_code == 200
+        assert client.get('/api/people-flow/events/legacy-crop-1/frame', headers=owner_headers).status_code == 404
+
+        assert client.get('/api/people-flow/events/nocrop-out-1/crop', headers=owner_headers).status_code == 404
+        assert client.get('/api/people-flow/events/nocrop-out-1/frame', headers=owner_headers).status_code == 404
+        assert client.get('/api/people-flow/events/hidden-crop/crop', headers=owner_headers).status_code == 404
+        assert client.get('/api/people-flow/events/hidden-crop/frame', headers=owner_headers).status_code == 404
+
+        # Retention cleanup removes expired DB rows and both full-frame & legacy crop files
         removed = cleanup_expired_crossings(retention_days=1, now=ts_base + 3 * 86400.0, crop_base_dir=str(crop_dir))
-        assert removed == 3
-        assert not crop_file.exists()
+        assert removed == 5
+        assert not frame_file.exists()
+        assert not legacy_crop_file.exists()
+
+
+def test_shared_frame_preserved_until_last_referencing_event_expires(tmp_path, monkeypatch):
+    from app.core.people_counting import save_crossing_frame
+
+    crop_dir = tmp_path / 'crops'
+    monkeypatch.setattr('app.config.PEOPLE_CROSSING_CROP_PATH', str(crop_dir))
+
+    path = tmp_path / 'shared_frame.db'
+    models = [User, VideoSource, Workflow, PeopleCrossingEvent, PeopleCrossingHourly]
+    now = datetime.now()
+    database = SqliteDatabase(path)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        owner = User.create(username='owner', role='user', password_hash='unused', created_at=now)
+        source = VideoSource.create(name='Cam', source_code='cam-1', source_url='file:///unused.mp4')
+        wf = Workflow.create(name='共享大图', video_source=source, created_by=owner.username, created_at=now, updated_at=now)
+
+        frame_bgr = np.full((120, 160, 3), 90, dtype=np.uint8)
+        shared_path = save_crossing_frame(frame_bgr, 'shared-1', 10000.0, base_dir=str(crop_dir))
+        assert shared_path is not None
+        shared_file = crop_dir / shared_path
+        assert shared_file.is_file()
+
+        persist_crossings(wf.id, source.id, 'counter', [
+            {**event('old-ev', 10000.0, 'in', 'A'), 'frame_path': shared_path, 'crop_bbox': [0.1, 0.1, 0.5, 0.8]},
+            {**event('new-ev', 200000.0, 'in', 'A'), 'frame_path': shared_path, 'crop_bbox': [0.5, 0.1, 0.9, 0.8]},
+        ])
+
+        # Only old-ev expires; shared_file must remain because new-ev still references it
+        removed = cleanup_expired_crossings(retention_days=1, now=150000.0, crop_base_dir=str(crop_dir))
+        assert removed == 1
+        assert shared_file.is_file()
+
+        # Once new-ev also expires, shared_file is removed
+        removed_final = cleanup_expired_crossings(retention_days=1, now=350000.0, crop_base_dir=str(crop_dir))
+        assert removed_final == 1
+        assert not shared_file.exists()
 
 

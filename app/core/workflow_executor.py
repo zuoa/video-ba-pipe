@@ -92,10 +92,12 @@ from app.core.people_counting import (
     EVENT_LINE_COUNT,
     PeopleCrossingWriter,
     counting_input_node,
-    extract_crossing_crop,
     is_object_tracker_script,
     merge_tracker_workflow_config,
+    normalize_crossing_bbox,
     persist_crossings,
+    prepare_crossing_frame,
+    serialize_crossing_bbox,
 )
 from app.user_scripts.common.track_events import EVENT_REGION_CROSS, normalize_event
 
@@ -2057,14 +2059,25 @@ class WorkflowExecutor:
             metadata['event_count'] = len(events)
         if not events or self.test_mode:
             return
-        frame_bgr = self._extract_crossing_frame_bgr(context) if box_by_event_id else None
+        frame_bgr = self._extract_crossing_frame_bgr(context)
+        frame_ref = None
+        if frame_bgr is not None:
+            prepared_frame = prepare_crossing_frame(frame_bgr)
+            if prepared_frame is not None:
+                frame_ref = {
+                    'bgr': prepared_frame,
+                    'frame_key': events[0]['event_id'],
+                    'occurred_at': events[0].get('occurred_at'),
+                    'frame_path': None,
+                }
         queued_events = []
         for event in events:
             item = dict(event)
-            if frame_bgr is not None:
-                crop = extract_crossing_crop(frame_bgr, box_by_event_id.get(event['event_id']))
-                if crop is not None:
-                    item['_crop_bgr'] = crop
+            if frame_ref is not None:
+                item['_frame_ref'] = frame_ref
+                bbox = normalize_crossing_bbox(box_by_event_id.get(event['event_id']), frame_bgr.shape)
+                if bbox is not None:
+                    item['crop_bbox'] = serialize_crossing_bbox(bbox)
             queued_events.append(item)
         writer = self._get_crossing_writer()
         writer.enqueue(node_id, queued_events)

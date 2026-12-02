@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, time, timedelta, timezone
 
-from flask import Blueprint, jsonify, request, send_file
+from flask import Blueprint, Response, jsonify, request, send_file
 
 from app.core.database_models import (
     PeopleCrossingEvent,
@@ -13,6 +13,8 @@ from app.core.database_models import (
 )
 from app.core.people_counting import (
     list_crossing_events,
+    parse_crossing_bbox,
+    render_crossing_crop_jpeg,
     resolve_crossing_crop_path,
     summarize_people_flow,
     workflow_counting_configs,
@@ -207,29 +209,68 @@ def get_events():
     })
 
 
-@people_flow_bp.get('/events/<event_id>/crop')
-@require_auth
-def get_event_crop(event_id: str):
+def _find_visible_crossing_event(event_id: str):
     database = PeopleCrossingEvent._meta.database
     if not database.table_exists(PeopleCrossingEvent._meta.table_name):
-        return jsonify({'error': '抓拍不存在'}), 404
-
+        return None
     visible_workflows = _visible_workflows().select(Workflow.id)
-    event = (
-        PeopleCrossingEvent.select(PeopleCrossingEvent.event_id, PeopleCrossingEvent.crop_path)
+    return (
+        PeopleCrossingEvent.select(
+            PeopleCrossingEvent.event_id,
+            PeopleCrossingEvent.crop_path,
+            PeopleCrossingEvent.frame_path,
+            PeopleCrossingEvent.crop_bbox,
+        )
         .where(
             (PeopleCrossingEvent.event_id == event_id)
             & (PeopleCrossingEvent.workflow.in_(visible_workflows))
         )
         .first()
     )
-    if event is None or not event.crop_path:
+
+
+@people_flow_bp.get('/events/<event_id>/crop')
+@require_auth
+def get_event_crop(event_id: str):
+    event = _find_visible_crossing_event(event_id)
+    if event is None:
         return jsonify({'error': '抓拍不存在'}), 404
 
-    path = resolve_crossing_crop_path(event.crop_path)
-    if path is None or not path.is_file():
-        return jsonify({'error': '抓拍文件不存在'}), 404
+    if event.crop_path:
+        crop_file = resolve_crossing_crop_path(event.crop_path)
+        if crop_file is not None and crop_file.is_file():
+            response = send_file(crop_file, mimetype='image/jpeg', max_age=3600)
+            response.headers['Cache-Control'] = 'private, max-age=3600'
+            return response
 
-    response = send_file(path, mimetype='image/jpeg', max_age=3600)
+    if event.frame_path:
+        frame_file = resolve_crossing_crop_path(event.frame_path)
+        if frame_file is not None and frame_file.is_file():
+            bbox = parse_crossing_bbox(event.crop_bbox)
+            if bbox is not None:
+                payload = render_crossing_crop_jpeg(frame_file, bbox)
+                if payload:
+                    response = Response(payload, mimetype='image/jpeg')
+                    response.headers['Cache-Control'] = 'private, max-age=3600'
+                    return response
+            response = send_file(frame_file, mimetype='image/jpeg', max_age=3600)
+            response.headers['Cache-Control'] = 'private, max-age=3600'
+            return response
+
+    return jsonify({'error': '抓拍文件不存在'}), 404
+
+
+@people_flow_bp.get('/events/<event_id>/frame')
+@require_auth
+def get_event_frame(event_id: str):
+    event = _find_visible_crossing_event(event_id)
+    if event is None or not event.frame_path:
+        return jsonify({'error': '抓拍大图不存在'}), 404
+
+    frame_file = resolve_crossing_crop_path(event.frame_path)
+    if frame_file is None or not frame_file.is_file():
+        return jsonify({'error': '抓拍大图文件不存在'}), 404
+
+    response = send_file(frame_file, mimetype='image/jpeg', max_age=3600)
     response.headers['Cache-Control'] = 'private, max-age=3600'
     return response

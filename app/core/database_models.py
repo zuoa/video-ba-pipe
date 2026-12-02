@@ -263,6 +263,8 @@ class PeopleCrossingEvent(BaseModel):
     tracking_session_id = pw.CharField(max_length=32)
     track_id = pw.BigIntegerField()
     crop_path = pw.CharField(max_length=255, null=True)
+    frame_path = pw.CharField(max_length=255, null=True)
+    crop_bbox = pw.CharField(max_length=128, null=True)
 
     class Meta:
         table_name = 'people_crossing_events'

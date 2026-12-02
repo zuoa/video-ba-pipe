@@ -2,6 +2,7 @@
 
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 import math
 import os
@@ -36,6 +37,8 @@ _EVENT_DB_FIELDS = (
     "tracking_session_id",
     "track_id",
     "crop_path",
+    "frame_path",
+    "crop_bbox",
 )
 
 
@@ -44,6 +47,146 @@ def _crop_root(base_dir: Optional[str] = None) -> Path:
         return Path(base_dir)
     from app.config import PEOPLE_CROSSING_CROP_PATH
     return Path(PEOPLE_CROSSING_CROP_PATH)
+
+
+def normalize_crossing_bbox(box, frame_shape) -> Optional[List[float]]:
+    """Convert pixel [x1, y1, x2, y2] into normalized [0, 1] coordinates relative to frame_shape."""
+    if not isinstance(box, (list, tuple)) or len(box) < 4:
+        return None
+    if not frame_shape or len(frame_shape) < 2:
+        return None
+    try:
+        frame_h, frame_w = int(frame_shape[0]), int(frame_shape[1])
+        x1, y1, x2, y2 = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
+    except (TypeError, ValueError):
+        return None
+    if frame_w <= 0 or frame_h <= 0:
+        return None
+    if not all(math.isfinite(val) for val in (x1, y1, x2, y2)):
+        return None
+    left = max(0.0, min(float(frame_w), x1))
+    top = max(0.0, min(float(frame_h), y1))
+    right = max(0.0, min(float(frame_w), x2))
+    bottom = max(0.0, min(float(frame_h), y2))
+    if (right - left) < 4.0 or (bottom - top) < 4.0:
+        return None
+    return [
+        round(left / float(frame_w), 5),
+        round(top / float(frame_h), 5),
+        round(right / float(frame_w), 5),
+        round(bottom / float(frame_h), 5),
+    ]
+
+
+def parse_crossing_bbox(raw) -> Optional[List[float]]:
+    """Parse a normalized [x1, y1, x2, y2] bbox from JSON text or sequence."""
+    if raw is None:
+        return None
+    data = raw
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return None
+        try:
+            data = json.loads(text)
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(data, (list, tuple)) or len(data) < 4:
+        return None
+    try:
+        coords = [float(data[i]) for i in range(4)]
+    except (TypeError, ValueError):
+        return None
+    if not all(math.isfinite(val) for val in coords):
+        return None
+    x1 = max(0.0, min(1.0, coords[0]))
+    y1 = max(0.0, min(1.0, coords[1]))
+    x2 = max(0.0, min(1.0, coords[2]))
+    y2 = max(0.0, min(1.0, coords[3]))
+    if x2 <= x1 or y2 <= y1:
+        return None
+    return [x1, y1, x2, y2]
+
+
+def serialize_crossing_bbox(bbox) -> Optional[str]:
+    """Serialize a normalized bbox into compact JSON for database storage."""
+    parsed = parse_crossing_bbox(bbox)
+    if parsed is None:
+        return None
+    return json.dumps([round(val, 5) for val in parsed], separators=(",", ":"))
+
+
+def prepare_crossing_frame(frame_bgr, *, max_edge: int = 1280):
+    """Return a bounded BGR copy of a crossing full frame suitable for JPEG archiving."""
+    if frame_bgr is None:
+        return None
+    shape = getattr(frame_bgr, "shape", None)
+    if not shape or len(shape) != 3 or shape[0] <= 0 or shape[1] <= 0 or shape[2] < 3:
+        return None
+    frame = frame_bgr[:, :, :3]
+    frame_h, frame_w = int(shape[0]), int(shape[1])
+    longest = max(frame_h, frame_w)
+    if max_edge > 0 and longest > max_edge:
+        try:
+            import cv2
+            scale = float(max_edge) / float(longest)
+            new_w = max(1, int(round(frame_w * scale)))
+            new_h = max(1, int(round(frame_h * scale)))
+            return cv2.resize(frame, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        except Exception:
+            pass
+    return frame.copy()
+
+
+def _write_crossing_jpeg(
+    image_bgr,
+    filename: str,
+    occurred_at: Optional[float] = None,
+    *,
+    base_dir: Optional[str] = None,
+    jpeg_quality: int = 82,
+    log_label: str = "抓拍图像",
+) -> Optional[str]:
+    """Atomically encode and write a BGR image as JPEG under the crossing media root."""
+    if image_bgr is None or not filename:
+        return None
+    try:
+        import cv2
+        ok, encoded = cv2.imencode(
+            ".jpg",
+            image_bgr,
+            [int(cv2.IMWRITE_JPEG_QUALITY), max(30, min(95, int(jpeg_quality)))],
+        )
+        if not ok:
+            return None
+        payload = encoded.tobytes()
+    except Exception as exc:
+        logger.debug("编码客流穿越%s失败(%s): %s", log_label, filename, exc)
+        return None
+
+    ts = float(occurred_at) if isinstance(occurred_at, (int, float)) and math.isfinite(occurred_at) else time.time()
+    day_folder = datetime.fromtimestamp(ts, REPORT_TIMEZONE).strftime("%Y%m%d")
+    relative = Path(day_folder) / filename
+    root = _crop_root(base_dir)
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    fd, tmp_path = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1
+            handle.write(payload)
+        os.replace(tmp_path, target)
+    except Exception as exc:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        logger.warning("保存客流穿越%s失败(%s): %s", log_label, filename, exc)
+        return None
+    return relative.as_posix()
 
 
 def extract_crossing_crop(
@@ -105,8 +248,73 @@ def save_crossing_crop(
     """Atomically write a crossing crop JPEG and return its relative POSIX path."""
     if crop_bgr is None or not event_id:
         return None
+    safe_id = _SAFE_EVENT_ID_RE.sub("_", str(event_id))[:64] or "crossing"
+    return _write_crossing_jpeg(
+        crop_bgr,
+        f"{safe_id}.jpg",
+        occurred_at,
+        base_dir=base_dir,
+        jpeg_quality=jpeg_quality,
+        log_label="抓拍小图",
+    )
+
+
+def save_crossing_frame(
+    frame_bgr,
+    frame_key: str,
+    occurred_at: Optional[float] = None,
+    *,
+    base_dir: Optional[str] = None,
+    jpeg_quality: int = 82,
+) -> Optional[str]:
+    """Atomically write a crossing full-frame JPEG and return its relative POSIX path."""
+    if frame_bgr is None or not frame_key:
+        return None
+    safe_key = _SAFE_EVENT_ID_RE.sub("_", str(frame_key))[:58] or "crossing"
+    return _write_crossing_jpeg(
+        frame_bgr,
+        f"frame_{safe_key}.jpg",
+        occurred_at,
+        base_dir=base_dir,
+        jpeg_quality=jpeg_quality,
+        log_label="抓拍大图",
+    )
+
+
+def render_crossing_crop_jpeg(
+    frame_file: Path,
+    bbox,
+    *,
+    pad_x_ratio: float = 0.12,
+    pad_y_ratio: float = 0.08,
+    max_edge: int = 320,
+    jpeg_quality: int = 82,
+) -> Optional[bytes]:
+    """Slice a target thumbnail JPEG on demand from a saved full-frame image and normalized bbox."""
+    parsed = parse_crossing_bbox(bbox)
+    if parsed is None or frame_file is None or not frame_file.is_file():
+        return None
     try:
         import cv2
+        frame_bgr = cv2.imread(str(frame_file), cv2.IMREAD_COLOR)
+        if frame_bgr is None or frame_bgr.ndim != 3 or frame_bgr.shape[0] <= 0 or frame_bgr.shape[1] <= 0:
+            return None
+        frame_h, frame_w = frame_bgr.shape[:2]
+        pixel_box = [
+            parsed[0] * frame_w,
+            parsed[1] * frame_h,
+            parsed[2] * frame_w,
+            parsed[3] * frame_h,
+        ]
+        crop_bgr = extract_crossing_crop(
+            frame_bgr,
+            pixel_box,
+            pad_x_ratio=pad_x_ratio,
+            pad_y_ratio=pad_y_ratio,
+            max_edge=max_edge,
+        )
+        if crop_bgr is None:
+            return None
         ok, encoded = cv2.imencode(
             ".jpg",
             crop_bgr,
@@ -114,35 +322,10 @@ def save_crossing_crop(
         )
         if not ok:
             return None
-        payload = encoded.tobytes()
+        return encoded.tobytes()
     except Exception as exc:
-        logger.debug("编码客流穿越抓拍小图失败(event_id=%s): %s", event_id, exc)
+        logger.debug("从客流大图裁切小图失败(%s): %s", frame_file, exc)
         return None
-
-    ts = float(occurred_at) if isinstance(occurred_at, (int, float)) and math.isfinite(occurred_at) else time.time()
-    day_folder = datetime.fromtimestamp(ts, REPORT_TIMEZONE).strftime("%Y%m%d")
-    safe_id = _SAFE_EVENT_ID_RE.sub("_", str(event_id))[:64] or "crossing"
-    relative = Path(day_folder) / f"{safe_id}.jpg"
-    root = _crop_root(base_dir)
-    target = root / relative
-    target.parent.mkdir(parents=True, exist_ok=True)
-
-    fd, tmp_path = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            fd = -1
-            handle.write(payload)
-        os.replace(tmp_path, target)
-    except Exception as exc:
-        if fd >= 0:
-            os.close(fd)
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-        logger.warning("保存客流穿越抓拍小图失败(event_id=%s): %s", event_id, exc)
-        return None
-    return relative.as_posix()
 
 
 def resolve_crossing_crop_path(crop_path: Optional[str], *, base_dir: Optional[str] = None) -> Optional[Path]:
@@ -361,6 +544,11 @@ def persist_crossings(workflow_id, source_id, node_id, events) -> int:
         seen_ids.add(event_id)
         row = {field: event.get(field) for field in _EVENT_DB_FIELDS if field in event}
         row.setdefault("crop_path", None)
+        row.setdefault("frame_path", None)
+        if isinstance(row.get("crop_bbox"), (list, tuple)):
+            row["crop_bbox"] = serialize_crossing_bbox(row["crop_bbox"])
+        else:
+            row.setdefault("crop_bbox", None)
         row.update({
             "workflow": workflow_id,
             "source_id": source_id,
@@ -721,14 +909,20 @@ def list_crossing_events(
             Event.occurred_at,
             Event.track_id,
             Event.crop_path,
+            Event.frame_path,
+            Event.crop_bbox,
         )
         .where(conditions)
         .order_by(Event.occurred_at.desc(), Event.event_id.desc())
         .limit(clamped_limit)
         .dicts()
     )
-    items = [
-        {
+    items = []
+    for row in rows:
+        bbox = parse_crossing_bbox(row.get("crop_bbox"))
+        has_frame = bool(row.get("frame_path"))
+        has_crop = bool(row.get("crop_path") or has_frame)
+        items.append({
             "event_id": row["event_id"],
             "workflow_id": row["workflow"],
             "source_id": row["source_id"],
@@ -738,10 +932,10 @@ def list_crossing_events(
             "direction": row["direction"],
             "occurred_at": row["occurred_at"],
             "track_id": row["track_id"],
-            "has_crop": bool(row.get("crop_path")),
-        }
-        for row in rows
-    ]
+            "has_crop": has_crop,
+            "has_frame": has_frame,
+            "bbox": bbox,
+        })
     return items, total
 
 
@@ -799,9 +993,10 @@ def cleanup_expired_crossings(
     removed = 0
     while True:
         crop_paths: List[str] = []
+        frame_paths: List[str] = []
         with database.atomic():
             rows = list(
-                Event.select(Event.event_id, Event.crop_path)
+                Event.select(Event.event_id, Event.crop_path, Event.frame_path)
                 .where(Event.occurred_at < cutoff)
                 .limit(limit)
             )
@@ -809,10 +1004,20 @@ def cleanup_expired_crossings(
                 break
             ids = [row.event_id for row in rows]
             crop_paths = [row.crop_path for row in rows if row.crop_path]
+            frame_paths = [row.frame_path for row in rows if row.frame_path]
             deleted = Event.delete().where(Event.event_id.in_(ids)).execute()
             removed += int(deleted)
         for crop_path in crop_paths:
             remove_crossing_crop(crop_path, base_dir=crop_base_dir)
+        if frame_paths:
+            unique_frames = set(frame_paths)
+            still_referenced = {
+                row.frame_path
+                for row in Event.select(Event.frame_path)
+                .where(Event.frame_path.in_(list(unique_frames)))
+            }
+            for frame_path in unique_frames - still_referenced:
+                remove_crossing_crop(frame_path, base_dir=crop_base_dir)
         if len(ids) < limit:
             break
     _sweep_stale_crop_files(cutoff, base_dir=crop_base_dir)
@@ -830,6 +1035,7 @@ class PeopleCrossingWriter:
         source_id: int,
         *,
         max_queue_size: int = 10000,
+        max_pending_frames: int = 32,
         batch_size: int = 200,
         flush_interval: float = 0.2,
         writer_fn: Optional[Callable[[int, int, str, List[dict]], object]] = None,
@@ -838,6 +1044,7 @@ class PeopleCrossingWriter:
         self.workflow_id = int(workflow_id)
         self.source_id = int(source_id)
         self.max_queue_size = max(1, int(max_queue_size))
+        self.max_pending_frames = max(1, int(max_pending_frames))
         self.batch_size = max(1, int(batch_size))
         self.flush_interval = max(0.01, float(flush_interval))
         self._writer_fn = writer_fn or persist_crossings
@@ -845,6 +1052,7 @@ class PeopleCrossingWriter:
 
         self._cond = threading.Condition()
         self._queue: deque = deque()  # items: (node_id, event_dict)
+        self._pending_frame_refs: deque = deque()
         self._in_flight: int = 0
         self._flush_requested = False
         self._stop_requested = False
@@ -866,6 +1074,17 @@ class PeopleCrossingWriter:
         )
         self._thread.start()
 
+    def _track_frame_ref_locked(self, frame_ref: Optional[dict]) -> None:
+        if not isinstance(frame_ref, dict) or frame_ref.get("bgr") is None or frame_ref.get("_tracked"):
+            return
+        frame_ref["_tracked"] = True
+        while self._pending_frame_refs and self._pending_frame_refs[0].get("bgr") is None:
+            self._pending_frame_refs.popleft()
+        while len(self._pending_frame_refs) >= self.max_pending_frames:
+            oldest = self._pending_frame_refs.popleft()
+            oldest["bgr"] = None
+        self._pending_frame_refs.append(frame_ref)
+
     def enqueue(self, node_id: str, events: Iterable[dict]) -> int:
         items = [dict(event) for event in (events or [])]
         if not items:
@@ -880,6 +1099,7 @@ class PeopleCrossingWriter:
                 )
                 return 0
             for item in items:
+                self._track_frame_ref_locked(item.get("_frame_ref"))
                 if len(self._queue) >= self.max_queue_size:
                     self._queue.popleft()
                     self._dropped_events += 1
@@ -947,6 +1167,32 @@ class PeopleCrossingWriter:
 
     def _materialize_crops(self, node_events: List[dict]) -> None:
         for event in node_events:
+            frame_ref = event.pop("_frame_ref", None)
+            if isinstance(frame_ref, dict) and not event.get("frame_path"):
+                existing_path = frame_ref.get("frame_path")
+                if existing_path:
+                    event["frame_path"] = existing_path
+                else:
+                    frame_bgr = frame_ref.get("bgr")
+                    frame_ref["bgr"] = None
+                    if frame_bgr is not None:
+                        try:
+                            rel_path = save_crossing_frame(
+                                frame_bgr,
+                                frame_ref.get("frame_key") or event.get("event_id", ""),
+                                frame_ref.get("occurred_at") or event.get("occurred_at"),
+                            )
+                            if rel_path:
+                                frame_ref["frame_path"] = rel_path
+                                event["frame_path"] = rel_path
+                        except Exception as exc:
+                            logger.debug(
+                                "[Workflow-%s] 保存客流穿越原帧大图异常(event_id=%s): %s",
+                                self.workflow_id,
+                                event.get("event_id"),
+                                exc,
+                            )
+
             crop_bgr = event.pop("_crop_bgr", None)
             if crop_bgr is None or event.get("crop_path"):
                 continue

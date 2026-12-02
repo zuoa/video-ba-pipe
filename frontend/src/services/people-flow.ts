@@ -40,6 +40,8 @@ export interface FlowCrossingEvent {
   occurred_at: number;
   track_id: number;
   has_crop: boolean;
+  has_frame: boolean;
+  bbox?: [number, number, number, number] | null;
 }
 
 export interface FlowEventsResponse {
@@ -86,6 +88,13 @@ export function getFlowEvents(
 
 export function getFlowEventCrop(eventId: string, signal?: AbortSignal) {
   return request<Blob>(`/api/people-flow/events/${encodeURIComponent(eventId)}/crop`, {
+    responseType: 'blob',
+    signal,
+  });
+}
+
+export function getFlowEventFrame(eventId: string, signal?: AbortSignal) {
+  return request<Blob>(`/api/people-flow/events/${encodeURIComponent(eventId)}/frame`, {
     responseType: 'blob',
     signal,
   });

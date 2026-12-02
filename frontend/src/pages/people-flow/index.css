@@ -665,36 +665,102 @@
 }
 
 .people-flow__capture-detail {
+  --flow-text: #101728;
+  --flow-muted: #5b677b;
+  --flow-line: #dce6f5;
+  --flow-in: #247cff;
+  --flow-out: #20bfb0;
   display: grid;
   gap: 14px;
 }
 
+.people-flow__capture-detail .is-in {
+  --tone: var(--flow-in);
+  --tone-dark: #176be8;
+}
+
+.people-flow__capture-detail .is-out {
+  --tone: var(--flow-out);
+  --tone-dark: #0fa98d;
+}
+
 .people-flow__capture-stage {
-  display: grid;
-  min-height: 240px;
-  max-height: 55vh;
-  place-items: center;
+  position: relative;
+  display: flex;
+  min-height: 280px;
+  max-height: 62vh;
+  align-items: center;
+  justify-content: center;
   overflow: hidden;
   border: 1px solid var(--flow-line);
   border-radius: 10px;
-  background: #142031;
+  background: #101927;
 }
 
-.people-flow__capture-stage img {
+.people-flow__capture-stage > img {
   display: block;
   max-width: 100%;
-  max-height: 55vh;
-  object-fit: contain;
+  max-height: 62vh;
+  width: auto;
+  height: auto;
+}
+
+.people-flow__frame-canvas {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  max-height: 62vh;
+  line-height: 0;
+}
+
+.people-flow__frame-canvas img {
+  display: block;
+  max-width: 100%;
+  max-height: 62vh;
+  width: auto;
+  height: auto;
+}
+
+.people-flow__frame-bbox {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--tone);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--tone) 10%, transparent);
+  box-shadow: 0 0 0 1px rgb(9 18 31 / 55%), 0 2px 10px rgb(9 18 31 / 32%);
+  pointer-events: none;
+}
+
+.people-flow__frame-loading {
+  display: grid;
+  min-height: 280px;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+  color: #b7c8e0;
+  font-size: 13px;
+}
+
+.people-flow__stage-note {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  color: #edf4ff;
+  background: rgb(9 18 31 / 78%);
+  font-size: 12px;
+  line-height: 1.3;
 }
 
 .people-flow__capture-stage .people-flow__capture-placeholder {
-  min-height: 240px;
+  min-height: 280px;
   font-size: 13px;
 }
 
 .people-flow__capture-info {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px 14px;
   margin: 0;
   padding: 12px 14px;
@@ -777,6 +843,7 @@
   .people-flow__trend .people-flow__panel-head,
   .people-flow__wall .people-flow__panel-head { flex-wrap: wrap; }
   .people-flow__trend .ant-segmented { width: auto; }
+  .people-flow__capture-info { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 440px) {
