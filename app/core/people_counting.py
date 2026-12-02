@@ -1122,10 +1122,11 @@ def list_crossing_events(
     *,
     direction: Optional[str] = None,
     limit: int = 36,
+    offset: int = 0,
     only_unique: bool = False,
     visitor_id: Optional[str] = None,
 ) -> Tuple[List[dict], int]:
-    """Return recent crossing events (newest first, or chronological for visitor_id) and total count."""
+    """Return a page of crossings (newest first, or chronological for visitor_id) and the full count."""
     from app.core.database_models import (
         PeopleCrossingEvent as Event,
         PeopleFlowVisitor as Visitor,
@@ -1209,6 +1210,7 @@ def list_crossing_events(
             .where(ranked.c.rn == 1)
             .order_by(ranked.c.occurred_at.desc(), ranked.c.event_id.desc())
             .limit(clamped_limit)
+            .offset(offset)
             .dicts()
         )
     else:
@@ -1241,6 +1243,7 @@ def list_crossing_events(
             .where(conditions)
             .order_by(*order_clauses)
             .limit(clamped_limit)
+            .offset(offset)
             .dicts()
         )
 

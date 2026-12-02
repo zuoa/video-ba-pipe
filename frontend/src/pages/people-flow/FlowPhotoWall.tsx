@@ -24,7 +24,7 @@ const MAX_CACHED_CROPS = 240;
 const MAX_CACHED_FRAMES = 24;
 const TIMEZONE = 'Asia/Shanghai';
 
-function useCropCache(events: FlowCrossingEvent[]) {
+export function useCropCache(events: FlowCrossingEvent[]) {
   const cacheRef = useRef<Map<string, string>>(new Map());
   const failedRef = useRef<Set<string>>(new Set());
   const inFlightRef = useRef<Set<string>>(new Set());
@@ -71,6 +71,7 @@ function useCropCache(events: FlowCrossingEvent[]) {
           if (!active || controller.signal.aborted) return;
           if (!blob || !blob.size) {
             failedRef.current.add(id);
+            setVersion((v) => v + 1);
             continue;
           }
           const url = URL.createObjectURL(blob);
@@ -198,7 +199,7 @@ function FrameOverlay({ overlay }: { overlay: FlowFrameOverlay }) {
   );
 }
 
-function formatVisitorCode(seq?: number | null, visitorId?: string | null) {
+export function formatVisitorCode(seq?: number | null, visitorId?: string | null) {
   if (seq != null && Number.isFinite(seq) && seq > 0) {
     return `#V${String(seq).padStart(4, '0')}`;
   }
@@ -248,6 +249,61 @@ function getVisitorBadge(item: FlowCrossingEvent): {
     };
   }
   return null;
+}
+
+export function FlowCaptureCard({ item, workflow, timeLabel, cropUrl, cropFailed, onSelect, actionLabel }: {
+  item: FlowCrossingEvent;
+  workflow?: FlowWorkflow;
+  timeLabel: string;
+  cropUrl?: string;
+  cropFailed: boolean;
+  onSelect?: (event: FlowCrossingEvent) => void;
+  actionLabel?: string;
+}) {
+  const isIn = item.direction === 'in';
+  const directionLabel = isIn ? tr('进入') : tr('离开');
+  const gateLabel = item.gate_name || tr('未命名通道');
+  const visitorBadge = getVisitorBadge(item);
+  const locationTip = [
+    actionLabel,
+    gateLabel,
+    workflow?.source?.name || workflow?.name,
+    timeLabel,
+    visitorBadge?.title,
+  ].filter(Boolean).join(' · ');
+  const Tile = onSelect ? 'button' : 'article';
+
+  return (
+    <Tile
+      type={onSelect ? 'button' : undefined}
+      className={`people-flow__capture ${isIn ? 'is-in' : 'is-out'}`}
+      title={locationTip}
+      aria-label={[actionLabel, directionLabel, gateLabel, timeLabel].filter(Boolean).join(' · ')}
+      onClick={onSelect ? () => onSelect(item) : undefined}
+    >
+      {cropUrl ? (
+        <img src={cropUrl} alt={`${directionLabel} · ${gateLabel}`} loading="lazy" />
+      ) : (
+        <div className="people-flow__capture-placeholder" aria-hidden="true">
+          <UserOutlined />
+          {(!item.has_crop || cropFailed) && <span>{tr('无抓拍')}</span>}
+        </div>
+      )}
+      <span className="people-flow__capture-badge">
+        {isIn ? <ImportOutlined /> : <ExportOutlined />}
+        {directionLabel}
+      </span>
+      {visitorBadge && (
+        <span className={`people-flow__capture-visitor ${visitorBadge.tone}`} title={visitorBadge.title}>
+          {visitorBadge.label}
+        </span>
+      )}
+      <div className="people-flow__capture-meta">
+        <time>{timeLabel}</time>
+        <span>{gateLabel}</span>
+      </div>
+    </Tile>
+  );
 }
 
 function useVisitorTimeline(date: string, ids: string, visitorId: string | null | undefined) {
@@ -329,7 +385,8 @@ export default function FlowPhotoWall({
     [workflows],
   );
   const effectiveOnlyUnique = dedupEnabled && onlyUnique;
-  const requestKey = `${date}/${ids}/${direction}/${effectiveOnlyUnique ? 'uv' : 'all'}`;
+  const effectiveDirection = effectiveOnlyUnique ? 'in' : direction;
+  const requestKey = `${date}/${ids}/${effectiveDirection}/${effectiveOnlyUnique ? 'uv' : 'all'}`;
 
   const locale = getDateLocale();
   const formatTime = useMemo(
@@ -371,7 +428,7 @@ export default function FlowPhotoWall({
             date,
             workflowIds,
             {
-              direction: direction === 'all' ? undefined : direction,
+              direction: effectiveDirection === 'all' ? undefined : effectiveDirection,
               limit: WALL_LIMIT,
               onlyUnique: effectiveOnlyUnique || undefined,
             },
@@ -402,7 +459,7 @@ export default function FlowPhotoWall({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [date, direction, effectiveOnlyUnique, ids, live, requestKey, revision]);
+  }, [date, effectiveDirection, effectiveOnlyUnique, ids, live, requestKey, revision]);
 
   const current = state?.key === requestKey ? state : undefined;
   const events = current?.events ?? [];
@@ -415,7 +472,7 @@ export default function FlowPhotoWall({
   );
   const crops = useCropCache(cachedEvents);
 
-  const countLabel = !ids
+  const countLabel = !current
     ? ''
     : total > events.length
       ? trf('最新 __VAR0__ / __VAR1__', [numbers.format(events.length), numbers.format(total)])
@@ -440,11 +497,11 @@ export default function FlowPhotoWall({
               aria-label={tr('访客去重筛选')}
               className="people-flow__wall-filter"
               size="small"
-              value={onlyUnique ? 'unique' : 'all'}
+              value={effectiveOnlyUnique ? 'unique' : 'all'}
               onChange={(value) => setOnlyUnique(value === 'unique')}
               options={[
                 { label: tr('全部记录'), value: 'all' },
-                { label: tr('仅首次'), value: 'unique' },
+                { label: tr('仅看首次进入'), value: 'unique' },
               ]}
             />
           )}
@@ -452,7 +509,8 @@ export default function FlowPhotoWall({
             aria-label={tr('方向筛选')}
             className="people-flow__wall-filter"
             size="small"
-            value={direction}
+            value={effectiveDirection}
+            disabled={effectiveOnlyUnique}
             onChange={(value) => setDirection(value as FlowDirectionFilter)}
             options={[
               { label: tr('全部'), value: 'all' },
@@ -486,70 +544,29 @@ export default function FlowPhotoWall({
           <span>
             {current?.error
               ? tr('客流记录读取失败')
-              : direction === 'in'
-                ? tr('所选条件下暂无进入记录')
-                : direction === 'out'
-                  ? tr('所选条件下暂无离开记录')
-                  : tr('暂无客流记录')}
+              : effectiveOnlyUnique
+                ? tr('暂无可用的首次进入抓拍')
+                : effectiveDirection === 'in'
+                  ? tr('所选条件下暂无进入记录')
+                  : effectiveDirection === 'out'
+                    ? tr('所选条件下暂无离开记录')
+                    : tr('暂无客流记录')}
           </span>
         </div>
       ) : (
         <div className="people-flow__wall-scroll">
           <div className="people-flow__wall-grid">
-            {events.map((item) => {
-              const isIn = item.direction === 'in';
-              const directionLabel = isIn ? tr('进入') : tr('离开');
-              const timeLabel = formatTime.format(item.occurred_at * 1000);
-              const workflow = workflowMap.get(item.workflow_id);
-              const cropUrl = crops.getUrl(item.event_id);
-              const noImage = !item.has_crop || crops.isFailed(item.event_id);
-              const gateLabel = item.gate_name || tr('未命名通道');
-              const visitorBadge = getVisitorBadge(item);
-              const locationTip = [
-                gateLabel,
-                workflow?.source?.name || workflow?.name,
-                timeLabel,
-                visitorBadge?.title,
-              ]
-                .filter(Boolean)
-                .join(' · ');
-
-              return (
-                <button
-                  key={item.event_id}
-                  type="button"
-                  className={`people-flow__capture ${isIn ? 'is-in' : 'is-out'}`}
-                  title={locationTip}
-                  aria-label={`${directionLabel} · ${gateLabel} · ${timeLabel}`}
-                  onClick={() => setPreviewEvent(item)}
-                >
-                  {cropUrl ? (
-                    <img src={cropUrl} alt={`${directionLabel} · ${gateLabel}`} loading="lazy" />
-                  ) : (
-                    <div className="people-flow__capture-placeholder" aria-hidden="true">
-                      <UserOutlined />
-                      {noImage && <span>{tr('无抓拍')}</span>}
-                    </div>
-                  )}
-                  <span className="people-flow__capture-badge">
-                    {isIn ? <ImportOutlined /> : <ExportOutlined />}
-                    {directionLabel}
-                  </span>
-                  {visitorBadge && (
-                    <span
-                      className={`people-flow__capture-visitor ${visitorBadge.tone}`}
-                      title={visitorBadge.title}
-                    >
-                      {visitorBadge.label}
-                    </span>
-                  )}
-                  <div className="people-flow__capture-meta">
-                    <time>{timeLabel}</time>
-                    <span>{gateLabel}</span>
-                  </div>
-                </button>
-              );
-            })}
+            {events.map((item) => (
+              <FlowCaptureCard
+                key={item.event_id}
+                item={item}
+                workflow={workflowMap.get(item.workflow_id)}
+                timeLabel={formatTime.format(item.occurred_at * 1000)}
+                cropUrl={crops.getUrl(item.event_id)}
+                cropFailed={crops.isFailed(item.event_id)}
+                onSelect={setPreviewEvent}
+              />
+            ))}
           </div>
         </div>
       )}

@@ -584,6 +584,13 @@ def get_events():
         if limit < 1 or limit > 100:
             return jsonify({'error': '条数参数需在 1 至 100 之间'}), 400
 
+    try:
+        offset = int(request.args.get('offset', '0'))
+        if not 0 <= offset <= 2147483647:
+            raise ValueError()
+    except ValueError:
+        return jsonify({'error': '偏移量参数无效'}), 400
+
     raw_only_unique = (request.args.get('only_unique') or '').strip().lower()
     only_unique = raw_only_unique in ('1', 'true', 'yes', 'on')
     visitor_id = (request.args.get('visitor_id') or '').strip() or None
@@ -596,6 +603,7 @@ def get_events():
         end,
         direction=direction or None,
         limit=limit,
+        offset=offset,
         only_unique=only_unique,
         visitor_id=visitor_id,
     )

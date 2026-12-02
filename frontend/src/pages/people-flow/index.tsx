@@ -15,6 +15,7 @@ import {
   ImportOutlined,
   InfoCircleOutlined,
   ReloadOutlined,
+  RightOutlined,
   RiseOutlined,
   SettingOutlined,
   TeamOutlined,
@@ -39,6 +40,7 @@ import {
 import { clearAuthStorage, LOGIN_PATH } from '@/utils/auth';
 import DedupSettingsModal from './DedupSettingsModal';
 import FlowChart, { hourLabel, type FlowPoint } from './FlowChart';
+import FlowDedupGallery from './FlowDedupGallery';
 import FlowPhotoWall from './FlowPhotoWall';
 import FlowRegionsModal from './FlowRegionsModal';
 import { FlowHeatmap, GateDistribution } from './FlowReports';
@@ -125,13 +127,13 @@ function dailyMetrics(summary?: FlowSummary) {
 function FlowLegend({ mode = 'flow' }: { mode?: 'flow' | 'occupancy' | 'uv' }) {
   return <div className="people-flow__legend">
     {mode === 'uv' ? <>
-      <span><i className="people-flow__dot is-uv-bar" />{tr('新增独立访客')}</span>
-      <span><i className="people-flow__dot is-uv" />{tr('当日累计 UV')}</span>
+      <span><i className="people-flow__dot is-uv-bar" />{tr('每小时首次进入')}</span>
+      <span><i className="people-flow__dot is-uv" />{tr('当日累计去重进入')}</span>
     </> : mode === 'occupancy' ? (
       <span><i className="people-flow__dot is-occupancy" />{tr('估算在场')}</span>
     ) : <>
-      <span><i className="people-flow__dot is-in" />{tr('进入人数')}</span>
-      <span><i className="people-flow__dot is-out" />{tr('离开人数')}</span>
+      <span><i className="people-flow__dot is-in" />{tr('进入人次')}</span>
+      <span><i className="people-flow__dot is-out" />{tr('离开人次')}</span>
     </>}
   </div>;
 }
@@ -294,6 +296,8 @@ export default function PeopleFlowPage() {
   const [dedupConfig, setDedupConfig] = useState<FlowDedupConfig>();
   const [dedupRuntime, setDedupRuntime] = useState<FlowDedupRuntime>();
   const [editingDedup, setEditingDedup] = useState(false);
+  const [galleryScope, setGalleryScope] = useState<{ date: string; workflows: FlowWorkflow[] }>();
+  const galleryTrigger = useRef<HTMLButtonElement>(null);
   const [revision, setRevision] = useState(0);
   const [today, setToday] = useState(todayInReportTimezone);
   const [selectedDate, setSelectedDate] = useState<string>();
@@ -449,14 +453,17 @@ export default function PeopleFlowPage() {
     return { detail: formatChange.format((value - previous) / previous), direction: Math.sign(value - previous) };
   }
 
-  const uvCount = dedup?.unique_visitors ?? 0;
-  const repeatEntries = dedup?.repeat_entries ?? 0;
-  const dedupRateText = formatRate.format(dedup?.dedup_rate ?? 0);
-  const uvCoverageTooltip = dedup && (dedup.pending_count > 0 || dedup.low_quality_count > 0)
+  const uniqueEntries = dedup && (metrics.entered === 0 || dedup.deduped_in_count > 0)
+    ? dedup.unique_visitors
+    : undefined;
+  const dedupUnavailable = Boolean(summary && metrics.entered > 0 && uniqueEntries === undefined);
+  const coverage = dedup && metrics.entered > 0 ? formatRate.format(dedup.coverage_rate) : '—';
+  const coverageTooltip = dedup
     ? [
-        trf('已去重覆盖率 __VAR0__', [formatRate.format(dedup.coverage_rate)]),
+        trf('已纳入去重统计 __VAR0__ / __VAR1__ 进入人次', [numbers.format(dedup.deduped_in_count), numbers.format(metrics.entered)]),
         dedup.pending_count > 0 ? trf('待处理 __VAR0__ 条', [numbers.format(dedup.pending_count)]) : null,
         dedup.low_quality_count > 0 ? trf('画质不足 __VAR0__ 条', [numbers.format(dedup.low_quality_count)]) : null,
+        dedup.failed_count ? trf('处理失败 __VAR0__ 条', [numbers.format(dedup.failed_count)]) : null,
       ]
         .filter(Boolean)
         .join(' · ')
@@ -466,35 +473,37 @@ export default function PeopleFlowPage() {
     tone: string;
     icon: JSX.Element;
     title: string;
-    value: number;
+    value: number | undefined;
     unit: string;
     note: string;
     detail?: string;
     direction?: number;
     extra?: string;
-    extraTooltip?: string;
+    noteTooltip?: string;
+    onClick?: () => void;
   }> = [
-    { tone: 'is-in', icon: <ImportOutlined />, title: tr('累计进入人数'), value: metrics.entered, unit: tr('人次'),
+    { tone: 'is-in', icon: <ImportOutlined />, title: tr('原始进入人次'), value: metrics.entered, unit: tr('人次'),
       note: tr('较前一日同期'), ...comparison(metrics.entered, summary?.previous.in_count) },
-    { tone: 'is-out', icon: <ExportOutlined />, title: tr('累计离开人数'), value: metrics.exited, unit: tr('人次'),
-      note: tr('较前一日同期'), ...comparison(metrics.exited, summary?.previous.out_count) },
     ...(showDedup
       ? [
           {
             tone: 'is-uv',
             icon: <IdcardOutlined />,
-            title: tr('去重访客数'),
-            value: uvCount,
+            title: tr('去重进入人数'),
+            value: uniqueEntries,
+            onClick: uniqueEntries ? () => setGalleryScope({ date, workflows: selected }) : undefined,
             unit: tr('人'),
-            note: tr('较前一日同期'),
-            ...comparison(uvCount, dedup?.previous_unique_visitors),
-            extra: summary
-              ? trf('复访 __VAR0__ 人次 · 去重率 __VAR1__', [numbers.format(repeatEntries), dedupRateText])
-              : undefined,
-            extraTooltip: uvCoverageTooltip,
+            note: tr('去重覆盖率'),
+            detail: coverage,
+            noteTooltip: coverageTooltip,
+            extra: dedupUnavailable
+              ? tr('去重结果暂未生成')
+              : dedup && trf('重复进入 __VAR0__ 人次', [numbers.format(dedup.repeat_entries)]),
           },
         ]
       : []),
+    { tone: 'is-out', icon: <ExportOutlined />, title: tr('累计离开人数'), value: metrics.exited, unit: tr('人次'),
+      note: tr('较前一日同期'), ...comparison(metrics.exited, summary?.previous.out_count) },
     { tone: 'is-occupancy', icon: <TeamOutlined />, title: live ? tr('当前在场人数') : tr('日末在场人数'), value: metrics.occupancy, unit: tr('人'),
       note: tr('净流入估算 · 日初按 0 计'), detail: undefined, direction: undefined },
     { tone: 'is-peak', icon: <RiseOutlined />, title: tr('峰值在场人数'), value: metrics.peak, unit: tr('人'),
@@ -580,33 +589,47 @@ export default function PeopleFlowPage() {
         ) : null}
 
         <div className={`people-flow__metrics${showDedup ? ' is-five' : ''}`} aria-busy={loading}>
-          {cards.map((card) => (
-            <article key={card.title} className={`people-flow__metric ${card.tone}`}>
-              <div className="people-flow__metric-icon" aria-hidden="true">{card.icon}</div>
-              <div>
-                <h2>{card.title}</h2>
-                <div className="people-flow__metric-value"><strong>{summary ? numbers.format(card.value) : '—'}</strong><span>{card.unit}</span></div>
-                <div className="people-flow__metric-note" title={card.tone === 'is-peak' ? tr('小时估算') : undefined}>
-                  {card.note}
-                  {card.detail && <b data-direction={card.direction}>
-                    {card.direction === 1 && <ArrowUpOutlined />}
-                    {card.direction === -1 && <ArrowDownOutlined />}
-                    {card.detail}
-                  </b>}
-                </div>
-                {card.extra && (
-                  <div className="people-flow__metric-sub">
-                    <span>{card.extra}</span>
-                    {card.extraTooltip && (
-                      <Tooltip title={card.extraTooltip}>
-                        <InfoCircleOutlined className="people-flow__metric-info" />
+          {cards.map((card) => {
+            const value = summary && card.value !== undefined ? numbers.format(card.value) : '—';
+            return (
+              <article key={card.title} className={`people-flow__metric ${card.tone}`}>
+                <div className="people-flow__metric-icon" aria-hidden="true">{card.icon}</div>
+                <div>
+                  <h2>{card.title}</h2>
+                  <div className="people-flow__metric-value">
+                    {card.onClick ? (
+                      <button
+                        ref={galleryTrigger}
+                        type="button"
+                        className="people-flow__metric-drilldown"
+                        aria-haspopup="dialog"
+                        aria-label={`${tr('查看去重抓拍')} · ${value} ${card.unit}`}
+                        title={tr('查看去重抓拍')}
+                        onClick={card.onClick}
+                      >
+                        <strong>{value}</strong><RightOutlined aria-hidden="true" />
+                      </button>
+                    ) : <strong>{value}</strong>}
+                    <span>{card.unit}</span>
+                  </div>
+                  <div className="people-flow__metric-note" title={card.tone === 'is-peak' ? tr('小时估算') : undefined}>
+                    {card.note}
+                    {card.detail && <b data-direction={card.direction}>
+                      {card.direction === 1 && <ArrowUpOutlined />}
+                      {card.direction === -1 && <ArrowDownOutlined />}
+                      {card.detail}
+                    </b>}
+                    {card.noteTooltip && (
+                      <Tooltip title={card.noteTooltip} trigger={['hover', 'focus']}>
+                        <InfoCircleOutlined className="people-flow__metric-info" tabIndex={0} aria-label={card.noteTooltip} />
                       </Tooltip>
                     )}
                   </div>
-                )}
-              </div>
-            </article>
-          ))}
+                  {card.extra && <div className="people-flow__metric-sub">{card.extra}</div>}
+                </div>
+              </article>
+            );
+          })}
         </div>
 
         <div className="people-flow__analytics">
@@ -620,12 +643,16 @@ export default function PeopleFlowPage() {
                 options={[
                   { label: tr('进出客流'), value: 'flow' },
                   { label: tr('估算在场'), value: 'occupancy' },
-                  ...(showDedup ? [{ label: tr('去重访客'), value: 'uv' }] : []),
+                  ...(showDedup ? [{ label: tr('去重进入'), value: 'uv' }] : []),
                 ]}
               />
             </div>
             <FlowLegend mode={trend} />
-            <FlowChart key={`${date}/${trend}`} points={metrics.points} mode={trend} numbers={numbers} label={tr('客流变化趋势，使用方向键查看各时段')} />
+            {trend === 'uv' && dedupUnavailable ? (
+              <div className="people-flow__chart people-flow__chart-empty" role="status">{tr('去重结果暂未生成')}</div>
+            ) : (
+              <FlowChart key={`${date}/${trend}`} points={metrics.points} mode={trend} numbers={numbers} label={tr('客流变化趋势，使用方向键查看各时段')} />
+            )}
             <div className="people-flow__chart-foot">
               <InfoCircleOutlined />
               <span>
@@ -633,8 +660,8 @@ export default function PeopleFlowPage() {
                   ? tr('所选编排在这一天暂无穿越记录')
                   : trend === 'uv'
                     ? dedup?.model_name
-                      ? trf('按自然日跨点位 ReID 去重（__VAR0__），柱状为小时新增 UV，曲线为当日累计 UV', [dedup.model_name])
-                      : tr('按自然日 00:00–24:00 跨点位 ReID 去重，柱状为小时新增 UV，曲线为当日累计 UV')
+                      ? trf('按自然日对所选点位的进入记录做 ReID 去重（__VAR0__）', [dedup.model_name])
+                      : tr('按自然日对所选点位的进入记录做 ReID 去重')
                     : trend === 'occupancy'
                       ? tr('日初按 0 计，以累计净流入估算在场，最低为 0')
                       : tr('人次按计数线穿越记录累计')}
@@ -656,6 +683,16 @@ export default function PeopleFlowPage() {
           </section>
         </div>
       </main>
+      {galleryScope && (
+        <FlowDedupGallery
+          {...galleryScope}
+          numbers={numbers}
+          onClose={() => {
+            setGalleryScope(undefined);
+            galleryTrigger.current?.focus();
+          }}
+        />
+      )}
       {editingRegions && workflows && (
         <FlowRegionsModal
           settings={editingRegions}

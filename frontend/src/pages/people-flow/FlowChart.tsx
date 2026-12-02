@@ -278,8 +278,8 @@ export default function FlowChart({ points, mode, label, numbers }: {
           <strong>{hourLabel(active.hour)} – {hourLabel(active.hour + 1)}</strong>
           {uvMode ? (
             <>
-              <span><i className="people-flow__dot is-uv-bar" />{tr('新增独立访客')} <b>{numbers.format(active.new_visitors ?? 0)}</b></span>
-              <span><i className="people-flow__dot is-uv" />{tr('当日累计 UV')} <b>{numbers.format(active.cumulative_uv ?? 0)}</b></span>
+              <span><i className="people-flow__dot is-uv-bar" />{tr('首次进入')} <b>{numbers.format(active.new_visitors ?? 0)}</b></span>
+              <span><i className="people-flow__dot is-uv" />{tr('累计去重进入')} <b>{numbers.format(active.cumulative_uv ?? 0)}</b></span>
             </>
           ) : occupancy ? (
             <span><i className="people-flow__dot is-occupancy" />{tr('估算在场')} <b>{numbers.format(active.occupancy)}</b></span>

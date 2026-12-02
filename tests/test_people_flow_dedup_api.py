@@ -286,8 +286,10 @@ def test_people_flow_dedup_rest_apis_and_recompute(tmp_path, monkeypatch):
     database = SqliteDatabase(tmp_path / "api.db")
     now = datetime.now()
     today_date = datetime.now(REPORT_TIMEZONE).date()
-    day_start = int(datetime.combine(today_date, datetime.min.time(), REPORT_TIMEZONE).timestamp())
-    today_str = today_date.isoformat()
+    report_date = today_date - timedelta(days=1)
+    day_start = int(datetime.combine(report_date, datetime.min.time(), REPORT_TIMEZONE).timestamp())
+    report_day = report_date.isoformat()
+    monkeypatch.setattr("app.config.PEOPLE_CROSSING_CROP_PATH", str(tmp_path))
 
     with database.bind_ctx(ALL_MODELS), database.connection_context():
         database.create_tables(ALL_MODELS)
@@ -298,12 +300,63 @@ def test_people_flow_dedup_rest_apis_and_recompute(tmp_path, monkeypatch):
 
         w1 = Workflow.create(name="北门", workflow_data="{}", created_by=admin.username, created_at=now, updated_at=now)
         w2 = Workflow.create(name="南门", workflow_data="{}", created_by=admin.username, created_at=now, updated_at=now)
+        crop_path = _write_sharp_frame(tmp_path, f"{report_day}/e3.jpg", tag_value=11)
+        persist_crossings(w1.id, 1, "n1", [
+            {
+                "event_id": "e0", "gate_id": "g1", "gate_name": "北门", "direction": "out",
+                "occurred_at": day_start + 30, "tracking_session_id": "s1", "track_id": 1,
+            },
+            {
+                "event_id": "e1", "gate_id": "g1", "gate_name": "北门", "direction": "in",
+                "occurred_at": day_start + 60, "tracking_session_id": "s1", "track_id": 1,
+            },
+            {
+                "event_id": "e2", "gate_id": "g1", "gate_name": "北门", "direction": "in",
+                "occurred_at": day_start + 120, "tracking_session_id": "s1", "track_id": 2,
+            },
+        ])
+        persist_crossings(w2.id, 2, "n2", [
+            {
+                "event_id": "e3", "gate_id": "g2", "gate_name": "南门", "direction": "in",
+                "occurred_at": day_start + 180, "tracking_session_id": "s2", "track_id": 3,
+                "crop_path": crop_path, "frame_path": crop_path,
+            },
+        ])
 
         app = Flask(__name__)
         app.register_blueprint(people_flow.people_flow_bp)
         client = app.test_client()
         admin_headers = {"Authorization": f"Bearer {generate_token(admin.id, admin.username, admin.role)}"}
         member_headers = {"Authorization": f"Bearer {generate_token(member.id, member.username, member.role)}"}
+
+        def get_flow(endpoint, **filters):
+            response = client.get(
+                f"/api/people-flow/{endpoint}",
+                query_string=[("date", report_day), ("workflow_id", w1.id), ("workflow_id", w2.id), *filters.items()],
+                headers=admin_headers,
+            )
+            assert response.status_code == 200
+            return response.json
+
+        def raw_summary(payload):
+            return {
+                "hours": payload["hours"],
+                "previous": payload["previous"],
+                "gates": [
+                    {key: value for key, value in gate.items() if key != "unique_visitors"}
+                    for gate in payload["gates"]
+                ],
+            }
+
+        def raw_event_ids():
+            payload = get_flow("events")
+            assert payload["total"] == len(payload["events"])
+            return [event["event_id"] for event in payload["events"]]
+
+        before_dedup = get_flow("summary")
+        assert before_dedup["dedup"]["enabled"] is False
+        original_ids = raw_event_ids()
+        assert original_ids == ["e3", "e2", "e1", "e0"]
 
         # 1) Settings permissions & validation
         assert client.put("/api/people-flow/settings", json={"dedup": {"enabled": True}}, headers=member_headers).status_code == 403
@@ -355,79 +408,101 @@ def test_people_flow_dedup_rest_apis_and_recompute(tmp_path, monkeypatch):
 
         # 2) Seed processed events and verify /summary and /events?only_unique=true and /events?visitor_id=...
         v1 = PeopleFlowVisitor.create(
-            visitor_id="20261202_1111111111111111", day_key=today_str, day_start=day_start, visitor_seq=1,
-            model_contract=bundle.contract_id, first_seen_at=day_start + 60, last_seen_at=day_start + 180,
-            first_workflow_id=w1.id, first_source_id=1, last_source_id=2, first_event_id="e1",
-            crossing_count=2, in_count=2, out_count=0,
+            visitor_id="20261202_1111111111111111", day_key=report_day, day_start=day_start, visitor_seq=1,
+            model_contract=bundle.contract_id, first_seen_at=day_start + 30, last_seen_at=day_start + 180,
+            first_workflow_id=w1.id, first_source_id=1, last_source_id=2, first_event_id="e0",
+            crossing_count=3, in_count=2, out_count=1,
         )
         v2 = PeopleFlowVisitor.create(
-            visitor_id="20261202_2222222222222222", day_key=today_str, day_start=day_start, visitor_seq=2,
+            visitor_id="20261202_2222222222222222", day_key=report_day, day_start=day_start, visitor_seq=2,
             model_contract=bundle.contract_id, first_seen_at=day_start + 120, last_seen_at=day_start + 120,
             first_workflow_id=w1.id, first_source_id=1, last_source_id=1, first_event_id="e2",
             crossing_count=1, in_count=1, out_count=0,
         )
-        persist_crossings(w1.id, 1, "n1", [
-            {
-                "event_id": "e1", "gate_id": "g1", "gate_name": "北门", "direction": "in",
-                "occurred_at": day_start + 60, "tracking_session_id": "s1", "track_id": 1,
-                "visitor_id": v1.visitor_id, "dedup_status": DEDUP_STATUS_MATCHED, "dedup_similarity": 1.0,
-            },
-            {
-                "event_id": "e2", "gate_id": "g1", "gate_name": "北门", "direction": "in",
-                "occurred_at": day_start + 120, "tracking_session_id": "s1", "track_id": 2,
-                "visitor_id": v2.visitor_id, "dedup_status": DEDUP_STATUS_MATCHED, "dedup_similarity": 1.0,
-            },
-        ])
-        persist_crossings(w2.id, 2, "n2", [
-            {
-                "event_id": "e3", "gate_id": "g2", "gate_name": "南门", "direction": "in",
-                "occurred_at": day_start + 180, "tracking_session_id": "s2", "track_id": 3,
-                "visitor_id": v1.visitor_id, "dedup_status": DEDUP_STATUS_MATCHED, "dedup_similarity": 0.86,
-            },
-        ])
+        for visitor, event_ids in ((v1, ["e0", "e1", "e3"]), (v2, ["e2"])):
+            PeopleCrossingEvent.update(
+                visitor_id=visitor.visitor_id, dedup_status=DEDUP_STATUS_MATCHED,
+            ).where(PeopleCrossingEvent.event_id.in_(event_ids)).execute()
 
-        summary = client.get(
-            f"/api/people-flow/summary?date={today_str}&workflow_id={w1.id}&workflow_id={w2.id}",
-            headers=admin_headers,
-        )
-        assert summary.status_code == 200
-        assert summary.json["dedup"]["unique_visitors"] == 2
-        assert summary.json["dedup"]["repeat_entries"] == 1
-        gate_uv = {g["gate_name"]: g["unique_visitors"] for g in summary.json["gates"]}
+        summary = get_flow("summary")
+        assert raw_summary(summary) == raw_summary(before_dedup)
+        assert sum(hour["in_count"] for hour in summary["hours"]) == 3
+        assert sum(hour["out_count"] for hour in summary["hours"]) == 1
+        assert raw_event_ids() == original_ids
+        assert summary["dedup"]["unique_visitors"] == 2
+        assert summary["dedup"]["repeat_entries"] == 1
+        assert summary["dedup"]["coverage_rate"] == 1
+        assert summary["dedup"]["hours"][0] == {"start": day_start, "new_visitors": 2, "cumulative_uv": 2}
+        gate_uv = {g["gate_name"]: g["unique_visitors"] for g in summary["gates"]}
         assert gate_uv == {"北门": 2, "南门": 1}
 
-        # Events: only_unique=true returns 2 unique visitors (e1 and e2, excluding repeat e3)
-        unique_events = client.get(
-            f"/api/people-flow/events?date={today_str}&workflow_id={w1.id}&workflow_id={w2.id}&only_unique=true",
-            headers=admin_headers,
-        )
-        assert unique_events.status_code == 200
-        assert unique_events.json["total"] == 2
-        assert {ev["event_id"] for ev in unique_events.json["events"]} == {"e1", "e2"}
+        # The page requests first entries, even for a visitor whose first crossing was an exit.
+        unique_events = get_flow("events", only_unique="true", direction="in")
+        assert unique_events["total"] == 2
+        assert {ev["event_id"] for ev in unique_events["events"]} == {"e1", "e2"}
+        unique_page = get_flow("events", only_unique="true", direction="in", limit=1, offset=1)
+        assert unique_page["total"] == 2
+        assert [event["event_id"] for event in unique_page["events"]] == ["e1"]
 
         # Events: visitor_id returns chronological timeline across w1 and w2
-        timeline = client.get(
-            f"/api/people-flow/events?date={today_str}&workflow_id={w1.id}&workflow_id={w2.id}&visitor_id={v1.visitor_id}",
+        timeline = get_flow("events", visitor_id=v1.visitor_id)
+        assert [ev["event_id"] for ev in timeline["events"]] == ["e0", "e1", "e3"]
+        assert [ev["visit_seq"] for ev in timeline["events"]] == [1, 1, 2]
+        assert timeline["events"][0]["visitor_seq"] == 1
+        records_page = get_flow("events", visitor_id=v1.visitor_id, limit=1, offset=2)
+        assert records_page["total"] == 3
+        assert [event["event_id"] for event in records_page["events"]] == ["e3"]
+        assert get_flow("events", visitor_id=v1.visitor_id, offset=3)["events"] == []
+        assert client.get(
+            "/api/people-flow/events",
+            query_string={"date": report_day, "workflow_id": w1.id, "offset": -1},
             headers=admin_headers,
-        )
-        assert timeline.status_code == 200
-        assert [ev["event_id"] for ev in timeline.json["events"]] == ["e1", "e3"]
-        assert [ev["visit_seq"] for ev in timeline.json["events"]] == [1, 2]
-        assert timeline.json["events"][0]["visitor_seq"] == 1
+        ).status_code == 400
 
-        # 3) Recompute endpoint permissions, validation, and reset behavior
-        assert client.post("/api/people-flow/dedup/recompute", json={"date": today_str}, headers=member_headers).status_code == 403
+        persist_crossings(w1.id, 1, "n1", [
+            {
+                "event_id": event_id, "gate_id": "g1", "gate_name": "北门", "direction": "in",
+                "occurred_at": day_start + offset, "tracking_session_id": "s1", "track_id": offset,
+                "dedup_status": status,
+            }
+            for event_id, offset, status in [
+                ("e4", 240, DEDUP_STATUS_PENDING),
+                ("e5", 300, DEDUP_STATUS_SKIPPED_LOW_QUALITY),
+            ]
+        ])
+        partial_summary = get_flow("summary")
+        assert sum(hour["in_count"] for hour in partial_summary["hours"]) == 5
+        assert partial_summary["dedup"]["unique_visitors"] == 2
+        assert partial_summary["dedup"]["repeat_entries"] == 1
+        assert partial_summary["dedup"]["coverage_rate"] == 0.6
+        assert partial_summary["dedup"]["pending_count"] == 1
+        assert partial_summary["dedup"]["low_quality_count"] == 1
+        assert raw_event_ids() == ["e5", "e4", *original_ids]
+
+        # 3) Recompute endpoint permissions, validation, and reset behavior.
+        assert client.post(
+            "/api/people-flow/dedup/recompute", json={"date": report_day}, headers=member_headers,
+        ).status_code == 403
         future_str = (today_date + timedelta(days=1)).isoformat()
         assert client.post("/api/people-flow/dedup/recompute", json={"date": future_str}, headers=admin_headers).status_code == 400
         ancient_str = (today_date - timedelta(days=365)).isoformat()
         assert client.post("/api/people-flow/dedup/recompute", json={"date": ancient_str}, headers=admin_headers).status_code == 400
 
-        recompute = client.post("/api/people-flow/dedup/recompute", json={"date": today_str}, headers=admin_headers)
+        recompute = client.post("/api/people-flow/dedup/recompute", json={"date": report_day}, headers=admin_headers)
         assert recompute.status_code == 202
-        assert recompute.json["queued_events"] == 3
+        assert recompute.json["queued_events"] == 6
         assert PeopleFlowVisitor.select().count() == 0
         statuses = {ev.dedup_status for ev in PeopleCrossingEvent.select()}
         assert statuses == {DEDUP_STATUS_PENDING}
+        after_reset = get_flow("summary")
+        assert after_reset["dedup"]["unique_visitors"] == 0
+        assert after_reset["dedup"]["pending_count"] == 5
+        assert raw_summary(after_reset) == raw_summary(partial_summary)
+        assert raw_event_ids() == ["e5", "e4", *original_ids]
+        for media in ("crop", "frame"):
+            image = client.get(f"/api/people-flow/events/e3/{media}", headers=admin_headers)
+            assert image.status_code == 200
+            assert image.data == (tmp_path / crop_path).read_bytes()
 
 
 def test_legacy_people_crossing_events_schema_migration_is_idempotent(tmp_path, monkeypatch):

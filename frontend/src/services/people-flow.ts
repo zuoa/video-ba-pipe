@@ -202,6 +202,7 @@ export function getFlowEvents(
   options: {
     direction?: FlowDirection;
     limit?: number;
+    offset?: number;
     onlyUnique?: boolean;
     visitorId?: string;
   },
@@ -211,6 +212,7 @@ export function getFlowEvents(
   workflowIds.forEach((id) => params.append('workflow_id', String(id)));
   if (options.direction) params.set('direction', options.direction);
   if (options.limit) params.set('limit', String(options.limit));
+  if (options.offset) params.set('offset', String(options.offset));
   if (options.onlyUnique) params.set('only_unique', 'true');
   if (options.visitorId) params.set('visitor_id', options.visitorId);
   return request<FlowEventsResponse>('/api/people-flow/events', { params, signal });
