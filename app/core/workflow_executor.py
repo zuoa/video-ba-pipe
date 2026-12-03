@@ -115,6 +115,7 @@ from app.core.people_counting import (
     prepare_crossing_frame,
     serialize_crossing_bbox,
 )
+from app.user_scripts.common.result import DEFAULT_DETECTION_LABEL_TEMPLATE
 from app.user_scripts.common.track_events import EVENT_REGION_CROSS, normalize_event
 
 try:
@@ -968,17 +969,17 @@ class WorkflowExecutor:
         # 2. 旧格式: label (直接在 node_data_dict 中)
         if 'label_name' in config or 'label_color' in config:
             label_config = {
-                'name': config.get('label_name', 'Object'),
+                'name': config.get('label_name', DEFAULT_DETECTION_LABEL_TEMPLATE),
                 'color': config.get('label_color', '#FF0000')
             }
         elif 'label_name' in node_data_dict or 'label_color' in node_data_dict:
             label_config = {
-                'name': node_data_dict.get('label_name', 'Object'),
+                'name': node_data_dict.get('label_name', DEFAULT_DETECTION_LABEL_TEMPLATE),
                 'color': node_data_dict.get('label_color', '#FF0000')
             }
         else:
             label_config = node_data_dict.get('label', {
-                'name': 'Object',
+                'name': DEFAULT_DETECTION_LABEL_TEMPLATE,
                 'color': '#FF0000'
             })
 

@@ -17,6 +17,9 @@ from typing import Any, Dict, Iterable, List, Optional
 from app import logger
 
 
+DEFAULT_DETECTION_LABEL_TEMPLATE = ' {class}'
+
+
 def _normalize_detection(det: Dict[str, Any]) -> Dict[str, Any]:
     """Normalize a single detection dict to the canonical keys."""
     if not isinstance(det, dict):

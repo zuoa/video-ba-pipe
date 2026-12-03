@@ -1,4 +1,5 @@
 import { tr } from '@/i18n/tr';
+import { getDefaultAlgorithmLabel } from '@/constants/algorithm';
 import React, { useState, useEffect } from 'react';
 import { Collapse, message } from 'antd';
 import {
@@ -135,7 +136,7 @@ const ComponentSidebar: React.FC<ComponentSidebarProps> = ({ onAddNode, videoSou
                         runtime_timeout: algo.runtime_timeout || 30,
                         memory_limit_mb: algo.memory_limit_mb || 512,
                       }),
-                      label_name: algo.label_name || 'Object',
+                      label_name: algo.label_name || getDefaultAlgorithmLabel(algo.algorithm_type),
                       label_color: algo.label_color || '#FF0000',
                       window_detection: {
                         enable: algo.enable_window_check || false,

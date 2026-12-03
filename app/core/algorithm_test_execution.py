@@ -12,6 +12,7 @@ from app import logger
 from app.core.algorithm import BaseAlgorithm
 from app.core.cascade_algorithm_config import normalize_cascade_algorithm_config
 from app.core.database_models import Algorithm, FaceModelBundle, ReIdModelBundle
+from app.user_scripts.common.result import DEFAULT_DETECTION_LABEL_TEMPLATE
 
 
 class AlgorithmTestInputError(ValueError):
@@ -82,7 +83,7 @@ def _saved_algorithm_config(
         "id": algorithm.id,
         "name": algorithm.name,
         "label_name": getattr(algorithm, "label_name", None)
-        or script_config.get("label_name", "Object"),
+        or script_config.get("label_name", DEFAULT_DETECTION_LABEL_TEMPLATE),
         "label_color": getattr(algorithm, "label_color", None)
         or script_config.get("label_color", "#FF0000"),
         "interval_seconds": getattr(algorithm, "interval_seconds", None)

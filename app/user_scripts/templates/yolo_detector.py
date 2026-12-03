@@ -19,7 +19,7 @@ import numpy as np
 from ultralytics import YOLO
 from typing import Any, Dict, List
 
-from app.user_scripts.common.result import build_result
+from app.user_scripts.common.result import DEFAULT_DETECTION_LABEL_TEMPLATE, build_result
 from app.user_scripts.common.roi import apply_roi
 
 # ==================== 脚本元数据（必需） ====================
@@ -71,7 +71,7 @@ SCRIPT_METADATA = {
                 "label_name": {
                     "type": "string",
                     "label": "显示标签",
-                    "default": "Object",
+                    "default": " {class}",
                     "description": "检测框上显示的文字，支持用 {class} 代表实际识别类别",
                     "placeholder": "例如：目标-{class}"
                 },
@@ -275,7 +275,7 @@ def find_multimodel_groups(stages_results: dict, iou_threshold: float = 0.5) -> 
     通过IOU匹配，将不同模型检测到的同一目标合并为一组。
     
     Args:
-        stages_results: {model_name: {'result': YOLO_result, 'model_config': config}}
+        stages_results: {model_index: {'result': YOLO_result, 'model_config': config}}
         iou_threshold: IOU阈值，超过此值认为是同一目标
         
     Returns:
@@ -286,7 +286,7 @@ def find_multimodel_groups(stages_results: dict, iou_threshold: float = 0.5) -> 
     
     # 1. 提取所有模型的检测结果
     all_detections = []
-    for model_name, data in stages_results.items():
+    for model_index, data in stages_results.items():
         result = data['result']
         model_config = data['model_config']
         
@@ -308,7 +308,7 @@ def find_multimodel_groups(stages_results: dict, iou_threshold: float = 0.5) -> 
             ]
             
             all_detections.append({
-                'model_name': model_name,
+                'model_index': model_index,
                 'bbox': expanded_box,           # 扩展后的框（用于匹配）
                 'original_bbox': xyxy,          # 原始框（用于显示）
                 'class': int(box.cls[0]),
@@ -326,7 +326,7 @@ def find_multimodel_groups(stages_results: dict, iou_threshold: float = 0.5) -> 
         
         # 创建新组
         group = [det1]
-        models_in_group = {det1['model_name']}
+        models_in_group = {det1['model_index']}
         group_indices = {i}
         
         # 查找与此检测匹配的其他模型检测
@@ -335,14 +335,14 @@ def find_multimodel_groups(stages_results: dict, iou_threshold: float = 0.5) -> 
                 continue
             
             # 必须来自不同模型
-            if det2['model_name'] in models_in_group:
+            if det2['model_index'] in models_in_group:
                 continue
             
             # 计算与组内所有检测的IOU
             ious = [calculate_iou(det1['bbox'], det2['bbox']) for det1 in group]
             if any(iou >= iou_threshold for iou in ious):
                 group.append(det2)
-                models_in_group.add(det2['model_name'])
+                models_in_group.add(det2['model_index'])
                 group_indices.add(j)
         
         # 只有被多个模型检测到才算有效组
@@ -411,7 +411,7 @@ def init(config: dict) -> Dict[str, Any]:
                 'path': model_path
             })
             
-            logger.info(f"[YOLO多模型] 模型{idx+1}加载成功: {model_cfg.get('label_name', 'Object')}")
+            logger.info(f"[YOLO多模型] 模型{idx+1}加载成功: {model_path}")
             
         except Exception as e:
             logger.error(f"[YOLO多模型] 模型{idx+1}加载失败: {e}")
@@ -506,9 +506,12 @@ def process(frame: np.ndarray,
     stages_results = {}
     model_debug_info = []  # 用于调试：记录每个模型的检测情况
 
-    for model_info in state['models']:
+    for model_index, model_info in enumerate(state['models']):
         model = model_info['model']
         model_cfg = model_info['config']
+        model_name = model_cfg.get('label_name')
+        if not model_name or model_name == DEFAULT_DETECTION_LABEL_TEMPLATE:
+            model_name = f"Model{model_index}"
 
         try:
             conf_thresh = model_cfg.get('confidence', 0.6)
@@ -523,8 +526,8 @@ def process(frame: np.ndarray,
             )
 
             if results and len(results) > 0:
-                model_name = model_cfg.get('label_name', f"Model{len(stages_results)}")
-                stages_results[model_name] = {
+                stages_results[model_index] = {
+                    'model_name': model_name,
                     'result': results[0],
                     'model_config': model_cfg
                 }
@@ -556,7 +559,7 @@ def process(frame: np.ndarray,
         except Exception as e:
             logger.error(f"[YOLO多模型] 模型推理失败: {e}")
             model_debug_info.append({
-                'model_name': model_cfg.get('label_name', f"Model{len(stages_results)}"),
+                'model_name': model_name,
                 'model_path': model_info.get('path', 'unknown'),
                 'success': False,
                 'error': str(e)
@@ -568,8 +571,7 @@ def process(frame: np.ndarray,
     if len(stages_results) < 2:
         # 单模型：直接返回结果
         if stages_results:
-            first_model_name = list(stages_results.keys())[0]
-            first_model_data = stages_results[first_model_name]
+            first_model_data = next(iter(stages_results.values()))
             first_result = first_model_data['result']
             first_config = first_model_data['model_config']
             
@@ -579,7 +581,7 @@ def process(frame: np.ndarray,
                 class_name = first_result.names[class_id]
                 detections.append({
                     'box': (x1, y1, x2, y2),
-                    'label_name': first_config.get('label_name', 'Object'),
+                    'label_name': first_config.get('label_name') or DEFAULT_DETECTION_LABEL_TEMPLATE,
                     'label_color': first_config.get('label_color', '#FF0000'),
                     'label': class_name,
                     'class_name': class_name,
@@ -598,7 +600,7 @@ def process(frame: np.ndarray,
             'total_models': len(stages_results),
             'iou_threshold': iou_threshold,
             'detection_groups': len(detection_groups),
-            'model_names': list(stages_results.keys())
+            'model_names': [stage['model_name'] for stage in stages_results.values()]
         }
 
         # 为每个组生成一个检测结果
@@ -612,11 +614,12 @@ def process(frame: np.ndarray,
             # 构建stages信息（多阶段检测明细）
             stages_info = []
             for d in group:
-                model_config = stages_results[d['model_name']]['model_config']
+                stage = stages_results[d['model_index']]
+                model_config = stage['model_config']
                 stages_info.append({
-                    'model_name': d['model_name'],
+                    'model_name': stage['model_name'],
                     'box': tuple(d['original_bbox']),
-                    'label_name': model_config.get('label_name', 'Object'),
+                    'label_name': model_config.get('label_name') or DEFAULT_DETECTION_LABEL_TEMPLATE,
                     'label_color': model_config.get('label_color', '#00FF00'),
                     'class': d['class'],
                     'class_name': d['class_name'],
@@ -628,7 +631,7 @@ def process(frame: np.ndarray,
             
             detections.append({
                 'box': (x_min, y_min, x_max, y_max),
-                'label_name': config.get('label_name', 'Target'),
+                'label_name': config.get('label_name') or DEFAULT_DETECTION_LABEL_TEMPLATE,
                 'label_color': config.get('label_color', '#FF0000'),
                 'label': group_class_name,
                 'class_name': group_class_name,

@@ -1,4 +1,5 @@
 import { tr, trf } from '@/i18n/tr';
+import { getDefaultAlgorithmLabel } from '@/constants/algorithm';
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useParams } from 'umi';
 import { Alert, Form, Input, Select, Tabs, Space, Tag, Switch, InputNumber, Slider, Typography, List, message } from 'antd';
@@ -402,7 +403,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
           ? (nodeConfig.runtime_timeout || vlDefaultTimeout)
           : (isVlAlgorithm ? vlDefaultTimeout : (nodeConfig.runtime_timeout || 30));
         formValues.memoryLimitMb = nodeConfig.memory_limit_mb || 512;
-        formValues.labelName = nodeConfig.label_name || (isVlAlgorithm ? 'VL Result' : isOcrAlgorithm ? 'OCR Text' : 'Object');
+        formValues.labelName = nodeConfig.label_name || getDefaultAlgorithmLabel(selectedAlgorithmType);
         formValues.labelColor = nodeConfig.label_color || (isVlAlgorithm ? '#13c2c2' : isOcrAlgorithm ? '#1677ff' : '#FF0000');
         if (isOcrAlgorithm) {
           formValues.inputMode = nodeConfig.input_mode || 'frame';

@@ -72,7 +72,7 @@ SCRIPT_METADATA = {
         "label_name": {
             "type": "string",
             "label": "显示标签",
-            "default": "Object",
+            "default": " {class}",
             "description": "支持用 {class} 代表实际识别类别",
             "placeholder": "例如：目标-{class}"
         },

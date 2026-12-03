@@ -1,4 +1,5 @@
 import { getDateLocale, tr, trf } from '@/i18n/tr';
+import { getDefaultAlgorithmLabel } from '@/constants/algorithm';
 import React, { useState, useEffect, useCallback } from 'react';
 import { useNavigate, useSearchParams } from '@umijs/max';
 import {
@@ -420,7 +421,7 @@ export default function AlgorithmWizard() {
             windowSize: algorithm.window_size || 30,
             windowMode: algorithm.window_mode || 'ratio',
             windowThreshold: algorithm.window_threshold || 0.3,
-            labelName: algorithm.label_name || 'Object',
+            labelName: algorithm.label_name || getDefaultAlgorithmLabel('script'),
             labelColor: algorithm.label_color || '#FF0000',
           });
 
@@ -1843,7 +1844,7 @@ export default function AlgorithmWizard() {
                 <Form.Item
                   label={tr("标签名称")}
                   name="labelName"
-                  initialValue="Object"
+                  initialValue={getDefaultAlgorithmLabel(algorithmType)}
                   extra={<>{tr("支持")} <code>{'{class}'}</code> {tr("占位符，将替换为实际识别类别，例如：目标-")}{'{class}'}</>}
                 >
                   <Input placeholder={tr("例如：目标-{class}")} />
