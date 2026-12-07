@@ -452,12 +452,9 @@ class AlertReview(BaseModel):
     error = pw.TextField(null=True)
 
 
-class AlertDeliveryTask(BaseModel):
-    """Persistent outbox entry for at-least-once alert delivery."""
-
+class DeliveryTask(BaseModel):
+    """Shared state for persistent delivery outboxes."""
     id = pw.AutoField()
-    alert = pw.ForeignKeyField(Alert, backref='delivery_tasks', on_delete='CASCADE')
-    event_type = pw.CharField(default='alert.created')
     delivery_mode = pw.CharField(default='url')
     status = pw.CharField(default='pending')
     attempts = pw.IntegerField(default=0)
@@ -468,10 +465,27 @@ class AlertDeliveryTask(BaseModel):
     updated_at = pw.DateTimeField()
     completed_at = pw.DateTimeField(null=True)
 
+
+class AlertDeliveryTask(DeliveryTask):
+    alert = pw.ForeignKeyField(Alert, backref='delivery_tasks', on_delete='CASCADE')
+    event_type = pw.CharField(default='alert.created')
+
     class Meta:
         table_name = 'alert_delivery_tasks'
         indexes = (
             (('alert', 'event_type'), True),
+            (('status', 'next_attempt_at'), False),
+        )
+
+
+class PeopleCrossingDeliveryTask(DeliveryTask):
+    crossing = pw.ForeignKeyField(PeopleCrossingEvent, on_delete='CASCADE', backref='delivery_tasks')
+    event_type = pw.CharField()
+
+    class Meta:
+        table_name = 'people_crossing_delivery_tasks'
+        indexes = (
+            (('crossing', 'event_type'), True),
             (('status', 'next_attempt_at'), False),
         )
 

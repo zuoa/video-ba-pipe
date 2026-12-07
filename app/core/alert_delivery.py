@@ -18,6 +18,8 @@ from app.core.database_models import (
     Alert,
     AlertReview,
     AlertDeliveryTask,
+    DeliveryTask,
+    PeopleCrossingDeliveryTask,
     close_database_connection,
     db,
 )
@@ -31,6 +33,7 @@ from app.core.rabbitmq_publisher import format_alert_message
 
 logger = logging.getLogger(__name__)
 _LEASE_SECONDS = 300
+_DELIVERY_TASK_MODELS = (AlertDeliveryTask, PeopleCrossingDeliveryTask)
 
 
 def enqueue_alert_delivery(alert: Alert, *, delivery_mode: Optional[str] = None) -> Optional[AlertDeliveryTask]:
@@ -69,20 +72,21 @@ def enqueue_review_delivery(review: AlertReview) -> Optional[AlertDeliveryTask]:
 
 def get_delivery_stats() -> Dict[str, int]:
     counts = {"pending": 0, "processing": 0, "retrying": 0, "failed": 0}
-    query = (
-        AlertDeliveryTask.select(AlertDeliveryTask.status, fn.COUNT(AlertDeliveryTask.id).alias("count"))
-        .where(AlertDeliveryTask.status.in_(tuple(counts)))
-        .group_by(AlertDeliveryTask.status)
-    )
-    for row in query:
-        counts[row.status] = int(row.count)
+    for model in _DELIVERY_TASK_MODELS:
+        query = (
+            model.select(model.status, fn.COUNT(model.id).alias("count"))
+            .where(model.status.in_(tuple(counts)))
+            .group_by(model.status)
+        )
+        for row in query:
+            counts[row.status] += int(row.count)
     return counts
 
 
 def retry_failed_deliveries() -> int:
     now = datetime.now()
-    return (
-        AlertDeliveryTask.update(
+    return sum(
+        model.update(
             status="pending",
             attempts=0,
             next_attempt_at=now,
@@ -91,8 +95,9 @@ def retry_failed_deliveries() -> int:
             updated_at=now,
             completed_at=None,
         )
-        .where(AlertDeliveryTask.status == "failed")
+        .where(model.status == "failed")
         .execute()
+        for model in _DELIVERY_TASK_MODELS
     )
 
 
@@ -123,9 +128,8 @@ def _local_alert_image_path(alert: Alert) -> str:
     return full_path
 
 
-def _inline_image(config: PublicMediaConfig, alert: Alert) -> Dict[str, Any]:
-    path = _local_alert_image_path(alert)
-    with Image.open(path) as source:
+def encode_inline_image(config: PublicMediaConfig, image_source) -> Dict[str, Any]:
+    with Image.open(image_source) as source:
         image = source.convert("RGB")
         image.thumbnail((config.inline_max_edge, config.inline_max_edge), Image.Resampling.LANCZOS)
         quality = config.inline_jpeg_quality
@@ -192,7 +196,7 @@ def _created_event(task: AlertDeliveryTask, alert: Alert, config: PublicMediaCon
         inline_error_code = "no_image"
         if alert.alert_image:
             try:
-                image = _inline_image(config, alert)
+                image = encode_inline_image(config, _local_alert_image_path(alert))
                 inline_error_code = "inline_too_large"
             except (OSError, ValueError) as exc:
                 # Media failures must not suppress the alert itself. The local path may
@@ -244,7 +248,10 @@ def _media_ready_event(task: AlertDeliveryTask, alert: Alert, config: PublicMedi
     return event
 
 
-class AlertDeliveryWorker:
+class DeliveryWorker:
+    task_model: type[DeliveryTask]
+    worker_name: str
+
     def __init__(self, *, poll_interval_seconds: float = 1.0):
         self.poll_interval_seconds = poll_interval_seconds
         self._stop_event = threading.Event()
@@ -258,7 +265,7 @@ class AlertDeliveryWorker:
             self._recover_stale_tasks(force=True)
         finally:
             close_database_connection(db)
-        self._thread = threading.Thread(target=self._run, name="alert-delivery", daemon=True)
+        self._thread = threading.Thread(target=self._run, name=self.worker_name, daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
@@ -267,48 +274,50 @@ class AlertDeliveryWorker:
             self._thread.join(timeout=5)
 
     def _recover_stale_tasks(self, *, force: bool = False) -> None:
+        model = self.task_model
         now = datetime.now()
-        predicate = AlertDeliveryTask.status == "processing"
+        predicate = model.status == "processing"
         if not force:
             predicate &= (
-                AlertDeliveryTask.locked_at.is_null(True)
-                | (AlertDeliveryTask.locked_at < now - timedelta(seconds=_LEASE_SECONDS))
+                model.locked_at.is_null(True)
+                | (model.locked_at < now - timedelta(seconds=_LEASE_SECONDS))
             )
         (
-            AlertDeliveryTask.update(
+            model.update(
                 status="retrying", locked_at=None, next_attempt_at=now, updated_at=now
             )
             .where(predicate)
             .execute()
         )
 
-    def _claim_next(self) -> Optional[AlertDeliveryTask]:
+    def _claim_next(self) -> Optional[DeliveryTask]:
+        model = self.task_model
         now = datetime.now()
-        with db.atomic():
+        with model._meta.database.atomic():
             task = (
-                AlertDeliveryTask.select()
+                model.select()
                 .where(
-                    AlertDeliveryTask.status.in_(("pending", "retrying"))
-                    & (AlertDeliveryTask.next_attempt_at <= now)
+                    model.status.in_(("pending", "retrying"))
+                    & (model.next_attempt_at <= now)
                 )
-                .order_by(AlertDeliveryTask.next_attempt_at, AlertDeliveryTask.id)
+                .order_by(model.next_attempt_at, model.id)
                 .first()
             )
             if task is None:
                 return None
             updated = (
-                AlertDeliveryTask.update(status="processing", locked_at=now, updated_at=now)
+                model.update(status="processing", locked_at=now, updated_at=now)
                 .where(
-                    (AlertDeliveryTask.id == task.id)
-                    & AlertDeliveryTask.status.in_(("pending", "retrying"))
+                    (model.id == task.id)
+                    & model.status.in_(("pending", "retrying"))
                 )
                 .execute()
             )
             if not updated:
                 return None
-        return AlertDeliveryTask.get_by_id(task.id)
+        return model.get_by_id(task.id)
 
-    def _complete(self, task: AlertDeliveryTask) -> None:
+    def _complete(self, task: DeliveryTask) -> None:
         now = datetime.now()
         task.status = "succeeded"
         task.locked_at = None
@@ -317,7 +326,7 @@ class AlertDeliveryWorker:
         task.completed_at = now
         task.save()
 
-    def _fail(self, task: AlertDeliveryTask, exc: Exception, config: PublicMediaConfig) -> None:
+    def _fail(self, task: DeliveryTask, exc: Exception, config: PublicMediaConfig) -> None:
         now = datetime.now()
         attempts = task.attempts + 1
         task.attempts = attempts
@@ -327,7 +336,7 @@ class AlertDeliveryWorker:
         if attempts >= config.async_max_attempts:
             task.status = "failed"
             task.completed_at = now
-            logger.error("告警异步投递最终失败 task=%s: %s", task.id, exc)
+            logger.error("%s 异步投递最终失败 task=%s: %s", self.worker_name, task.id, exc)
         else:
             delay = min(
                 config.async_max_backoff_seconds,
@@ -335,8 +344,36 @@ class AlertDeliveryWorker:
             )
             task.status = "retrying"
             task.next_attempt_at = now + timedelta(seconds=delay)
-            logger.warning("告警异步投递待重试 task=%s attempt=%s: %s", task.id, attempts, exc)
+            logger.warning("%s 异步投递待重试 task=%s attempt=%s: %s", self.worker_name, task.id, attempts, exc)
         task.save()
+
+    def run_once(self) -> bool:
+        self._recover_stale_tasks()
+        task = self._claim_next()
+        if task is None:
+            return False
+        try:
+            self._process(task)
+            self._complete(task)
+        except Exception as exc:
+            self._fail(task, exc, get_public_media_config())
+        return True
+
+    def _run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                if self.run_once():
+                    continue
+            except Exception as exc:  # pragma: no cover - defensive worker boundary
+                logger.exception("%s 异步投递 worker 异常: %s", self.worker_name, exc)
+            finally:
+                close_database_connection(db)
+            self._stop_event.wait(self.poll_interval_seconds)
+
+
+class AlertDeliveryWorker(DeliveryWorker):
+    task_model = AlertDeliveryTask
+    worker_name = "alert-delivery"
 
     def _process(self, task: AlertDeliveryTask) -> None:
         alert = Alert.get_by_id(task.alert_id)
@@ -377,31 +414,6 @@ class AlertDeliveryWorker:
             _publish_or_raise(event)
         else:
             raise ValueError(f"不支持的投递事件类型: {task.event_type}")
-        self._complete(task)
-
-    def run_once(self) -> bool:
-        # Recover tasks stranded by database errors without requiring a process restart.
-        # A lease prevents another healthy worker from having its active task stolen.
-        self._recover_stale_tasks()
-        task = self._claim_next()
-        if task is None:
-            return False
-        try:
-            self._process(task)
-        except Exception as exc:
-            self._fail(task, exc, get_public_media_config())
-        return True
-
-    def _run(self) -> None:
-        while not self._stop_event.is_set():
-            try:
-                if self.run_once():
-                    continue
-            except Exception as exc:  # pragma: no cover - defensive worker boundary
-                logger.exception("告警异步投递 worker 异常: %s", exc)
-            finally:
-                close_database_connection(db)
-            self._stop_event.wait(self.poll_interval_seconds)
 
 
 alert_delivery_worker = AlertDeliveryWorker()

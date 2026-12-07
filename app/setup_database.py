@@ -13,7 +13,7 @@ from app.core.database_models import (
     SystemSetting, ExternalApi, FaceModelBundle, FaceModelArtifact, FaceGallery,
     FacePerson, FaceGalleryMembership, FaceTemplate, FaceEvent, FaceImportJob,
     ReIdModelBundle, ReIdModelArtifact, ReIdModelImportJob,
-    PeopleCrossingEvent, PeopleCrossingHourly,
+    PeopleCrossingEvent, PeopleCrossingDeliveryTask, PeopleCrossingHourly,
     PeopleFlowVisitor, PeopleFlowVisitorEmbedding, PeopleFlowVisitorWorkflowDaily,
 )
 
@@ -51,6 +51,7 @@ _DATABASE_MODELS = (
     FaceImportJob,
     Workflow,
     PeopleCrossingEvent,
+    PeopleCrossingDeliveryTask,
     PeopleCrossingHourly,
     PeopleFlowVisitor,
     PeopleFlowVisitorEmbedding,

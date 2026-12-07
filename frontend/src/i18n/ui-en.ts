@@ -912,6 +912,8 @@ export const uiEnglish: Record<string, string> = {
   "启用告警抑制": "Enable alert suppression",
   "启用时间窗口检测": "Enable time window detection",
   "启用消息投递": "Enable message delivery",
+  "投递客流穿越事件": "Publish people crossings",
+  "逐条投递进出记录。抓拍图使用告警媒体设置。": "Publish each entry and exit. Snapshots use the alert media settings.",
   "启用窗口检测": "Enable window detection",
   "启用轮转检测": "Enable rotation detection",
   "启用通知时必须填写 Webhook": "Webhook is required when enabling notifications",

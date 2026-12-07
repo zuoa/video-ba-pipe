@@ -2128,7 +2128,9 @@ class WorkflowExecutor:
             writer = PeopleCrossingWriter(
                 self.workflow_id,
                 self.video_source.id,
-                writer_fn=lambda wf_id, src_id, nid, evs: persist_crossings(wf_id, src_id, nid, evs),
+                writer_fn=lambda wf_id, src_id, nid, evs: persist_crossings(
+                    wf_id, src_id, nid, evs, queue_mqtt_delivery=True,
+                ),
             )
             self._crossing_writer = writer
         return writer

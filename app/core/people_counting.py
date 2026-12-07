@@ -360,6 +360,16 @@ def resolve_crossing_crop_path(crop_path: Optional[str], *, base_dir: Optional[s
     return candidate
 
 
+def find_crossing_snapshot(event) -> Tuple[Optional[Path], Optional[List[float]]]:
+    crop = resolve_crossing_crop_path(event.crop_path)
+    if crop is not None and crop.is_file():
+        return crop, None
+    frame = resolve_crossing_crop_path(event.frame_path)
+    if frame is not None and frame.is_file():
+        return frame, parse_crossing_bbox(event.crop_bbox)
+    return None, None
+
+
 def remove_crossing_crop(crop_path: Optional[str], *, base_dir: Optional[str] = None) -> bool:
     """Best-effort delete of a crossing crop and its empty parent date directory."""
     if not crop_path:
@@ -556,7 +566,7 @@ def _upsert_hourly_deltas(Hourly, workflow_id, source_id, node_id, inserted_rows
         ).execute()
 
 
-def persist_crossings(workflow_id, source_id, node_id, events) -> int:
+def persist_crossings(workflow_id, source_id, node_id, events, *, queue_mqtt_delivery=False) -> int:
     """Persist crossing detail rows idempotently and roll newly inserted rows into hourly buckets."""
     from app.core.database_models import PeopleCrossingEvent as Event
     from app.core.database_models import PeopleCrossingHourly as Hourly
@@ -629,6 +639,11 @@ def persist_crossings(workflow_id, source_id, node_id, events) -> int:
 
         if has_hourly and inserted_rows:
             _upsert_hourly_deltas(Hourly, workflow_id, source_id, node_id, inserted_rows)
+
+        if queue_mqtt_delivery and inserted_rows:
+            from app.core.people_flow_delivery import enqueue_crossing_deliveries
+
+            enqueue_crossing_deliveries([row["event_id"] for row in inserted_rows])
 
     return len(inserted_rows)
 

@@ -1008,6 +1008,7 @@ export interface MqttConfig {
   connection_timeout_seconds: number;
   publish_timeout_seconds: number;
   keepalive_seconds: number;
+  publish_people_flow: boolean;
 }
 
 export interface HttpCustomHeader {

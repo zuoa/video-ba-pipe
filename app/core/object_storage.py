@@ -6,7 +6,7 @@ import io
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import BinaryIO, Optional
 
 try:
     import boto3
@@ -61,14 +61,18 @@ def upload_alert_image(
     local_path: str,
     object_key: str,
 ) -> UploadedObject:
-    client = _client(config)
     with open(local_path, "rb") as image_file:
-        client.upload_fileobj(
-            image_file,
-            config.object_storage_bucket,
-            object_key,
-            ExtraArgs={"ContentType": "image/jpeg"},
-        )
+        return upload_jpeg(config, image_file, object_key=object_key)
+
+
+def upload_jpeg(config: PublicMediaConfig, image_file: BinaryIO, *, object_key: str) -> UploadedObject:
+    client = _client(config)
+    client.upload_fileobj(
+        image_file,
+        config.object_storage_bucket,
+        object_key,
+        ExtraArgs={"ContentType": "image/jpeg"},
+    )
     ttl_seconds = config.object_storage_presigned_url_ttl_hours * 3600
     url = client.generate_presigned_url(
         "get_object",

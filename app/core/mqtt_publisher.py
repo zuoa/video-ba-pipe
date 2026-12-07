@@ -20,6 +20,8 @@ from app.core.node_identity import get_node_id
 
 
 logger = logging.getLogger(__name__)
+PEOPLE_FLOW_CROSSING = "people_flow.crossing"
+PEOPLE_FLOW_MEDIA_READY = "people_flow.media.ready"
 
 
 def _topic_segment(value: Any) -> str:
@@ -31,9 +33,10 @@ def _topic_segment(value: Any) -> str:
 
 def build_alert_topic(config: MqttConfig, alert_data: Dict[str, Any]) -> str:
     prefix = config.topic_prefix.strip().strip("/")
-    return "/".join(
-        (prefix, _topic_segment(alert_data.get("node_id")), _topic_segment(alert_data.get("alert_type")))
-    )
+    node = _topic_segment(alert_data.get("node_id"))
+    if alert_data.get("event_type") in (PEOPLE_FLOW_CROSSING, PEOPLE_FLOW_MEDIA_READY):
+        return f"{prefix}/{node}/people-flow/crossing"
+    return f"{prefix}/{node}/{_topic_segment(alert_data.get('alert_type'))}"
 
 
 class MQTTPublisher:

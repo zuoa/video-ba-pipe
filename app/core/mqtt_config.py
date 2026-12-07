@@ -30,6 +30,7 @@ class MqttConfig:
     connection_timeout_seconds: int = 10
     publish_timeout_seconds: int = 10
     keepalive_seconds: int = 60
+    publish_people_flow: bool = False
 
     def to_dict(self, *, include_password: bool = True) -> Dict[str, Any]:
         result = asdict(self)
@@ -87,6 +88,7 @@ def normalize_mqtt_config(
             MIN_KEEPALIVE_SECONDS,
             MAX_KEEPALIVE_SECONDS,
         ),
+        publish_people_flow=data.get("publish_people_flow") is True,
     )
 
 
@@ -117,7 +119,10 @@ def save_mqtt_config(
         raise ValueError("MQTT 配置必须是 JSON 对象")
 
     existing = get_mqtt_config()
-    config = normalize_mqtt_config(data, existing_password=existing.password)
+    config = normalize_mqtt_config(
+        {"publish_people_flow": existing.publish_people_flow, **data},
+        existing_password=existing.password,
+    )
     validate_mqtt_config(config)
     record, _ = SystemSetting.get_or_create(
         key=MQTT_SETTING_KEY,

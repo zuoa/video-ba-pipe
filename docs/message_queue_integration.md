@@ -4,13 +4,13 @@
 
 ## MQTT
 
-MQTT 使用 QoS 1 且 `retain=false`。主题格式为：
+MQTT 使用 QoS 1 且 `retain=false`。告警主题采用以下格式。
 
 ```text
 {topic_prefix}/{node_id}/{alert_type}
 ```
 
-默认主题前缀为 `video/alert`，订阅全部告警可使用 `video/alert/#`。仓库内置 Mosquitto 的地址为 `mqtt:1883`、用户名为 `video-ba`，密码在每个部署首次启动时随机生成并保存在仅供 Broker 使用的 Docker volume 中。Broker 默认不映射宿主机端口。
+默认主题前缀为 `video/alert`，订阅全部告警可使用 `video/alert/+/+`。仓库内置 Mosquitto 的地址为 `mqtt:1883`、用户名为 `video-ba`，密码在每个部署首次启动时随机生成并保存在仅供 Broker 使用的 Docker volume 中。Broker 默认不映射宿主机端口。
 
 使用启动部署时相同的 Compose 文件读取密码，并填入系统设置页面：
 
@@ -25,6 +25,22 @@ docker compose exec mqtt cat /mosquitto/secrets/initial-password
 ```bash
 python3 scripts/mqtt_consumer.py
 ```
+
+### 客流穿越明细
+
+在“系统设置 → 消息投递”选择 MQTT 并开启“投递客流穿越事件”。该开关默认关闭。开启后，每条新入库的进出记录会发送 `event_type=people_flow.crossing`，主题为 `{topic_prefix}/{node_id}/people-flow/crossing`。使用默认前缀时可订阅 `video/alert/+/people-flow/crossing`。
+
+`node_id` 标识盒子，`workflow_node_id` 标识工作流中的计数节点。每条记录携带 `workflow_id`、`source_id`、`gate_id`、`gate_name`、`direction`（`in` 或 `out`）以及 `occurred_at`（Unix 秒）。`crossing_event_id` 对应 `/api/people-flow/events` 中的事件 ID。MQTT 可能重复投递，接收端按 `event_id` 去重。
+
+抓拍图使用“系统设置 → 告警媒体”中的交付方式和内嵌大小限制。接收端无法访问盒子 API 时，可选择 **内嵌**，在同一条消息中解码 `media.image.data` 得到 JPEG。
+
+| 交付方式 | 客流消息 |
+| --- | --- |
+| `inline` | `media.image.kind=inline`，`media.image.encoding=base64`，JPEG 位于 `media.image.data` |
+| `url` | `media.image.kind=url`，`media.image.url` 提供盒子的抓拍链接，接收端需要能访问该地址 |
+| `object_storage` | 首条消息的 `media.status=pending`，上传完成后同一主题收到 `people_flow.media.ready` 和预签名 URL，两条消息通过 `crossing_event_id` 关联 |
+
+抓拍缺失或内嵌失败时，穿越消息的 `media.status` 为 `unavailable`，并附带 `media.error_code`。
 
 ## RabbitMQ
 
@@ -64,7 +80,7 @@ HTTP 配置区会根据当前 URL、鉴权、请求头和媒体交付方式生�
 
 ## 消息体与去重
 
-三个通道使用相同 JSON 消息体。集群消费端应使用 `external_alert_id` 关联告警，并使用 `node_id` 识别来源。MQTT QoS 1 和持久化 HTTP 重试都可能产生重复投递，因此消费端必须使用 `event_id` 保证幂等。接收端应以 `media_delivery_mode`、`media.status` 和 `media.image.kind` 作为媒体处理的权威字段；`alert_image`、`alert_image_ori` 等顶层本地路径仅为兼容元数据，不能用于拼接回源地址。
+三个通道使用相同的告警 JSON 消息体。集群消费端应使用 `external_alert_id` 关联告警，并使用 `node_id` 识别来源。MQTT QoS 1 和持久化 HTTP 重试都可能产生重复投递，因此消费端必须使用 `event_id` 保证幂等。接收端应以 `media_delivery_mode`、`media.status` 和 `media.image.kind` 作为媒体处理的权威字段；`alert_image`、`alert_image_ori` 等顶层本地路径仅为兼容元数据，不能用于拼接回源地址。
 
 客流穿越告警的 JSON 顶层包含 `direction`。取值 `in` 表示进入，`out` 表示离开，`both` 表示触发告警的同一帧同时检测到进入和离开。
 

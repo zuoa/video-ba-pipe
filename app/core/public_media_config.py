@@ -262,6 +262,8 @@ def _media_route(media_kind: str, relative_path: str) -> str:
         prefix = "/api/image/frames"
     elif media_kind == "video":
         prefix = "/api/video"
+    elif media_kind == "people_flow_snapshot":
+        return f"/api/people-flow/media/{clean_path}/crop"
     else:
         raise ValueError(f"不支持的媒体类型: {media_kind}")
     return f"{prefix}/{clean_path}"

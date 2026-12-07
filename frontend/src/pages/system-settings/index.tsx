@@ -1288,6 +1288,14 @@ const SystemSettingsPage: React.FC = () => {
                           <Form.Item label={tr("主题前缀")} name={['mqtt', 'topic_prefix']} rules={[{ required: messageQueueEnabled, message: tr("请输入主题前缀") }]} extra={tr("实际主题：{前缀}/{node_id}/{alert_type}；不允许 + 和 #。")}>
                             <Input placeholder="video/alert" disabled={!messageQueueEnabled} />
                           </Form.Item>
+                          <Form.Item
+                            label={tr("投递客流穿越事件")}
+                            name={['mqtt', 'publish_people_flow']}
+                            valuePropName="checked"
+                            extra={tr("逐条投递进出记录。抓拍图使用告警媒体设置。")}
+                          >
+                            <Switch disabled={!messageQueueEnabled} />
+                          </Form.Item>
                           <Form.Item label={tr("连接超时（秒）")} name={['mqtt', 'connection_timeout_seconds']} rules={[{ required: messageQueueEnabled, message: tr("请输入连接超时") }]}>
                             <InputNumber min={1} max={300} precision={0} disabled={!messageQueueEnabled} style={{ width: '100%' }} />
                           </Form.Item>

@@ -10,6 +10,7 @@ from app.core.alert_delivery import alert_delivery_worker
 from app.core.alert_export import start_alert_export_worker, stop_alert_export_worker
 from app.core.alert_media_cleaner import AlertMediaCleaner
 from app.core.database_models import close_database_connection, db
+from app.core.people_flow_delivery import people_crossing_delivery_worker
 from app.setup_database import verify_database_schema
 from app.web.api.faces import start_face_import_worker, stop_face_import_worker
 
@@ -42,6 +43,8 @@ def run_jobs() -> None:
         started.append(stop_face_import_worker)
         alert_delivery_worker.start()
         started.append(alert_delivery_worker.stop)
+        people_crossing_delivery_worker.start()
+        started.append(people_crossing_delivery_worker.stop)
         media_cleaner.start()
         started.append(media_cleaner.stop)
         logger.info("Dedicated jobs process started")
