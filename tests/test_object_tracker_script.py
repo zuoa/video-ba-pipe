@@ -71,6 +71,20 @@ def test_script_without_timestamp():
     assert result["metadata"]["backend"] == "bytetrack"
 
 
+def test_center_distance_setting_is_available_without_a_counting_event():
+    script = _load_script()
+    field = script.SCRIPT_METADATA["config_schema"]["max_center_dist_ratio"]
+    assert "visible_when" not in field
+    assert "default" not in field
+
+    tracking = {"backend": "bytetrack", "event": "none"}
+    counting = {"backend": "bytetrack", "event": "line_count"}
+    assert script.init(tracking)["tracker"].max_center_dist_ratio == 0.0
+    assert script.init(counting)["tracker"].max_center_dist_ratio == 1.5
+    assert script.init({**tracking, "max_center_dist_ratio": 1.0})["tracker"].max_center_dist_ratio == 1.0
+    assert script.init({**counting, "max_center_dist_ratio": 0.0})["tracker"].max_center_dist_ratio == 0.0
+
+
 def test_script_reid_backend_injects_embeddings_and_contract():
     script = _load_script()
 

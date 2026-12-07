@@ -41,7 +41,7 @@ SCRIPT_METADATA = {
                 {"value": "bytetrack", "label": "ByteTrack（移动/遮挡）"},
                 {"value": "botsort_reid", "label": "BoT-SORT ReID（行人遮挡/再进入）"},
             ],
-            "description": "违停、占道用 IoU；人员徘徊、短暂遮挡用 ByteTrack",
+            "description": "IoU 适合慢速目标。ByteTrack 按预测位置续轨。BoT-SORT ReID 还可用行人外观找回遮挡或离场前的 ID。",
         },
         "reid_model_bundle_id": {
             "type": "reid_model_select",
@@ -64,6 +64,7 @@ SCRIPT_METADATA = {
                 {"value": "rknn", "label": "RKNNLite"},
             ],
             "visible_when": {"backend": "botsort_reid"},
+            "description": "自动选择会使用当前设备和模型支持的推理后端。",
         },
         "reid_memory_seconds": {
             "type": "float",
@@ -73,6 +74,7 @@ SCRIPT_METADATA = {
             "max": 3600,
             "step": 5,
             "visible_when": {"backend": "botsort_reid"},
+            "description": "轨迹失效后保留行人外观的时长，期间可为再次出现的行人恢复原 ID。",
         },
         "appearance_threshold": {
             "type": "float",
@@ -81,15 +83,16 @@ SCRIPT_METADATA = {
             "max": 1.0,
             "step": 0.01,
             "visible_when": {"backend": "botsort_reid"},
-            "description": "留空使用模型包校准阈值",
+            "description": "外观匹配所需的最低相似度。调高会收紧匹配，留空使用模型包的阈值。",
         },
         "reid_min_box_height": {
             "type": "int",
-            "label": "最小行人框高度",
+            "label": "最小行人框高度 (px)",
             "default": 48,
             "min": 16,
             "max": 512,
             "visible_when": {"backend": "botsort_reid"},
+            "description": "达到此高度的行人框才提取外观特征，更小的框仍可按位置跟踪。",
         },
         "camera_motion_compensation": {
             "type": "boolean",
@@ -110,7 +113,7 @@ SCRIPT_METADATA = {
                 {"value": "region_cross", "label": "穿越热区（按方向）"},
                 {"value": "line_count", "label": "人流统计"},
             ],
-            "description": "选择穿越热区或人流统计后，在工作流中为视频源绘制区域或计数线。",
+            "description": "查看连续轨迹时选“全部轨迹”。选择事件后只输出符合事件条件的目标，穿越热区或人流统计需在工作流中绘制区域或计数线。",
         },
         "max_misses": {
             "type": "int",
@@ -118,7 +121,7 @@ SCRIPT_METADATA = {
             "min": 1,
             "max": 300,
             "step": 1,
-            "description": "连续未匹配多少次后删除轨迹。留空则 IoU=3，ByteTrack=30",
+            "description": "连续未匹配达到此次数时结束当前轨迹。按检测更新次数计，留空时 IoU 为 3，ByteTrack 和 BoT-SORT ReID 为 30。保留期间只有匹配成功才输出轨迹点。",
         },
         "min_hits": {
             "type": "int",
@@ -127,7 +130,7 @@ SCRIPT_METADATA = {
             "min": 1,
             "max": 20,
             "step": 1,
-            "description": "达到该命中次数后才对外输出",
+            "description": "同一轨迹累计匹配到几次检测才输出。调高可过滤短暂误检，也会让短轨迹更晚出现。",
         },
         "label_filter": {
             "type": "string",
@@ -143,6 +146,7 @@ SCRIPT_METADATA = {
             "min": 1,
             "max": 2048,
             "step": 1,
+            "description": "同一时刻最多保留的轨迹数，包含等待重新匹配的轨迹。",
         },
         "history_size": {
             "type": "int",
@@ -151,7 +155,7 @@ SCRIPT_METADATA = {
             "min": 1,
             "max": 256,
             "step": 1,
-            "description": "写入检测 attributes.history 的中心点点数，供画轨迹和停留半径使用",
+            "description": "每个 ID 最多保留的历史框中心点数。每次检测匹配只新增一个点，实际点数取决于检测频率和 ID 是否连续。",
         },
         "match_iou": {
             "type": "float",
@@ -165,22 +169,23 @@ SCRIPT_METADATA = {
         },
         "track_high_thresh": {
             "type": "float",
-            "label": "高分阈值",
+            "label": "高分关联阈值",
             "default": 0.5,
             "min": 0.05,
             "max": 1.0,
             "step": 0.05,
             "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
+            "description": "达到此置信度的框优先与已有轨迹匹配。介于低分阈值与此值之间的框只用于续接已确认的轨迹。",
         },
         "track_low_thresh": {
             "type": "float",
-            "label": "低分阈值",
+            "label": "低分续轨阈值",
             "default": 0.1,
             "min": 0.0,
             "max": 0.9,
             "step": 0.05,
             "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
-            "description": "用低分框救回被遮挡轨迹",
+            "description": "低分续轨可使用的最低置信度。上游检测置信度若设得更高，这里只能收到上游已保留的框。",
         },
         "new_track_thresh": {
             "type": "float",
@@ -190,6 +195,7 @@ SCRIPT_METADATA = {
             "max": 1.0,
             "step": 0.05,
             "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
+            "description": "未匹配的检测框同时达到高分阈值和此值才分配新 ID。调低可更早建立轨迹，也可能给误检分配 ID。",
         },
         "match_thresh": {
             "type": "float",
@@ -199,7 +205,7 @@ SCRIPT_METADATA = {
             "max": 0.95,
             "step": 0.05,
             "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
-            "description": "原文是 1-IoU 代价上限，0.8 约等于 IoU ≥ 0.2",
+            "description": "高分框与已确认轨迹的关联代价上限，调大更宽松。ByteTrack 设为 0.8 时所需的框重叠 IoU 约为 0.2，低分框固定要求 IoU 至少为 0.5。",
         },
         "proximity_threshold": {
             "type": "float",
@@ -242,13 +248,11 @@ SCRIPT_METADATA = {
         },
         "max_center_dist_ratio": {
             "type": "float",
-            "label": "低帧率中心距离回退比例",
-            "default": 0.0,
+            "label": "低帧率续轨中心距（框高倍数）",
             "min": 0.0,
-            "max": 5.0,
+            "max": 10.0,
             "step": 0.1,
-            "visible_when": {"backend": ["bytetrack", "botsort_reid"]},
-            "description": "0 表示关闭；低帧率零 IoU 步长场景可设为 1.0–2.0（框高倍数）",
+            "description": "框重叠不足时允许按中心距离续轨，单位为两框平均高度。ByteTrack 仅用于高分框。调大更容易串 ID，0 关闭。留空时普通跟踪为 0，人流统计为 1.5。",
         },
         "min_dwell_seconds": {
             "type": "float",
@@ -287,7 +291,7 @@ SCRIPT_METADATA = {
             "max": 120,
             "step": 0.1,
             "visible_when": {"event": ["loiter", "stay", "region_cross", "line_count"]},
-            "description": "目标丢失超过该时间后重新计时 / 重新检测穿越",
+            "description": "按秒计算的事件观测间隔上限。超过后重新开始停留计时或穿越判定。人流统计的整路采样间隔超过此值时也会重置跟踪。",
         },
         "cross_mode": {
             "type": "select",
@@ -313,6 +317,7 @@ SCRIPT_METADATA = {
                 {"value": "bottom_to_top", "label": "从下到上"},
             ],
             "visible_when": {"event": "region_cross"},
+            "description": "按画面坐标筛选穿越的移动方向。",
         },
         "counting_labels": {
             "type": "string",
@@ -355,6 +360,7 @@ SCRIPT_METADATA = {
                 {"value": "frame_ratio", "label": "按画面短边比例（跨分辨率）"},
             ],
             "visible_when": {"event": "line_count"},
+            "description": "选择计数线缓冲带的距离单位。固定像素便于按画面标定，按框高或画面短边可随目标大小或分辨率缩放。",
         },
         "line_buffer_px": {
             "type": "int",
@@ -387,16 +393,6 @@ SCRIPT_METADATA = {
             "description": "冷却期内同一轨迹只计一次。设为 0 可停用冷却。",
             "visible_when": {"event": "line_count"},
         },
-        "max_center_dist_ratio": {
-            "type": "float",
-            "label": "低帧率续轨中心距倍距",
-            "default": 1.5,
-            "min": 0,
-            "max": 10,
-            "step": 0.1,
-            "description": "无框重叠时用目标框高度的倍数续轨。设为 0 时仅使用 IoU。",
-            "visible_when": {"event": "line_count"},
-        },
         "max_step_height_ratio": {
             "type": "float",
             "label": "异常瞬移保护倍距",
@@ -404,7 +400,7 @@ SCRIPT_METADATA = {
             "min": 0,
             "max": 50,
             "step": 0.5,
-            "description": "单步位移超过目标框高度的指定倍数时跳过计数。设为 0 可停用保护。",
+            "description": "相邻两次观测的位移超过目标框高度的指定倍数时，从新位置重画轨迹并重新判断穿越。设为 0 可停用保护。",
             "visible_when": {"event": "line_count"},
         },
     },
