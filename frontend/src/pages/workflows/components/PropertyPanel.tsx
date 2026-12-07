@@ -413,6 +413,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         }
         if (usesTrackerAlgorithmConfig) {
           formValues.countingGates = nodeConfig.counting_gates || [];
+          formValues.countingAlertDirections = nodeConfig.counting_alert_directions ?? ['in', 'out'];
           formValues.regionCrossRois = nodeConfig.region_cross_rois;
         } else if (hasTrackerNodeOverrides) {
           Object.assign(formValues, getTrackerEventFormValues(selectedAlgorithm, nodeConfig));
@@ -676,6 +677,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         }
         if (isPeopleCountingEnabled) {
           config.counting_gates = values.countingGates || [];
+          config.counting_alert_directions = values.countingAlertDirections ?? ['in', 'out'];
           if (adoptTrackerConfig && usesLegacyCountingConfig) delete config.event;
         } else if (isRegionCrossEnabled) {
           const rois = form.getFieldValue('regionCrossRois');
@@ -711,6 +713,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         delete updatedData.crossMode;
         delete updatedData.crossDirection;
         delete updatedData.countingGates;
+        delete updatedData.countingAlertDirections;
         delete updatedData.reidModelBundleId;
         delete updatedData.reidAppearanceThreshold;
         delete updatedData.reidMemorySeconds;

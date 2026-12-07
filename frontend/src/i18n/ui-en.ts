@@ -15,6 +15,8 @@ export const uiEnglish: Record<string, string> = {
   "无法提交模型任务": "Unable to queue model installation",
   "双向客流计数": "Bidirectional people counting",
   "客流计数线": "Counting lines",
+  "客流告警方向": "People flow alert directions",
+  "勾选的方向可触发告警，两个方向均计入客流统计。": "Selected directions can trigger alerts. Both directions are counted.",
   "绘制客流计数线": "Draw counting lines",
   "保存计数线": "Save counting lines",
   "取消绘制": "Cancel drawing",

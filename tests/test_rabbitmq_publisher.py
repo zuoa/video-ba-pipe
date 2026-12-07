@@ -79,6 +79,7 @@ def test_format_alert_message_preserves_backward_compatible_fields():
     assert msg["source_code"] == "CAM001"
     assert msg["source_name"] == "入口摄像头"
     assert msg["alert_type"] == "person"
+    assert "direction" not in msg
 
 
 def test_format_alert_message_includes_alert_level():

@@ -99,6 +99,7 @@ const counterConfig = {
     { gate_id: 'rear', name: '后门', start: [0.3, 0.1], end: [0.6, 0.7] },
   ],
   backend: 'bytetrack',
+  counting_alert_directions: [],
   disappear_seconds: 2,
   line_buffer_px: 6,
   region_cross_rois: [regions[0]],
@@ -106,7 +107,7 @@ const counterConfig = {
 const savedCounter = save(load({ id: 'counter', type: 'algorithm', dataId: 12, config: counterConfig }));
 assert.deepEqual(plain(savedCounter.config), counterConfig);
 assert.deepEqual(plain(load(savedCounter).data.config), counterConfig);
-console.log('Counting gates and tracker ROI survived the workflow round trip');
+console.log('Counting gates, alert directions and tracker ROI survived the workflow round trip');
 
 const ratioConfig = {
   function_name: 'height_ratio',

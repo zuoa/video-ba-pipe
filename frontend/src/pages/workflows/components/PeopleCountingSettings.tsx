@@ -1,5 +1,5 @@
 import React from 'react';
-import { Alert, Form } from 'antd';
+import { Alert, Checkbox, Form } from 'antd';
 import { ArrowRightOutlined, NodeIndexOutlined, VideoCameraOutlined } from '@ant-design/icons';
 import type { Edge, Node } from 'reactflow';
 import { tr } from '@/i18n/tr';
@@ -66,6 +66,19 @@ export default function PeopleCountingSettings({
           />
         </Form.Item>
       </section>
+
+      <div role="group" aria-label={tr("客流告警方向")}>
+        <Form.Item
+          name="countingAlertDirections"
+          label={tr("客流告警方向")}
+          extra={tr("勾选的方向可触发告警，两个方向均计入客流统计。")}
+        >
+          <Checkbox.Group options={[
+            { label: tr("进入"), value: 'in' },
+            { label: tr("离开"), value: 'out' },
+          ]} />
+        </Form.Item>
+      </div>
 
       {detector && algorithmConfig.backend !== 'iou' && Number(threshold) > (algorithmConfig.track_low_thresh ?? 0.1) ? (
         <Alert type="warning" showIcon message={tr("检测置信度高于低分续轨阈值，部分低分行人框无法用于续轨")} />

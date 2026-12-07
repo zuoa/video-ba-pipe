@@ -26,6 +26,7 @@ from app.user_scripts.common.counting_gates import EVENT_LINE_COUNT, line_settin
 logger = logging.getLogger(__name__)
 
 HOUR_SECONDS = 3600
+COUNTING_DIRECTIONS = frozenset(("in", "out"))
 REPORT_TIMEZONE = timezone(timedelta(hours=8))
 _SAFE_EVENT_ID_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _EVENT_DB_FIELDS = (
@@ -399,9 +400,10 @@ def merge_tracker_workflow_config(script_config, node_config):
     """Use algorithm settings once the workflow no longer owns a legacy counter."""
     config = {**script_config}
     config.pop("counting_gates", None)
+    config.pop("counting_alert_directions", None)
     config.pop("region_cross_rois", None)
-    # Earlier versions saved the entire counting configuration on the node. New
-    # nodes only save geometry, and adopting algorithm settings removes this event.
+    # Earlier versions saved the entire counting configuration on the node.
+    # Adopting algorithm settings removes the node's legacy event override.
     if node_config.get("event") == EVENT_LINE_COUNT:
         config.update(node_config)
     else:
@@ -456,6 +458,15 @@ def counting_input_node(node_id, nodes, connections):
     raise ValueError("双向客流计数须通过一条无条件连线连接直接上游检测算法")
 
 
+def counting_alert_directions(config):
+    if "counting_alert_directions" not in config:
+        return COUNTING_DIRECTIONS
+    directions = config["counting_alert_directions"]
+    if not isinstance(directions, list) or any(direction not in ("in", "out") for direction in directions):
+        raise ValueError("客流告警方向必须为进入（in）或离开（out）的列表")
+    return frozenset(directions)
+
+
 def validate_workflow_people_counting(workflow_data):
     if not isinstance(workflow_data, dict):
         return True, None
@@ -469,6 +480,7 @@ def validate_workflow_people_counting(workflow_data):
     for node_id, config in workflow_counting_configs(nodes).items():
         try:
             line_settings(config, allow_empty_gates=unbound_source)
+            counting_alert_directions(config)
             counting_input_node(node_id, node_types, connections)
         except ValueError as exc:
             return False, str(exc)

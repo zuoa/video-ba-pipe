@@ -244,15 +244,7 @@ def publish_alert_to_rabbitmq(alert_data: Dict[str, Any]) -> bool:
 
 
 def format_alert_message(alert) -> Dict[str, Any]:
-    """
-    格式化Alert对象为RabbitMQ消息格式
-
-    Args:
-        alert: Alert数据库模型实例
-
-    Returns:
-        Dict[str, Any]: 格式化后的预警消息
-    """
+    """Build the shared alert message for MQTT, RabbitMQ, and HTTP."""
     media_config = get_public_media_config()
     node_id = get_node_id()
     message = {
@@ -283,5 +275,14 @@ def format_alert_message(alert) -> Dict[str, Any]:
     if alert.workflow:
         message['workflow_id'] = alert.workflow.id
         message['workflow_name'] = alert.workflow.name
+
+    try:
+        stats = json.loads(getattr(alert, 'window_stats', None) or '{}')
+    except (ValueError, TypeError):
+        stats = None
+    if isinstance(stats, dict):
+        direction = stats.get('people_flow_direction')
+        if direction in ('in', 'out', 'both'):
+            message['direction'] = direction
 
     return message

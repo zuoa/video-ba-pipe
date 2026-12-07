@@ -105,8 +105,10 @@ from app.core.webhook_notifier import (
 from app.core.public_media_config import build_public_media_url
 from app.core.workflow_configuration import normalize_roi_regions
 from app.core.people_counting import (
+    COUNTING_DIRECTIONS,
     EVENT_LINE_COUNT,
     PeopleCrossingWriter,
+    counting_alert_directions,
     counting_input_node,
     is_object_tracker_script,
     merge_tracker_workflow_config,
@@ -781,6 +783,7 @@ class WorkflowExecutor:
                         counting_source = None
                         counting_config = full_config if uses_tracker_settings else node_config
                         if counting_config.get('event') == EVENT_LINE_COUNT:
+                            alert_directions = counting_alert_directions(counting_config)
                             counting_source = counting_input_node(
                                 node_id, {key: value.node_type for key, value in self.nodes.items()}, self.connections,
                             )
@@ -822,6 +825,8 @@ class WorkflowExecutor:
                             'runtime_config': runtime_config,
                             'effective_confidence_threshold': effective_confidence_threshold,
                         }
+                        if counting_source is not None:
+                            self.algorithm_configs[node_id]['counting_alert_directions'] = alert_directions
                         if region_cross_rois is not None:
                             self.algorithm_configs[node_id]['region_cross_rois'] = region_cross_rois
 
@@ -2273,6 +2278,16 @@ class WorkflowExecutor:
                             'label_color': result.get('label_color'),
                             'frame_timestamp': result['_sample_frame_timestamp'],
                         }
+                    directions = self.algorithm_configs.get(node_id, {}).get(
+                        'counting_alert_directions', COUNTING_DIRECTIONS,
+                    )
+                    if directions != COUNTING_DIRECTIONS:
+                        payload = result['result']
+                        payload['detections'] = [
+                            det for det in payload['detections']
+                            if det.get('attributes', {}).get('direction') in directions
+                        ]
+                        result['has_detection'] = bool(payload['detections'])
                 if not self.test_mode or (counting_source is None and context.get('_replay_timestamp') is None):
                     self._append_detection_result_jsonl(node_id, result, result['_sample_frame_timestamp'])
 
@@ -4584,6 +4599,19 @@ class WorkflowExecutor:
             }
             trigger_stats = dict(trigger_stats or {})
             trigger_stats["reid_summary"] = reid_summary
+
+        crossing_directions = set()
+        for det in result.get('detections', []):
+            attributes = det.get('attributes') if isinstance(det, dict) else None
+            if isinstance(attributes, dict) and attributes.get('event') == EVENT_LINE_COUNT:
+                direction = attributes.get('direction')
+                if direction in ("in", "out"):
+                    crossing_directions.add(direction)
+        if crossing_directions:
+            trigger_stats = dict(trigger_stats or {})
+            trigger_stats['people_flow_direction'] = (
+                'both' if len(crossing_directions) == 2 else crossing_directions.pop()
+            )
 
         # 创建告警记录
         logger.info(f"[Workflow-{self.workflow_id}] 准备创建 Alert，alert_message: {alert_message[:200] if alert_message else 'None'}...")

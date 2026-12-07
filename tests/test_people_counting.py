@@ -202,6 +202,22 @@ def test_workflow_requires_single_ungated_input():
     assert validate_workflow_people_counting(graph)[0] is False
 
 
+def test_workflow_validates_counting_alert_directions():
+    counter = {**CONFIG}
+    graph = {
+        'nodes': [
+            {'id': 'detector', 'type': 'algorithm'},
+            {'id': 'counter', 'type': 'algorithm', 'config': counter},
+        ],
+        'connections': [{'from': 'detector', 'to': 'counter'}],
+    }
+    for directions in ([], ['in'], ['out'], ['in', 'out']):
+        counter['counting_alert_directions'] = directions
+        assert validate_workflow_people_counting(graph) == (True, None)
+    counter['counting_alert_directions'] = ['unknown']
+    assert validate_workflow_people_counting(graph)[0] is False
+
+
 @pytest.mark.parametrize(('algorithm_event', 'old_node_event'), [
     ('region_cross', 'stay'),
     ('line_count', 'region_cross'),
@@ -233,6 +249,7 @@ def test_workflow_uses_algorithm_event_and_node_gate_geometry(monkeypatch, algor
                 {'id': 'detect', 'type': 'algorithm'},
                 {'id': 'counter', 'type': 'algorithm', 'dataId': tracker.id, 'config': {
                     'event': old_node_event, 'cross_mode': 'exit', 'line_buffer_px': 5, 'counting_gates': [GATE],
+                    'counting_alert_directions': ['out'],
                     'region_cross_rois': [tracker_roi],
                 }},
             ],
@@ -265,6 +282,8 @@ def test_workflow_uses_algorithm_event_and_node_gate_geometry(monkeypatch, algor
         assert effective['line_buffer_px'] == (5 if keeps_legacy_counting else 12)
         assert effective['counting_gates'] == [GATE]
         assert executor.counting_inputs == ({'counter': 'detect'} if effective_event == 'line_count' else {})
+        if effective_event == 'line_count':
+            assert executor.algorithm_configs['counter']['counting_alert_directions'] == {'out'}
         assert executor._find_execution_roi('detect') == [upstream_roi]
         active_roi = tracker_roi if effective_event == 'region_cross' else upstream_roi
         assert executor._find_execution_roi('counter') == [active_roi]
@@ -317,6 +336,7 @@ def count_executor():
     executor._crossing_writer = None
     executor.executed_nodes = ['detect']
     executor.node_results_cache = {}
+    executor.algorithm_configs = {}
     executor._latest_algorithm_results = {}
     executor.test_mode = False
     executor._find_upstream_roi = Mock(return_value=None)

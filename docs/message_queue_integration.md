@@ -66,6 +66,8 @@ HTTP 配置区会根据当前 URL、鉴权、请求头和媒体交付方式生�
 
 三个通道使用相同 JSON 消息体。集群消费端应使用 `external_alert_id` 关联告警，并使用 `node_id` 识别来源。MQTT QoS 1 和持久化 HTTP 重试都可能产生重复投递，因此消费端必须使用 `event_id` 保证幂等。接收端应以 `media_delivery_mode`、`media.status` 和 `media.image.kind` 作为媒体处理的权威字段；`alert_image`、`alert_image_ori` 等顶层本地路径仅为兼容元数据，不能用于拼接回源地址。
 
+客流穿越告警的 JSON 顶层包含 `direction`。取值 `in` 表示进入，`out` 表示离开，`both` 表示触发告警的同一帧同时检测到进入和离开。
+
 告警媒体在“系统设置 → 告警媒体”中选择交付方式，默认保持盒子 URL：
 
 - `url`：`media_delivery_mode=url`，并在 `media.image` 中发送 `{kind: "url", url: "..."}`；接收端按 URL 获取图片，不能把 URL 当作 Base64。

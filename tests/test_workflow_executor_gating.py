@@ -3,13 +3,18 @@ import time
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import numpy as np
+from peewee import SqliteDatabase
 import pytest
 
+from app.core import alert_delivery, workflow_executor
+from app.core.database_models import Alert, AlertDeliveryTask, VideoSource, Workflow
 from app.core.execution_log_collector import ExecutionLogCollector
 from app.core.frame_utils import rgb_to_frame_format
 from app.core.numeric_window_detector import NumericWindowDetector
+from app.core.public_media_config import PublicMediaConfig
 from app.core.window_detector import WindowDetector
 from app.core.workflow_executor import VIDEO_FRAME_PIXEL_FORMAT, WorkflowExecutor
 from app.core.workflow_types import (
@@ -639,6 +644,67 @@ def test_tracker_only_updates_on_current_detection_samples(missing_sample):
         assert run_at(5)['detections'][0]['track_id'] != first_id
     finally:
         tracker.cleanup()
+
+
+@pytest.mark.parametrize(('selected', 'expected_direction'), [
+    (None, 'both'),
+    (['in'], 'in'),
+    (['out'], 'out'),
+    (['in', 'out'], 'both'),
+    ([], None),
+])
+def test_people_flow_alert_directions_keep_both_crossings_in_counts(monkeypatch, selected, expected_direction):
+    events = [
+        {'event_id': direction, 'direction': direction, 'occurred_at': 1.0}
+        for direction in ('in', 'out')
+    ]
+    counter = _CountingAlgo(
+        [{**BOX, 'attributes': {'event': 'line_count', **event}} for event in events],
+        {'event': 'line_count', 'crossing_events': events},
+    )
+    nodes = {
+        'source': SourceNodeData(node_id='source'),
+        'detector': _algo_node('detector'),
+        'counter': _algo_node('counter'),
+        'alert': AlertNodeData(node_id='alert'),
+    }
+    executor = _stub_executor(
+        nodes,
+        [_conn('source', 'detector'), _conn('detector', 'counter'), _conn('counter', 'alert')],
+        {'detector': _CountingAlgo([BOX]), 'counter': counter},
+    )
+    executor.counting_inputs = {'counter': 'detector'}
+    if selected is not None:
+        executor.algorithm_configs['counter']['counting_alert_directions'] = frozenset(selected)
+    executor.counting_skipped_samples = defaultdict(int)
+    executor._crossing_writer = Mock()
+    executor._crossing_writer.stats.return_value = {}
+    executor.node_handlers['alert'] = executor._handle_output_node
+    executor.window_detector = WindowDetector()
+    executor._get_storage_pressure = lambda: SimpleNamespace(allow_media=False, used_percent=100)
+    executor.video_recorder = None
+    executor.workflow = None
+
+    published = []
+    database = SqliteDatabase(':memory:')
+    models = [VideoSource, Workflow, Alert, AlertDeliveryTask]
+    monkeypatch.setattr(workflow_executor, 'db', database)
+    monkeypatch.setattr(alert_delivery, 'db', database)
+    monkeypatch.setattr(alert_delivery, 'get_message_queue_config', lambda: SimpleNamespace(enabled=True))
+    monkeypatch.setattr(alert_delivery, 'get_public_media_config', PublicMediaConfig)
+    monkeypatch.setattr(alert_delivery, 'publish_alert_to_mq', lambda event: published.append(event) or True)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        executor.video_source = VideoSource.create(name='Camera', source_code='camera', source_url='rtsp://camera')
+        _run(executor)
+
+        queued = executor._crossing_writer.enqueue.call_args.args[1]
+        assert [event['direction'] for event in queued] == ['in', 'out']
+        assert executor.node_results_cache['counter']['result']['metadata']['crossing_events'] == events
+        triggered = expected_direction is not None
+        assert Alert.select().count() == int(triggered)
+        assert alert_delivery.AlertDeliveryWorker().run_once() is triggered
+        assert [event['direction'] for event in published] == ([expected_direction] if triggered else [])
 
 
 def test_not_detected_edge_runs_only_when_empty():

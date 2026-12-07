@@ -69,8 +69,9 @@ def test_publish_uses_qos_one_and_is_not_retained(monkeypatch, caplog):
     publisher._config_fingerprint = publisher._fingerprint(config)
     publisher._connected.set()
 
-    assert publisher.publish_alert({"node_id": "box-1", "alert_type": "person"}) is True
+    assert publisher.publish_alert({"node_id": "box-1", "alert_type": "person", "direction": "in"}) is True
     assert calls[0][0] == "video/alert/box-1/person"
+    assert calls[0][1]["direction"] == "in"
     assert calls[0][2:] == (1, False)
     assert calls[1] == ("wait", config.publish_timeout_seconds)
     assert (
