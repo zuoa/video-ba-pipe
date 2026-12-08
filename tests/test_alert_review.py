@@ -74,6 +74,27 @@ def test_review_records_present_on_first_hit(review_case):
     assert review.sample_count == 1
 
 
+def test_review_ahead_of_due_time_still_uses_first_eligible_frame(review_case, monkeypatch):
+    alert, engine = review_case
+    started = datetime.now()
+    due_at = started + timedelta(seconds=1)
+    review = AlertReview.create(alert=alert, workflow=engine.workflow,
+                                video_source=engine.video_source, node_id='alert',
+                                due_at=due_at)
+    clock = SimpleNamespace(now=lambda: started, min=datetime.min)
+    monkeypatch.setattr(executor_module, 'datetime', clock)
+    engine.node_results_cache['detector']['has_detection'] = True
+    frame = np.zeros((8, 8, 3), dtype=np.uint8)
+    engine._process_due_reviews({'frame_timestamp': started.timestamp(), 'frame': frame})
+    assert engine._next_review_query_at == due_at
+    assert AlertReview.get_by_id(review.id).sample_count == 0
+
+    after_due = due_at + timedelta(milliseconds=1)
+    clock.now = lambda: after_due
+    engine._process_due_reviews({'frame_timestamp': after_due.timestamp(), 'frame': frame})
+    assert AlertReview.get_by_id(review.id).status == 'present'
+
+
 def test_algorithm_error_never_counts_as_recovery(review_case):
     alert, engine = review_case
     review = AlertReview.create(alert=alert, workflow=engine.workflow,

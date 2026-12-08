@@ -414,6 +414,9 @@ RESOURCE_PROFILE_LOG_INTERVAL_SECONDS = max(1.0, float(os.getenv('RESOURCE_PROFI
 WORKFLOW_FRAME_LOGS_ENABLED = os.getenv(
     'WORKFLOW_FRAME_LOGS_ENABLED', 'false'
 ).lower() in ('true', '1', 'yes', 'on')
+WORKFLOW_DEBUG_FILE_ENABLED = os.getenv(
+    'WORKFLOW_DEBUG_FILE_ENABLED', 'true'
+).lower() in ('true', '1', 'yes', 'on')
 
 # Source host 读取分析缓冲区时是否使用共享内存只读视图，避免复制最新帧。
 # 注意：只读视图可能在 buffer 环绕后被新帧覆盖，只有在 workflow 处理耗时稳定小于 buffer 时长时才建议开启。

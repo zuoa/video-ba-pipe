@@ -9,6 +9,7 @@ from app.config import (
     LOG_BACKUP_COUNT,
     LOG_MAX_BYTES,
     RUN_LOG_PATH,
+    WORKFLOW_DEBUG_FILE_ENABLED,
     WORKFLOW_DEBUG_LOG_PATH,
     WORKFLOW_LOG_PATH,
 )
@@ -99,11 +100,13 @@ LOG_CONF = {
     },
     'loggers': {
         'aj': {
-            'handlers': ['file', 'debug'],
+            'handlers': ['file'] + (['debug'] if WORKFLOW_DEBUG_FILE_ENABLED else []),
             'level': logging.DEBUG,
         },
         'workflow_executor': {
-            'handlers': ['workflow_file', 'workflow_debug', 'console'],
+            'handlers': ['workflow_file', 'console'] + (
+                ['workflow_debug'] if WORKFLOW_DEBUG_FILE_ENABLED else []
+            ),
             'level': logging.DEBUG,
             'propagate': False,  # 不传播到父logger，避免重复记录
         },

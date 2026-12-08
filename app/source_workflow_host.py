@@ -12,6 +12,7 @@ import signal
 import sys
 import threading
 import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from multiprocessing import resource_tracker
 
@@ -29,6 +30,7 @@ apply_worker_thread_defaults()
 from app import logger
 from app.config import (
     ANALYSIS_BUFFER_SECONDS,
+    RESOURCE_PROFILING_ENABLED,
     SOURCE_HOST_WORKFLOW_NODE_WORKERS,
     VIDEO_FRAME_PIXEL_FORMAT,
     WORKFLOW_ZERO_COPY_FRAMES,
@@ -88,6 +90,7 @@ class WorkflowRunner:
         self._consecutive_errors = 0
         self._completed_frames = 0
         self._fps_sample_at = time.monotonic()
+        self._latency_samples = deque(maxlen=256) if RESOURCE_PROFILING_ENABLED else None
         self._thread = threading.Thread(
             target=self._run,
             name=f"workflow-runner-{self.workflow_id}",
@@ -119,12 +122,16 @@ class WorkflowRunner:
             self._failure = None
             return failure
 
-    def sample_fps(self, now: float) -> float:
+    def sample_analysis(self, now: float) -> dict:
         with self._condition:
             fps = self._completed_frames / max(now - self._fps_sample_at, 0.001)
             self._fps_sample_at = now
             self._completed_frames = 0
-        return round(fps, 2)
+            sample = {'id': self.workflow_id, 'name': self.workflow.name, 'fps': round(fps, 2)}
+            if self._latency_samples is not None:
+                sample['latency_samples_ms'] = list(self._latency_samples)
+                self._latency_samples.clear()
+        return sample
 
     def stop(self):
         with self._condition:
@@ -184,6 +191,7 @@ class WorkflowRunner:
             )
             with debug_cm:
                 try:
+                    started_at = time.perf_counter()
                     completed = self.executor.run_once(
                         frame_nv12,
                         frame_timestamp,
@@ -195,6 +203,11 @@ class WorkflowRunner:
                     if completed is not False:
                         with self._condition:
                             self._completed_frames += 1
+                            if self._latency_samples is not None:
+                                self._latency_samples.append((
+                                    round((time.perf_counter() - started_at) * 1000, 2),
+                                    round((time.time() - frame_timestamp) * 1000, 2),
+                                ))
                     self._consecutive_errors = 0
                 except Exception as exc:
                     self._consecutive_errors += 1
@@ -236,7 +249,7 @@ class SourceWorkflowHost:
         self.failed_workflows = {}
         self.ready_announced = False
         self.last_frame_timestamp = None
-        self._poll_interval_seconds = 0.05
+        self._poll_interval_seconds = FRAME_POLL_INTERVAL_SECONDS
         self._analysis_report_at = time.monotonic()
         self.node_executor = None
         if SOURCE_HOST_WORKFLOW_NODE_WORKERS > 0:
@@ -354,7 +367,7 @@ class SourceWorkflowHost:
 
         shm_name = self.source.analysis_buffer_name if os.name == 'nt' else f"/{self.source.analysis_buffer_name}"
         resource_tracker.unregister(shm_name, 'shared_memory')
-        self._poll_interval_seconds = min(0.05, 0.25 / self.buffer.fps)
+        self._poll_interval_seconds = min(FRAME_POLL_INTERVAL_SECONDS, 0.25 / self.buffer.fps)
 
     def _setup_executors(self):
         workflows = self._load_workflows()
@@ -428,8 +441,7 @@ class SourceWorkflowHost:
             'target_fps': self.buffer.fps,
             'buffer_bytes': self.buffer.total_size,
             'workflows': [
-                {'id': workflow_id, 'name': runner.workflow.name, 'fps': runner.sample_fps(now)}
-                for workflow_id, runner in self.runners.items()
+                runner.sample_analysis(now) for runner in self.runners.values()
             ],
         }
         print(VIDEO_ANALYSIS_STATUS_PREFIX + json.dumps(payload, ensure_ascii=False), flush=True)

@@ -4800,13 +4800,23 @@ class WorkflowExecutor:
     def _process_due_reviews(self, context, cache_before=None):
         """Observe fresh upstream results; never infer recovery from alert suppression."""
         now = datetime.now()
-        reviews = (AlertReview.select()
-                   .where((AlertReview.workflow == self.workflow)
-                          & (AlertReview.video_source == self.video_source)
-                          & (AlertReview.status.in_(['pending', 'running']))
-                          & (AlertReview.due_at <= now))
-                   .order_by(AlertReview.due_at).limit(20))
+        if now < getattr(self, '_next_review_query_at', datetime.min):
+            return
+        # Check ahead so reviews already scheduled for this interval still
+        # receive their first eligible frame without a query on every idle frame.
+        horizon = now + timedelta(seconds=2)
+        reviews = list(AlertReview.select()
+                       .where((AlertReview.workflow == self.workflow)
+                              & (AlertReview.video_source == self.video_source)
+                              & (AlertReview.status.in_(['pending', 'running']))
+                              & (AlertReview.due_at <= horizon))
+                       .order_by(AlertReview.due_at).limit(20))
+        if not reviews or reviews[0].due_at > now:
+            self._next_review_query_at = reviews[0].due_at if reviews else horizon
+            return
         for review in reviews:
+            if review.due_at > now:
+                break
             upstream = next((c['from'] for c in self.connections
                              if c['to'] == review.node_id), None)
             if not upstream or upstream not in self.executed_nodes:
@@ -5261,7 +5271,6 @@ class WorkflowExecutor:
             context: 帧上下文，包含 frame, frame_timestamp, has_detection, result 等
         """
         frame_timestamp = context.get('frame_timestamp')
-        frame = context.get('frame')
 
         # 读取当前帧执行快照（避免并发修改）
         with self._state_lock:
