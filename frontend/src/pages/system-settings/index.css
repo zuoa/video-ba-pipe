@@ -45,6 +45,30 @@
   grid-column: 1 / -1;
 }
 
+.system-settings-analysis-table {
+  overflow-x: auto;
+}
+
+.system-settings-analysis-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.system-settings-analysis-table th,
+.system-settings-analysis-table td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ant-color-split, rgba(5, 5, 5, 0.08));
+  text-align: start;
+  vertical-align: top;
+}
+
+.system-settings-analysis-table th,
+.system-settings-analysis-table td:nth-child(2),
+.system-settings-analysis-table td:nth-child(3) {
+  white-space: nowrap;
+}
+
 .system-settings-tabs {
   margin-top: 4px;
 }

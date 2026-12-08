@@ -17,6 +17,7 @@ from app.core.alert_stats import build_alert_trend, get_alert_period_spec
 from app.core.database_models import Algorithm, VideoSource, Alert, AlertReview, MLModel, SourceHealthLog, Workflow
 from app.core.database_models import db
 from app.config import (
+    ANALYSIS_TARGET_FPS,
     ALGORITHM_TEST_MAX_IMAGE_BYTES,
     FRAME_SAVE_PATH,
     SNAPSHOT_SAVE_PATH,
@@ -518,6 +519,7 @@ def get_system_video_decode_config():
         'success': True,
         'config': config.to_dict(),
         'config_source': source,
+        'default_analysis_target_fps': max(1, ANALYSIS_TARGET_FPS),
         'apply_mode': 'worker_auto_restart',
     })
 
@@ -535,8 +537,9 @@ def update_system_video_decode_config():
             'success': True,
             'config': config.to_dict(),
             'config_source': 'database',
+            'default_analysis_target_fps': max(1, ANALYSIS_TARGET_FPS),
             'apply_mode': 'worker_auto_restart',
-            'message': '视频解码配置已保存，worker 将在 5 秒内自动应用',
+            'message': '视频解码配置已保存，受影响的视频源将自动应用',
         })
     except ValueError as exc:
         return jsonify({'success': False, 'error': str(exc)}), 400

@@ -653,6 +653,35 @@ def test_worker_caps_ffmpeg_output_fps_to_consumer_requirement():
     assert worker.expected_fps == 3
 
 
+def test_worker_keeps_capped_ffmpeg_frames_with_arrival_jitter(monkeypatch):
+    def ready_decoder(_decoder_type, **kwargs):
+        decoder = FFmpegRKMPPDecoder(**kwargs)
+        decoder.status = DecoderStatus.READY
+        return decoder
+
+    monkeypatch.setattr(decoder_worker_module.DecoderFactory, 'create_decoder', ready_decoder)
+    source = SimpleNamespace(source_decode_width=640, source_decode_height=360, source_fps=25)
+    worker = DecoderWorker(
+        stream_url='rtsp://camera/stream',
+        analysis_buffer_name='analysis',
+        recording_buffer_name=None,
+        source_info={},
+        decoder_config={'type': 'rk_mpp', 'cap_output_fps': True},
+        analysis_config={'mode': 'fps', 'fps': 2},
+        recording_config={'fps': 4},
+    )
+    worker._create_decode_path(source, direct_rtsp=True)
+
+    assert all(worker._should_write_analysis_frame(t) for t in (100.0, 100.48, 101.0, 101.49))
+
+    worker.recording_buffer_name = 'recording'
+    worker._create_decode_path(source, direct_rtsp=True)
+
+    assert worker._should_write_analysis_frame(102.0)
+    assert not worker._should_write_analysis_frame(102.25)
+    assert worker._should_write_analysis_frame(102.50)
+
+
 def test_rkmpp_rga_scale_pipeline_and_auto_fallback(monkeypatch):
     import app.core.decoder.rk as rk_module
 

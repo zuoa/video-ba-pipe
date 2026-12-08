@@ -15,6 +15,27 @@ def test_nv12_helpers_report_expected_size_and_shape():
     assert get_storage_shape(width, height, "nv12") == (height * 3 // 2, width)
 
 
+@pytest.mark.parametrize("fps", [2, 25])
+def test_reader_discovers_the_live_ringbuffer_rate(fps):
+    options = dict(name=f"nv12_fps_{time.time_ns()}", width=96, height=64, duration_seconds=3)
+    writer = VideoRingBuffer(**options, fps=fps)
+    reader = None
+    try:
+        reader = VideoRingBuffer(**options, create=False, fps=None)
+        frame = np.full((96, 96), 30, dtype=np.uint8)
+        writer.write(frame, timestamp=123.0)
+        assert reader.fps == fps
+        assert reader.capacity == fps * 3
+        loaded, timestamp = reader.peek_with_timestamp(-1)
+        assert timestamp == 123.0
+        np.testing.assert_array_equal(loaded, frame)
+    finally:
+        if reader is not None:
+            reader.close()
+        writer.close()
+        writer.unlink()
+
+
 def test_video_ringbuffer_roundtrips_nv12_frame():
     width = 8
     height = 4

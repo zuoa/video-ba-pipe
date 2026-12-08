@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import threading
+from concurrent.futures import Future
 from typing import Optional, Tuple
 
 import numpy as np
@@ -371,7 +372,7 @@ def nv12_crop_to_rgb(
 
 
 class SharedFrameView:
-    """Thread-safe lazy cache of derived RGB/BGR arrays shared across workflows on one source."""
+    """Thread-safe frame conversions and inference results shared by source workflows."""
 
     __slots__ = (
         "frame",
@@ -381,6 +382,7 @@ class SharedFrameView:
         "_lock",
         "_rgb",
         "_bgr",
+        "_inference_results",
     )
 
     def __init__(
@@ -399,6 +401,31 @@ class SharedFrameView:
         self._lock = threading.Lock()
         self._rgb: Optional[np.ndarray] = None
         self._bgr: Optional[np.ndarray] = None
+        self._inference_results = {}
+
+    def infer_once(self, key, compute):
+        """Run inference once for this frame and model input, even with concurrent callers."""
+        with self._lock:
+            result = self._inference_results.get(key)
+            if result is None:
+                result = Future()
+                self._inference_results[key] = result
+                owner = True
+            else:
+                owner = False
+
+        if not owner:
+            return result.result(), True
+
+        try:
+            value = compute()
+        except BaseException as exc:
+            with self._lock:
+                del self._inference_results[key]
+            result.set_exception(exc)
+            raise
+        result.set_result(value)
+        return value, False
 
     def get_rgb(self) -> np.ndarray:
         rgb = self._rgb

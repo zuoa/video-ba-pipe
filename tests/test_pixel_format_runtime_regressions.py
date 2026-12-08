@@ -1,8 +1,10 @@
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import numpy as np
 
+from app.core.frame_utils import SharedFrameView
 from app.core.video_recorder import VideoRecorder
 from app.plugins.script_algorithm import ScriptAlgorithm
 import app.core.workflow_executor as workflow_executor_module
@@ -23,6 +25,30 @@ class _FakeHookManager:
 class _FakeExecutor:
     def execute(self, func, **kwargs):
         return func(**kwargs), 0.5, True, None
+
+
+def test_shared_frame_runs_matching_inference_once_across_workflows():
+    frame = np.zeros((8, 10, 3), dtype=np.uint8)
+    view = SharedFrameView(frame)
+    ready = threading.Barrier(2)
+    calls = []
+
+    def compute():
+        calls.append(True)
+        return object()
+
+    def infer():
+        ready.wait(timeout=2)
+        return view.infer_once("model", compute)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pending = [executor.submit(infer) for _ in range(2)]
+        (first, first_hit), (second, second_hit) = [future.result(timeout=2) for future in pending]
+
+    assert calls == [True]
+    assert first is second
+    assert first_hit != second_hit
+    assert SharedFrameView(frame.copy()).infer_once("model", compute)[0] is not first
 
 
 def test_video_recorder_treats_decoded_compressed_frames_as_rgb():
@@ -68,8 +94,13 @@ def test_workflow_executor_run_once_uses_configured_pixel_format(monkeypatch):
     executor = WorkflowExecutor.__new__(WorkflowExecutor)
     executor.workflow_id = 1
     executor.running = True
+    executor.test_mode = True
+    executor.node_results_cache = {}
     executor.execution_results = {}
     executor.executed_nodes = []
+    executor.skipped_nodes = set()
+    executor._in_progress_nodes = set()
+    executor._node_completion_events = {}
     executor._state_lock = threading.Lock()
     captured = {}
 

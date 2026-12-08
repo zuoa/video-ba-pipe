@@ -311,6 +311,8 @@ class ScriptAlgorithm(BaseAlgorithm):
                 all_args['frame_bgr'] = _resolve_frame_bgr()
             if 'shm_frame_ref' in param_set:
                 all_args['shm_frame_ref'] = None if frame_modified_by_hook else shm_frame_ref
+            if 'shared_frame_view' in param_set:
+                all_args['shared_frame_view'] = None if frame_modified_by_hook else shared_frame_view
             script_args = {}
             for param_name in param_names:
                 if param_name in all_args:

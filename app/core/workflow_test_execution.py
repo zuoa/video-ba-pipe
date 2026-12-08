@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 
 from app.config import ANALYSIS_TARGET_FPS, FRAME_SAVE_PATH, VIDEO_SAVE_PATH
+from app.core.video_decode_config import get_video_decode_config
 from app.core.algorithm_test_execution import AlgorithmTestInputError, _json_safe
 from app.core.database_models import Workflow
 
@@ -335,7 +336,7 @@ def _collect_video_test(workflow, executor, video_rel_path, video_abs_path):
         source_fps = getattr(workflow.video_source, 'source_fps', ANALYSIS_TARGET_FPS)
         sampled_frames = _iter_counting_frames(
             video_abs_path,
-            max(1, min(ANALYSIS_TARGET_FPS, source_fps)),
+            get_video_decode_config().analysis_fps_for_source(source_fps),
             max_frames=None if counting else 180,
         )
     else:

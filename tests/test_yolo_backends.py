@@ -507,6 +507,30 @@ class BackendConfigTests(unittest.TestCase):
 
 
 class YoloOutputAdapterTests(unittest.TestCase):
+    def test_dense_prefilter_preserves_candidates_and_flat_export_row_indices(self):
+        adapter = YoloOutputAdapter(
+            model_info={"model_postprocess": {"profile": "dense", "score_mode": "flat"}},
+            config={"confidence": 0.75},
+            classes={},
+            input_width=64,
+            input_height=64,
+        )
+        rows = np.array([
+            [0.10, 0.10, 0.20, 0.20, 0.2, 0],
+            [0.20, 0.20, 0.30, 0.30, 0.8, 1],
+            [0.30, 0.30, 0.40, 0.40, 3.0, 2],
+        ], dtype=np.float32)
+
+        def parse(data):
+            return adapter.parse([data.T], (64, 64, 3), 64, 64, 1.0, 0, 0)
+
+        detections, details, _ = parse(rows)
+        self.assertEqual([detection["class"] for detection in detections], [1, 2])
+        self.assertEqual([detail["row_index"] for detail in details], [1, 2])
+        empty, _, metadata = parse(rows[:1])
+        self.assertEqual(empty, [])
+        self.assertNotIn("postprocess_warning", metadata)
+
     def test_dense_profile_auto(self):
         adapter = YoloOutputAdapter(
             model_info={},

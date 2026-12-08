@@ -5,6 +5,7 @@
 下所有激活工作流，避免为每个工作流重复起进程和重复读取 ring buffer。
 """
 import argparse
+import json
 import contextlib
 import os
 import signal
@@ -28,7 +29,6 @@ apply_worker_thread_defaults()
 from app import logger
 from app.config import (
     ANALYSIS_BUFFER_SECONDS,
-    ANALYSIS_TARGET_FPS,
     SOURCE_HOST_WORKFLOW_NODE_WORKERS,
     VIDEO_FRAME_PIXEL_FORMAT,
     WORKFLOW_ZERO_COPY_FRAMES,
@@ -43,6 +43,7 @@ from app.core.database_models import (
 )
 from app.core.frame_utils import SharedFrameView
 from app.core.ringbuffer import VideoRingBuffer
+from app.core.video_decode_config import VIDEO_ANALYSIS_SAMPLE_SECONDS, VIDEO_ANALYSIS_STATUS_PREFIX
 from app.core.workflow_debug_log import (
     close_workflow_debug_handle,
     flush_workflow_debug,
@@ -85,6 +86,8 @@ class WorkflowRunner:
         self._failure = None
         self._running = True
         self._consecutive_errors = 0
+        self._completed_frames = 0
+        self._fps_sample_at = time.monotonic()
         self._thread = threading.Thread(
             target=self._run,
             name=f"workflow-runner-{self.workflow_id}",
@@ -115,6 +118,13 @@ class WorkflowRunner:
             failure = self._failure
             self._failure = None
             return failure
+
+    def sample_fps(self, now: float) -> float:
+        with self._condition:
+            fps = self._completed_frames / max(now - self._fps_sample_at, 0.001)
+            self._fps_sample_at = now
+            self._completed_frames = 0
+        return round(fps, 2)
 
     def stop(self):
         with self._condition:
@@ -182,6 +192,8 @@ class WorkflowRunner:
                         shared_frame_view=frame_view,
                         shm_frame_ref=shm_ref,
                     )
+                    with self._condition:
+                        self._completed_frames += 1
                     self._consecutive_errors = 0
                 except Exception as exc:
                     self._consecutive_errors += 1
@@ -223,7 +235,8 @@ class SourceWorkflowHost:
         self.failed_workflows = {}
         self.ready_announced = False
         self.last_frame_timestamp = None
-        self._poll_interval_seconds = min(0.05, 0.25 / max(1, int(ANALYSIS_TARGET_FPS)))
+        self._poll_interval_seconds = 0.05
+        self._analysis_report_at = time.monotonic()
         self.node_executor = None
         if SOURCE_HOST_WORKFLOW_NODE_WORKERS > 0:
             self.node_executor = ThreadPoolExecutor(
@@ -306,7 +319,6 @@ class SourceWorkflowHost:
             self._activate_workflow(workflow)
 
     def _setup_buffer(self):
-        analysis_fps = max(1, min(int(self.source.source_fps), int(ANALYSIS_TARGET_FPS)))
         last_error = None
         for attempt in range(1, BUFFER_CONNECT_MAX_RETRIES + 1):
             try:
@@ -316,7 +328,7 @@ class SourceWorkflowHost:
                     width=self.source.source_decode_width,
                     height=self.source.source_decode_height,
                     pixel_format=VIDEO_FRAME_PIXEL_FORMAT,
-                    fps=analysis_fps,
+                    fps=None,
                     duration_seconds=ANALYSIS_BUFFER_SECONDS,
                 )
                 break
@@ -341,6 +353,7 @@ class SourceWorkflowHost:
 
         shm_name = self.source.analysis_buffer_name if os.name == 'nt' else f"/{self.source.analysis_buffer_name}"
         resource_tracker.unregister(shm_name, 'shared_memory')
+        self._poll_interval_seconds = min(0.05, 0.25 / self.buffer.fps)
 
     def _setup_executors(self):
         workflows = self._load_workflows()
@@ -403,6 +416,23 @@ class SourceWorkflowHost:
             f"视频源 {self.source_id} 在 {SOURCE_ROTATION_STARTUP_TIMEOUT_SECONDS}s 内没有首帧"
         )
 
+    def _report_analysis_fps(self):
+        now = time.monotonic()
+        if now - self._analysis_report_at < VIDEO_ANALYSIS_SAMPLE_SECONDS:
+            return
+        self._analysis_report_at = now
+        payload = {
+            'source_id': self.source_id,
+            'source_name': self.source.name,
+            'target_fps': self.buffer.fps,
+            'buffer_bytes': self.buffer.total_size,
+            'workflows': [
+                {'id': workflow_id, 'name': runner.workflow.name, 'fps': runner.sample_fps(now)}
+                for workflow_id, runner in self.runners.items()
+            ],
+        }
+        print(VIDEO_ANALYSIS_STATUS_PREFIX + json.dumps(payload, ensure_ascii=False), flush=True)
+
     def run(self):
         if not self.running:
             return
@@ -417,6 +447,7 @@ class SourceWorkflowHost:
                 self._retry_failed_workflows()
                 self._collect_runner_failures()
                 self._announce_ready_if_runnable()
+                self._report_analysis_fps()
 
                 if not self.runners:
                     if self.failed_workflows:

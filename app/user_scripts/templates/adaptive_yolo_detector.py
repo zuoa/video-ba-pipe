@@ -24,7 +24,7 @@ from app.user_scripts.common.roi import (
     remap_detections_to_full_frame,
     split_regions,
 )
-from app.user_scripts.common.yolo_backends import create_backend
+from app.user_scripts.common.yolo_backends import RKNNBackend, create_backend
 
 
 SCRIPT_METADATA = {
@@ -482,6 +482,7 @@ def process(
     frame_width: int = None,
     frame_height: int = None,
     pixel_format: str = 'nv12',
+    shared_frame_view=None,
 ) -> dict:
     from app import logger
     from app.core.frame_utils import nv12_to_rgb
@@ -500,7 +501,10 @@ def process(
     )
     if pixel_format == 'nv12' and not frame_looks_rgb:
         try:
-            frame = nv12_to_rgb(frame, width=frame_width, height=frame_height)
+            if shared_frame_view is not None:
+                frame = shared_frame_view.get_rgb()
+            else:
+                frame = nv12_to_rgb(frame, width=frame_width, height=frame_height)
         except Exception as exc:
             logger.error(f"[自适应YOLO检测] NV12 转 RGB 失败: {exc}", exc_info=True)
             return build_result([], metadata={
@@ -539,7 +543,12 @@ def process(
             )
         else:
             frame_to_detect, _ = apply_roi(frame, [], roi_regions_effective)
-            detections, detections_detail, backend_metadata = backend.infer(frame_to_detect)
+            if shared_frame_view is not None and frame_to_detect is frame and isinstance(backend, RKNNBackend):
+                detections, detections_detail, backend_metadata = backend.infer(
+                    frame_to_detect, shared_frame_view=shared_frame_view
+                )
+            else:
+                detections, detections_detail, backend_metadata = backend.infer(frame_to_detect)
     except Exception as exc:
         logger.error(
             f"[自适应YOLO检测] 推理失败: backend={backend.name}, "

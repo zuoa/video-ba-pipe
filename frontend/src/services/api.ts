@@ -757,6 +757,7 @@ export interface InferenceResourceStatus {
   };
   gpus?: InferenceGpuStatus[];
   source_host_count?: number;
+  video_analysis?: VideoAnalysisSourceStatus[];
   source_rotation?: SourceRotationRuntimeStatus;
   memory?: {
     total_mb: number;
@@ -768,6 +769,14 @@ export interface InferenceResourceStatus {
     swap_usage_percent: number;
   };
   reconcile_error?: string | null;
+}
+
+export interface VideoAnalysisSourceStatus {
+  source_id: number;
+  source_name: string;
+  target_fps: number;
+  buffer_bytes: number;
+  workflows: { id: number; name: string; fps: number }[];
 }
 
 export interface InferenceResourceResponse {
@@ -797,12 +806,14 @@ export async function updateInferenceResourceConfig(data: InferenceResourceConfi
 
 export interface VideoDecodeConfig {
   decode_keyframes_only: boolean;
+  analysis_target_fps?: number | null;
 }
 
 export interface VideoDecodeConfigResponse {
   success: boolean;
   config: VideoDecodeConfig;
   config_source: 'database' | 'environment';
+  default_analysis_target_fps?: number;
   apply_mode: 'worker_auto_restart';
   message?: string;
 }

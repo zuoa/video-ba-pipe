@@ -53,7 +53,7 @@ from app.config import (
 from app.core.compressed_ringbuffer import CompressedVideoRingBuffer
 from app.core.database_models import VideoSource, close_database_connection, db
 from app.core.decoder import DecoderFactory
-from app.core.decoder.async_dec import SOFTWARE_DECODE_FALLBACK_EXIT_CODE
+from app.core.decoder.async_dec import AsyncFFmpegDecoder, SOFTWARE_DECODE_FALLBACK_EXIT_CODE
 from app.core.decoder.base import DecoderStatus
 from app.core.hw_decode_budget import NVDEC_DECODER_TYPES, RKMPP_DECODER_TYPES
 from app.core.ringbuffer import VideoRingBuffer
@@ -119,6 +119,7 @@ class DecoderWorker:
         self.analysis_target_fps = max(1, int(self.analysis_config.get('fps', ANALYSIS_TARGET_FPS)))
         self.analysis_last_write_time = 0.0
         self.analysis_frame_interval = 1.0 / self.analysis_target_fps if self.analysis_target_fps > 0 else 0.0
+        self.analysis_rate_limited_by_decoder = False
 
         self.recording_target_fps = max(1, int(self.recording_config.get('fps', RECORDING_FPS)))
         self.recording_last_write_time = 0.0
@@ -400,6 +401,11 @@ class DecoderWorker:
         if self.decoder.status != DecoderStatus.READY:
             raise RuntimeError(f"解码器初始化失败: {decoder_type}")
 
+        output_fps = kwargs.get('output_fps', 0)
+        self.analysis_rate_limited_by_decoder = (
+            isinstance(self.decoder, AsyncFFmpegDecoder)
+            and 0 < output_fps <= self.analysis_target_fps
+        )
         self.direct_rtsp_active = direct_rtsp
         if self.streamer is not None:
             self.streamer.add_packet_handler(self.decoder.send_packet)
@@ -413,6 +419,7 @@ class DecoderWorker:
         self.streamer = None
         self.decoder = None
         self.direct_rtsp_active = False
+        self.analysis_rate_limited_by_decoder = False
         if streamer is not None:
             try:
                 streamer.stop()
@@ -502,7 +509,9 @@ class DecoderWorker:
             return False
 
         if self.analysis_sample_mode == 'fps':
-            if self.analysis_frame_interval == 0:
+            # FFmpeg's fps filter already samples the stream. A second gate on
+            # arrival time drops frames when a nominal interval arrives early.
+            if self.analysis_rate_limited_by_decoder or self.analysis_frame_interval == 0:
                 return True
             if current_time - self.analysis_last_write_time >= self.analysis_frame_interval:
                 self.analysis_last_write_time = current_time

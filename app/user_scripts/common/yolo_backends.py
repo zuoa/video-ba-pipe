@@ -557,19 +557,44 @@ def _normalize_score_array(values: np.ndarray) -> np.ndarray:
     return scores
 
 
-def _collect_row_items_from_dense_outputs(outputs: List[Any]) -> List[Dict[str, Any]]:
+def _dense_candidate_indices(rows, class_count, score_mode, confidence_threshold):
+    """Skip rows whose scores cannot meet the threshold before creating Python objects."""
+    columns = rows.shape[1]
+    if columns < 5:
+        return range(len(rows))
+    class_only = score_mode == "class_only" or (
+        score_mode == "auto" and columns > 6 and columns == 4 + class_count
+    )
+    if class_only:
+        scores = rows[:, 4:]
+        upper_bound = scores.max(axis=1).astype(np.float64)
+        in_range = (scores.min(axis=1) >= 0.0) & (upper_bound <= 1.0)
+    else:
+        # Objectness times class confidence cannot exceed objectness. Flat
+        # exports use that same column as their final confidence.
+        upper_bound = rows[:, 4].astype(np.float64)
+        in_range = (upper_bound >= 0.0) & (upper_bound <= 1.0)
+        in_range &= np.isfinite(rows[:, 5:]).all(axis=1)
+    return np.flatnonzero(~(in_range & (upper_bound < confidence_threshold)))
+
+
+def _collect_row_items_from_dense_outputs(
+    outputs: List[Any], class_count: int, score_mode: str, confidence_threshold: float
+) -> Tuple[List[Dict[str, Any]], bool]:
     row_items = []
+    has_rows = False
     for output_idx, output in enumerate(outputs or []):
-        rows = _flatten_output(output)
+        rows = np.asarray(_flatten_output(output), dtype=np.float32)
         if rows.size == 0:
             continue
-        for row_idx, row in enumerate(rows):
+        has_rows = True
+        for row_idx in _dense_candidate_indices(rows, class_count, score_mode, confidence_threshold):
             row_items.append({
-                "row": np.asarray(row, dtype=np.float32).reshape(-1),
+                "row": rows[row_idx],
                 "output_index": output_idx,
                 "row_index": row_idx,
             })
-    return row_items
+    return row_items, has_rows
 
 
 def _extract_confidence_and_class(
@@ -795,11 +820,14 @@ class YoloOutputAdapter:
             metadata["postprocess_warning"] = warning
 
         row_items: List[Dict[str, Any]] = []
+        has_dense_rows = False
         bbox_format = self.bbox_format
         score_mode = self.score_mode
 
         if resolved_profile == "dense":
-            row_items = _collect_row_items_from_dense_outputs(outputs)
+            row_items, has_dense_rows = _collect_row_items_from_dense_outputs(
+                outputs, self.class_count, score_mode, float(self.config.get("confidence", 0.6))
+            )
         elif resolved_profile == "head_decoded":
             row_items = self._collect_decoded_head_rows(outputs)
         elif resolved_profile == "head_anchor_based":
@@ -813,7 +841,7 @@ class YoloOutputAdapter:
         else:
             return [], [], metadata
 
-        if not row_items and warning is None:
+        if not row_items and not has_dense_rows and warning is None:
             metadata["postprocess_warning"] = (
                 "模型输出未能匹配当前后处理适配配置，请根据 output shape 调整 profile/layout/anchors/strides。"
             )
@@ -1893,7 +1921,7 @@ class RKNNBackend(BaseYoloBackend):
         self._runtime_key, self._runtime_entry = _acquire_rknn_runtime(model_path, config)
         self.model = self._runtime_entry.runtime
 
-    def infer(self, frame: np.ndarray):
+    def infer(self, frame: np.ndarray, *, shared_frame_view=None):
         image, scale, pad_x, pad_y = _letterbox(frame, self.input_width, self.input_height)
         if self.rknn_input_format == "bgr":
             image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
@@ -1902,9 +1930,30 @@ class RKNNBackend(BaseYoloBackend):
         entry = self._runtime_entry
         if entry is None:
             raise RuntimeError("RKNN backend 已关闭")
-        with entry.inference_lock:
-            with _rknn_native_call_lock():
-                outputs = self.model.inference(inputs=[image])
+
+        def run_model():
+            queued_at = time.perf_counter()
+            with entry.inference_lock:
+                with _rknn_native_call_lock():
+                    started_at = time.perf_counter()
+                    outputs = self.model.inference(inputs=[image])
+                    finished_at = time.perf_counter()
+            return outputs, (started_at - queued_at) * 1000, (finished_at - started_at) * 1000
+
+        timing = {"rknn_cache_hit": False}
+        if shared_frame_view is None:
+            outputs, lock_ms, native_ms = run_model()
+        else:
+            cache_key = (self._runtime_key, self.input_width, self.input_height, self.rknn_input_format)
+            requested_at = time.perf_counter()
+            (outputs, lock_ms, native_ms), hit = shared_frame_view.infer_once(cache_key, run_model)
+            timing["rknn_cache_hit"] = hit
+            if hit:
+                timing["rknn_cache_wait_ms"] = (time.perf_counter() - requested_at) * 1000
+        if not timing["rknn_cache_hit"]:
+            timing.update(rknn_lock_wait_ms=lock_ms, rknn_native_ms=native_ms)
+
+        post_started_at = time.perf_counter()
         detections, details, adapter_metadata = self.output_adapter.parse(
             outputs=outputs,
             frame_shape=frame.shape,
@@ -1922,6 +1971,8 @@ class RKNNBackend(BaseYoloBackend):
             },
             "rknn_input_format": self.rknn_input_format,
             "nms_iou": float(self.config.get("nms_iou", 0.7)),
+            "rknn_postprocess_ms": (time.perf_counter() - post_started_at) * 1000,
+            **timing,
             **adapter_metadata,
         }
 

@@ -8,17 +8,28 @@ from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
 from app import logger
-from app.config import DECODE_KEYFRAMES_ONLY
+from app.config import ANALYSIS_TARGET_FPS, DECODE_KEYFRAMES_ONLY
 from app.core.database_models import SystemSetting
 
 
 VIDEO_DECODE_SETTING_KEY = "video_decode_config"
 VIDEO_DECODE_CONFIG_REFRESH_SECONDS = 5.0
+VIDEO_ANALYSIS_SAMPLE_SECONDS = 5.0
+VIDEO_ANALYSIS_STATUS_PREFIX = "VIDEO_ANALYSIS_STATUS:"
 
 
 @dataclass(frozen=True)
 class VideoDecodeConfig:
     decode_keyframes_only: bool = DECODE_KEYFRAMES_ONLY
+    # None inherits the deployment default. Zero follows each source's cap.
+    analysis_target_fps: Optional[int] = None
+
+    def analysis_fps_for_source(self, source_fps: int) -> int:
+        source_fps = max(1, int(source_fps))
+        if self.analysis_target_fps == 0:
+            return source_fps
+        target = self.analysis_target_fps or max(1, ANALYSIS_TARGET_FPS)
+        return min(source_fps, target)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -37,7 +48,10 @@ def normalize_video_decode_config(
             value = False
         else:
             value = DECODE_KEYFRAMES_ONLY
-    return VideoDecodeConfig(decode_keyframes_only=bool(value))
+    fps = data.get("analysis_target_fps")
+    if type(fps) is not int or fps < 0:
+        fps = None
+    return VideoDecodeConfig(decode_keyframes_only=bool(value), analysis_target_fps=fps)
 
 
 def load_video_decode_config(
@@ -73,8 +87,10 @@ def save_video_decode_config(
     value = data.get("decode_keyframes_only")
     if not isinstance(value, bool):
         raise ValueError("仅解码关键帧必须是布尔值")
+    fps = data.get("analysis_target_fps")
+    if fps is not None and (type(fps) is not int or fps < 0):
+        raise ValueError("分析帧率上限必须是非负整数或 null")
 
-    config = VideoDecodeConfig(decode_keyframes_only=value)
     record, _ = SystemSetting.get_or_create(
         key=VIDEO_DECODE_SETTING_KEY,
         defaults={
@@ -84,7 +100,17 @@ def save_video_decode_config(
             "updated_by": updated_by,
         },
     )
-    record.value = json.dumps(config.to_dict(), ensure_ascii=False)
+    # Clients from older releases save only the keyframe policy.
+    if "analysis_target_fps" not in data:
+        try:
+            fps = normalize_video_decode_config(json.loads(record.value or "{}")).analysis_target_fps
+        except (TypeError, ValueError):
+            fps = None
+    config = VideoDecodeConfig(decode_keyframes_only=value, analysis_target_fps=fps)
+    record.value = json.dumps(
+        {key: value for key, value in config.to_dict().items() if value is not None},
+        ensure_ascii=False,
+    )
     record.description = "视频解码策略配置"
     record.updated_at = datetime.now()
     record.updated_by = updated_by

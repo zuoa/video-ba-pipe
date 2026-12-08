@@ -29,7 +29,6 @@ from app.config import (
     ALGORITHM_TEST_WORKER_TOKEN,
     ALGORITHM_TEST_WORKER_URL,
     ANALYSIS_BUFFER_SECONDS,
-    ANALYSIS_TARGET_FPS,
     APP_DIR,
     VIDEO_FRAME_PIXEL_FORMAT,
 )
@@ -79,7 +78,6 @@ def collect_source_health(source_id: int) -> Tuple[Dict[str, Any], int]:
         "enabled": source.enabled,
         "probed_at": time.time(),
     }
-    analysis_fps = max(1, min(int(source.source_fps), int(ANALYSIS_TARGET_FPS)))
     buffer = None
     try:
         buffer = VideoRingBuffer(
@@ -88,7 +86,7 @@ def collect_source_health(source_id: int) -> Tuple[Dict[str, Any], int]:
             width=source.source_decode_width,
             height=source.source_decode_height,
             pixel_format=VIDEO_FRAME_PIXEL_FORMAT,
-            fps=analysis_fps,
+            fps=None,
             duration_seconds=ANALYSIS_BUFFER_SECONDS,
         )
         _untrack_attached_shared_memory(buffer)

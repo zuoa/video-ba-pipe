@@ -18,7 +18,6 @@ from app import logger
 from app.config import (
     APP_DIR,
     ANALYSIS_BUFFER_SECONDS,
-    ANALYSIS_TARGET_FPS,
     DECODE_KEYFRAMES_ONLY,
     VIDEO_DECODER_TYPE,
     VIDEO_FRAME_PIXEL_FORMAT,
@@ -96,7 +95,10 @@ from app.core.recording_storage_config import (
     get_recording_storage_config,
 )
 from app.core.video_decode_config import (
+    VIDEO_ANALYSIS_SAMPLE_SECONDS,
+    VIDEO_ANALYSIS_STATUS_PREFIX,
     VIDEO_DECODE_CONFIG_REFRESH_SECONDS,
+    VideoDecodeConfig,
     get_video_decode_config,
 )
 from app.core.workflow_runtime import (
@@ -179,7 +181,7 @@ class OutputReader(threading.Thread):
         process,
         log_label,
         stream_type='stdout',
-        on_line: Optional[Callable[[str], None]] = None,
+        on_line: Optional[Callable[[str], Optional[bool]]] = None,
         target_logger=None,
     ):
         super().__init__(daemon=True)
@@ -201,7 +203,8 @@ class OutputReader(threading.Thread):
                     log_msg = line.rstrip('\n\r')
                     if self.on_line is not None:
                         try:
-                            self.on_line(log_msg)
+                            if self.on_line(log_msg):
+                                continue
                         except Exception as exc:
                             logger.warning(f"[{self.log_label}] 处理子进程状态消息失败: {exc}")
                     if self.stream_type == 'stderr':
@@ -248,6 +251,7 @@ class Orchestrator:
         self.video_decode_config = get_video_decode_config()
         self.decode_keyframes_only = self.video_decode_config.decode_keyframes_only
         self.last_video_decode_config_refresh_at = 0.0
+        self._analysis_rate_restarting_source = None
         # MediaMTX 路径周期同步节流时间戳
         self._last_mediamtx_sync_at = 0.0
 
@@ -657,6 +661,12 @@ class Orchestrator:
             "gpu_scheduler": stats.get("gpu_scheduler") or {},
             "gpus": stats.get("gpus") or [],
             "source_host_count": len(self.workflow_hosts),
+            "video_analysis": [
+                sample
+                for host in self.workflow_hosts.values()
+                if (sample := host.get("video_analysis"))
+                and now - sample["sampled_at"] <= 3 * VIDEO_ANALYSIS_SAMPLE_SECONDS
+            ],
             "source_rotation": self._rotation_runtime_status(),
             "memory": collect_portable_memory_status(),
             "reconcile_error": self.inference_reconcile_error,
@@ -1932,7 +1942,7 @@ class Orchestrator:
             decode_keyframes_only = False
             logger.warning(f"视频源 {source.id} 使用单源全帧软解降级模式")
 
-        analysis_fps = max(1, min(int(source.source_fps), int(ANALYSIS_TARGET_FPS)))
+        analysis_fps = self._analysis_fps_for_source(source)
         analysis_buffer = VideoRingBuffer(
             name=source.analysis_buffer_name,
             create=True,
@@ -2175,6 +2185,8 @@ class Orchestrator:
         current_signature = self._runtime_source_config_signature(source)
         if process_signature == current_signature:
             return False
+        if process_signature and process_signature[-1] != current_signature[-1]:
+            return True
 
         marker = get_matching_deferred_stream_switch(source)
         if marker is None or not process_signature:
@@ -2197,6 +2209,7 @@ class Orchestrator:
         signature = list((
             *self._source_config_signature(source),
             self._configured_decode_keyframes_only(source),
+            self._analysis_fps_for_source(source),
         ))
         if source_url is not None:
             signature[1] = source_url
@@ -2206,6 +2219,22 @@ class Orchestrator:
                 allow_unknown=True,
             )
         return tuple(signature)
+
+    def _analysis_fps_for_source(self, source: VideoSource) -> int:
+        config = getattr(self, 'video_decode_config', None) or VideoDecodeConfig()
+        return config.analysis_fps_for_source(source.source_fps)
+
+    def _clear_completed_analysis_restart(self):
+        source_id = getattr(self, '_analysis_rate_restarting_source', None)
+        if source_id is None:
+            return
+        buffer = self.buffers.get(source_id)
+        if (
+            source_id not in self.desired_source_ids
+            or source_id in self.source_backoff
+            or (buffer is not None and buffer.get_stats()['count'] > 0)
+        ):
+            self._analysis_rate_restarting_source = None
 
     @staticmethod
     def _build_decoder_args(
@@ -2495,16 +2524,25 @@ class Orchestrator:
             ):
                 started_this_tick += 1
 
+        self._clear_completed_analysis_restart()
         for source in VideoSource.select().where(
             VideoSource.status.in_(['STARTING', 'RUNNING'])
         ):
             if source.id in self.desired_source_ids:
                 if self._source_config_requires_reload(source):
+                    buffer = self.buffers.get(source.id)
+                    changing_rate = (
+                        buffer is not None and buffer.fps != self._analysis_fps_for_source(source)
+                    )
+                    if changing_rate and getattr(self, '_analysis_rate_restarting_source', None) is not None:
+                        continue
                     logger.info(
                         '视频源 ID %s 运行配置已变化，正在重启接流解码进程',
                         source.id,
                     )
                     self._stop_source(source)
+                    if changing_rate:
+                        self._analysis_rate_restarting_source = source.id
                 continue
             if self.rotation_config.enabled:
                 self._begin_rotation_drain(source, '不在当前轮转批次')
@@ -2720,9 +2758,9 @@ class Orchestrator:
         self.video_decode_config = updated
         self.decode_keyframes_only = updated.decode_keyframes_only
         logger.info(
-            "视频解码配置已更新: decode_keyframes_only=%s；"
-            "继承系统配置的视频源将自动重启",
+            "视频解码配置已更新: decode_keyframes_only=%s, analysis_target_fps=%s",
             self.decode_keyframes_only,
+            updated.analysis_target_fps,
         )
     
     def _start_source_host(
@@ -2768,6 +2806,13 @@ class Orchestrator:
             ready_event = threading.Event()
 
             def handle_stdout_line(line: str):
+                if line.startswith(VIDEO_ANALYSIS_STATUS_PREFIX):
+                    status = json.loads(line[len(VIDEO_ANALYSIS_STATUS_PREFIX):])
+                    host = self.workflow_hosts.get(source_id)
+                    if host and host['process'] is workflow_p:
+                        status['sampled_at'] = time.monotonic()
+                        host['video_analysis'] = status
+                    return True
                 if line.strip() == f"SOURCE_HOST_READY:{source_id}":
                     ready_event.set()
                     self.inference_admission.mark_source_ready(source_id)

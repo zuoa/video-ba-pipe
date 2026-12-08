@@ -1,5 +1,6 @@
 // English templates preserve numbered placeholders for localized word order.
 export const uiTemplatesEnglish: Record<string, string> = {
+  "使用部署默认值（__VAR0__ FPS）": "Use deployment default (__VAR0__ FPS)",
   "推理 Worker：__VAR0__": "Inference worker: __VAR0__",
   "已选 __VAR0__ 个编排": "__VAR0__ workflows selected",
   "最新 __VAR0__ / __VAR1__": "Latest __VAR0__ / __VAR1__",

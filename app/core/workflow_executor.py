@@ -26,7 +26,6 @@ from app import logging
 logger = logging.getLogger("workflow_executor")
 from app.config import (
     ANALYSIS_BUFFER_SECONDS,
-    ANALYSIS_TARGET_FPS,
     FRAME_SAVE_PATH,
     VIDEO_SAVE_PATH,
     RECORDING_BUFFER_DURATION,
@@ -1032,7 +1031,6 @@ class WorkflowExecutor:
 
         self.video_source = VideoSource.get_by_id(source_id)
         analysis_buffer_name = self.video_source.analysis_buffer_name
-        analysis_fps = max(1, min(int(self.video_source.source_fps), int(ANALYSIS_TARGET_FPS)))
 
         logger.info(f"[Workflow-{self.workflow_id}] 启动 Workflow {self.workflow.name} (ID: {self.workflow_id})，处理视频源 {self.video_source.name} (ID: {self.video_source.source_code})")
 
@@ -1048,12 +1046,12 @@ class WorkflowExecutor:
                     width=self.video_source.source_decode_width,
                     height=self.video_source.source_decode_height,
                     pixel_format=VIDEO_FRAME_PIXEL_FORMAT,
-                    fps=analysis_fps,
+                    fps=None,
                     duration_seconds=ANALYSIS_BUFFER_SECONDS
                 )
                 logger.info(
                     f"已连接分析缓冲区: {analysis_buffer_name} "
-                    f"(fps={analysis_fps}, duration={ANALYSIS_BUFFER_SECONDS}s, "
+                    f"(fps={self.buffer.fps}, duration={ANALYSIS_BUFFER_SECONDS}s, "
                     f"capacity={self.buffer.capacity}, frame_shape={self.buffer.frame_shape}, "
                     f"pixel_format={self.buffer.pixel_format})"
                 )
@@ -5173,7 +5171,7 @@ class WorkflowExecutor:
         error_count = 0
         max_consecutive_errors = 10
 
-        poll_interval = min(0.05, 0.25 / max(1, int(ANALYSIS_TARGET_FPS)))
+        poll_interval = min(0.05, 0.25 / self.buffer.fps)
 
         try:
             while self.running:

@@ -69,6 +69,12 @@ const validateAndGetAllFields = async (form: FormInstance) => {
   return form.getFieldsValue(true);
 };
 
+type VideoDecodeFormValues = {
+  decode_keyframes_only: boolean;
+  analysis_fps_mode: 'default' | 'custom' | 'unlimited';
+  analysis_fps_value?: number;
+};
+
 const NODE_ID_SOURCE_LABELS: Record<string, string> = {
   environment: tr("环境变量"),
   mac: tr("MAC 地址"),
@@ -233,7 +239,7 @@ ${JSON.stringify(mediaContracts, null, 2)}
 const SystemSettingsPage: React.FC = () => {
   const [vlForm] = Form.useForm();
   const [rotationForm] = Form.useForm();
-  const [videoDecodeForm] = Form.useForm();
+  const [videoDecodeForm] = Form.useForm<VideoDecodeFormValues>();
   const [recordingForm] = Form.useForm();
   const [opsForm] = Form.useForm();
   const [publicMediaForm] = Form.useForm();
@@ -261,11 +267,13 @@ const SystemSettingsPage: React.FC = () => {
   const [deliveryStats, setDeliveryStats] = useState<AlertDeliveryStats>({ pending: 0, processing: 0, retrying: 0, failed: 0 });
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [videoDecodeConfigSource, setVideoDecodeConfigSource] = useState<'database' | 'environment'>('environment');
+  const [defaultAnalysisFps, setDefaultAnalysisFps] = useState<number | null>(null);
   const recordingEnabled = Form.useWatch('recording_enabled', recordingForm) ?? false;
   const videoMaxGb = Form.useWatch('video_max_gb', recordingForm) ?? 20;
   const imageMaxGb = Form.useWatch('image_max_gb', recordingForm) ?? 10;
   const rotationEnabled = Form.useWatch('enabled', rotationForm) ?? false;
   const decodeKeyframesOnly = Form.useWatch('decode_keyframes_only', videoDecodeForm) ?? false;
+  const analysisFpsMode = Form.useWatch('analysis_fps_mode', videoDecodeForm);
   const opsEnabled = Form.useWatch('enabled', opsForm) ?? false;
   const mediaSigningEnabled = Form.useWatch('sign_media_urls', publicMediaForm) ?? true;
   const mediaDeliveryMode = Form.useWatch('delivery_mode', publicMediaForm) ?? 'url';
@@ -282,6 +290,7 @@ const SystemSettingsPage: React.FC = () => {
   const dwellSeconds = Form.useWatch('dwell_seconds', rotationForm) ?? 30;
   const inferenceStatus = inferenceResource?.status;
   const workerOnline = inferenceStatus?.worker_online ?? false;
+  const analysisSources = workerOnline ? inferenceStatus?.video_analysis ?? [] : [];
   const rotationRuntime = (
     workerOnline ? inferenceStatus?.source_rotation : rotationFallbackRuntime
   ) || rotationFallbackRuntime;
@@ -351,7 +360,13 @@ const SystemSettingsPage: React.FC = () => {
       setConfiguredCandidateCount(rotationResponse?.configured_candidate_count || 0);
       setRotationFallbackRuntime(rotationResponse?.runtime_status || null);
       setRotationWorstRevisitSeconds(rotationResponse?.estimated_revisit_seconds?.worst || 0);
-      videoDecodeForm.setFieldsValue(videoDecodeResponse.config);
+      const analysisFps = videoDecodeResponse.config.analysis_target_fps;
+      videoDecodeForm.setFieldsValue({
+        decode_keyframes_only: videoDecodeResponse.config.decode_keyframes_only,
+        analysis_fps_mode: analysisFps == null ? 'default' : analysisFps === 0 ? 'unlimited' : 'custom',
+        analysis_fps_value: analysisFps && analysisFps > 0 ? analysisFps : undefined,
+      });
+      setDefaultAnalysisFps(videoDecodeResponse.default_analysis_target_fps ?? null);
       setVideoDecodeConfigSource(videoDecodeResponse.config_source);
       recordingForm.setFieldsValue(recordingResponse.config);
       setStorageUsage(recordingResponse.usage);
@@ -452,10 +467,16 @@ const SystemSettingsPage: React.FC = () => {
     ] = results.map((result) => (result.status === 'fulfilled' ? result.value : undefined));
     try {
       setSaving(true);
+      const { analysis_fps_mode, analysis_fps_value, decode_keyframes_only } = videoDecodeValues as VideoDecodeFormValues;
       const [, , , , , inferenceResponse, faceResponse] = await Promise.all([
         updateVlConfig(vlValues),
         updateSourceRotationConfig(rotationValues),
-        updateVideoDecodeConfig(videoDecodeValues),
+        updateVideoDecodeConfig({
+          decode_keyframes_only,
+          analysis_target_fps: analysis_fps_mode === 'unlimited'
+            ? 0
+            : analysis_fps_mode === 'custom' ? analysis_fps_value : null,
+        }),
         updateRecordingStorageConfig(recordingValues),
         updateOpsNotificationConfig(opsValues),
         updateInferenceResourceConfig(inferenceValues),
@@ -911,7 +932,7 @@ const SystemSettingsPage: React.FC = () => {
                     message={decodeKeyframesOnly ? tr("仅解码关键帧已开启") : tr("当前解码全部帧")}
                     description={decodeKeyframesOnly
                       ? tr("仅适合明确接受降低时间分辨率的场景；保存后，继承系统配置的视频源会在 5 秒内自动重启。")
-                      : tr("默认推荐配置。算法始终消费解码队列中的最新帧，减少队列堆积造成的画面延迟。")}
+                      : tr("解码后的画面按分析帧率送入编排。")}
                   />
 
                   <Form form={videoDecodeForm} layout="vertical">
@@ -923,7 +944,62 @@ const SystemSettingsPage: React.FC = () => {
                     >
                       <Switch checkedChildren={tr("开启")} unCheckedChildren={tr("关闭")} />
                     </Form.Item>
+                    <Form.Item
+                      name="analysis_fps_mode"
+                      label={tr("全局分析帧率上限")}
+                      extra={tr("每路分析帧率受视频源自身的解码帧率约束。提高帧率会增加共享内存和推理负载。保存后，受影响的视频源逐路重启。")}
+                    >
+                      <Select options={[
+                        {
+                          value: 'default',
+                          label: defaultAnalysisFps == null
+                            ? tr("使用部署默认值")
+                            : trf("使用部署默认值（__VAR0__ FPS）", [defaultAnalysisFps]),
+                        },
+                        { value: 'custom', label: tr("自定义上限") },
+                        { value: 'unlimited', label: tr("不设全局上限，跟随视频源") },
+                      ]} />
+                    </Form.Item>
+                    {analysisFpsMode === 'custom' ? (
+                      <Form.Item
+                        name="analysis_fps_value"
+                        label={tr("分析帧率上限（FPS）")}
+                        rules={[{ required: true, type: 'integer', min: 1, message: tr("请输入大于等于 1 的整数") }]}
+                      >
+                        <InputNumber min={1} precision={0} style={{ width: '100%' }} />
+                      </Form.Item>
+                    ) : null}
                   </Form>
+                  {analysisSources.length > 0 ? (
+                    <div className="system-settings-analysis-table">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th scope="col">{tr("视频源")}</th>
+                            <th scope="col">{tr("当前目标帧率")}</th>
+                            <th scope="col">{tr("分析缓冲区")}</th>
+                            <th scope="col">{tr("编排实际处理帧率")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {analysisSources.map((source) => (
+                            <tr key={source.source_id}>
+                              <th scope="row">{source.source_name}</th>
+                              <td>{source.target_fps} FPS</td>
+                              <td>{(source.buffer_bytes / 1048576).toFixed(1)} MiB</td>
+                              <td>
+                                {source.workflows.map((workflow) => (
+                                  <div key={workflow.id}>{workflow.name} · {workflow.fps.toFixed(2)} FPS</div>
+                                ))}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <Typography.Text type="secondary">{tr("等待视频源上报实际分析帧率")}</Typography.Text>
+                  )}
                 </Card>
               ),
             },

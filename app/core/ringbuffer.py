@@ -1,6 +1,8 @@
+import mmap
+import os
 import struct
 import time
-from multiprocessing import shared_memory
+from multiprocessing import resource_tracker, shared_memory
 from multiprocessing.context import BaseContext
 from threading import Lock
 from typing import Iterator, List, Optional, Tuple
@@ -28,12 +30,14 @@ class VideoRingBuffer:
     """
 
     METADATA_FORMAT = 'QQQ?dd'
+    # Reuse alignment padding without changing the header size or old offsets.
+    METADATA_WITH_FPS_FORMAT = 'QQQ?3xIdd'
 
     def __init__(
         self,
         name: str,
         frame_shape: Optional[Tuple[int, ...]] = None,
-        fps: int = 30,
+        fps: Optional[int] = 30,
         duration_seconds: int = 10,
         create: bool = True,
         mp_context: Optional[BaseContext] = None,
@@ -50,11 +54,26 @@ class VideoRingBuffer:
             pixel_format=self.pixel_format,
         )
         self.frame_shape = get_storage_shape(self.width, self.height, self.pixel_format)
-        self.fps = fps
-        self.capacity = fps * duration_seconds
-
         self.frame_size = get_frame_size_bytes(self.width, self.height, self.pixel_format)
         self.metadata_size = struct.calcsize(self.METADATA_FORMAT)
+        if not create:
+            self.shm = shared_memory.SharedMemory(name=name)
+        if fps is None:
+            if create:
+                raise ValueError("FPS is required when creating a video buffer")
+            # Readers can attach during a rate change. Use the layout of the
+            # live buffer until its producer replaces it.
+            bytes_per_fps = duration_seconds * (self.frame_size + 16)
+            stored_fps = struct.unpack_from(self.METADATA_WITH_FPS_FORMAT, self.shm.buf)[4]
+            fps = stored_fps or (self.shm.size - self.metadata_size) // bytes_per_fps
+            padding = self.shm.size - self.metadata_size - fps * bytes_per_fps
+            if fps < 1 or not 0 <= padding < mmap.PAGESIZE:
+                if os.name != 'nt':
+                    resource_tracker.unregister(f"/{self.shm.name}", 'shared_memory')
+                self.shm.close()
+                raise ValueError(f"Invalid shared video buffer layout: {name}")
+        self.fps = fps
+        self.capacity = fps * duration_seconds
         self.timestamp_size = 8 * self.capacity
         self.slot_seq_size = 8 * self.capacity
         self.total_size = (
@@ -78,9 +97,6 @@ class VideoRingBuffer:
             zero_start = self.metadata_size
             zero_end = self.metadata_size + self.timestamp_size + self.slot_seq_size
             self.shm.buf[zero_start:zero_end] = bytes(zero_end - zero_start)
-        else:
-            self.shm = shared_memory.SharedMemory(name=name)
-
         self._lock = mp_context.Lock() if mp_context else Lock()
         self._profile_next_log_at = time.monotonic() + RESOURCE_PROFILE_LOG_INTERVAL_SECONDS
         self._profile_peek_count = 0
@@ -123,13 +139,14 @@ class VideoRingBuffer:
         consecutive_errors: int = 0,
     ):
         struct.pack_into(
-            self.METADATA_FORMAT,
+            self.METADATA_WITH_FPS_FORMAT,
             self.shm.buf,
             0,
             write_idx,
             read_idx,
             count,
             locked,
+            self.fps,
             last_write_time,
             consecutive_errors,
         )
