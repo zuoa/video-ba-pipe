@@ -51,6 +51,8 @@ export const uiEnglish: Record<string, string> = {
   "客流记录刷新失败，正在显示上次记录": "Failed to refresh records. Showing previous records.",
   "选择编排查看客流记录": "Select workflows to view people flow records",
   "正在加载客流记录": "Loading people flow records",
+  "加载更多": "Load more",
+  "更多客流记录加载失败，请重试": "Failed to load more records. Try again.",
   "客流记录读取失败": "Failed to load people flow records",
   "所选条件下暂无进入记录": "No entry records for the current filter",
   "所选条件下暂无离开记录": "No exit records for the current filter",

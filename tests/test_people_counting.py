@@ -930,6 +930,26 @@ def test_crossing_crop_capture_events_api_and_cleanup(tmp_path, monkeypatch):
         assert res_in.status_code == 200
         assert [item['event_id'] for item in res_in.json['events']] == ['legacy-crop-1', 'crop-in-2', 'crop-in-1']
 
+        first_page = client.get('/api/people-flow/events', query_string={**params, 'limit': 3}, headers=owner_headers)
+        boundary = first_page.json['events'][-1]
+        assert boundary['event_id'] == 'crop-in-2'
+        with database.atomic() as transaction:
+            persist_crossings(wf.id, source.id, 'counter', [event('new-in', ts_base + 100.0)])
+            next_page = client.get(
+                '/api/people-flow/events',
+                query_string={**params, 'limit': 3, 'before_at': boundary['occurred_at'], 'before_id': boundary['event_id']},
+                headers=owner_headers,
+            )
+            assert next_page.status_code == 200
+            assert next_page.json['total'] == 5
+            assert [item['event_id'] for item in next_page.json['events']] == ['crop-in-1']
+            transaction.rollback()
+
+        assert client.get(
+            '/api/people-flow/events', query_string={**params, 'before_at': 'nan', 'before_id': 'crop-in-2'},
+            headers=owner_headers,
+        ).status_code == 400
+
         # Dynamic crop slicing from full frame + full-frame serving + ownership isolation
         assert client.get('/api/people-flow/events/crop-in-1/crop').status_code == 401
         assert client.get('/api/people-flow/events/crop-in-1/frame').status_code == 401

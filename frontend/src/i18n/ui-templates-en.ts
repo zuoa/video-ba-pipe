@@ -3,7 +3,7 @@ export const uiTemplatesEnglish: Record<string, string> = {
   "使用部署默认值（__VAR0__ FPS）": "Use deployment default (__VAR0__ FPS)",
   "推理 Worker：__VAR0__": "Inference worker: __VAR0__",
   "已选 __VAR0__ 个编排": "__VAR0__ workflows selected",
-  "最新 __VAR0__ / __VAR1__": "Latest __VAR0__ / __VAR1__",
+  "已显示 __VAR0__ / __VAR1__ 条": "Showing __VAR0__ of __VAR1__ records",
   "计算顺序：__VAR0__ ÷ __VAR1__": "Calculation: __VAR0__ ÷ __VAR1__",
   "目标框来自 __VAR0__": "Target box input is __VAR0__",
   "计数线 __VAR0__": "Counting line __VAR0__",

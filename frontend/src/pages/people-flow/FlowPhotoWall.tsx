@@ -6,7 +6,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import { Segmented, Spin } from 'antd';
-import { AppModal } from '@/components/common';
+import { AppButton, AppModal } from '@/components/common';
 import { getDateLocale, tr, trf } from '@/i18n/tr';
 import {
   getFlowEventCrop,
@@ -18,9 +18,10 @@ import {
   type FlowFramePoint,
   type FlowWorkflow,
 } from '@/services/people-flow';
+import { useFlowWallEvents } from './useFlowWallEvents';
 
-const REFRESH_MS = 5000;
-const WALL_LIMIT = 48;
+const EMPTY_EVENTS: FlowCrossingEvent[] = [];
+const EMPTY_TIMELINE = { key: '', events: EMPTY_EVENTS, loading: false };
 const MAX_CACHED_CROPS = 240;
 const MAX_CACHED_FRAMES = 24;
 const TIMEZONE = 'Asia/Shanghai';
@@ -34,28 +35,22 @@ function toSvgPoints(points: FlowFramePoint[]) {
 export function useCropCache(events: FlowCrossingEvent[]) {
   const cacheRef = useRef<Map<string, string>>(new Map());
   const failedRef = useRef<Set<string>>(new Set());
-  const inFlightRef = useRef<Set<string>>(new Set());
   const [, setVersion] = useState(0);
 
   useEffect(() => {
     const cache = cacheRef.current;
     const failed = failedRef.current;
-    const inFlight = inFlightRef.current;
     return () => {
       cache.forEach((url) => URL.revokeObjectURL(url));
       cache.clear();
       failed.clear();
-      inFlight.clear();
     };
   }, []);
 
   useEffect(() => {
-    const missing = events.filter(
-      (item) =>
-        item.has_crop &&
-        !cacheRef.current.has(item.event_id) &&
-        !failedRef.current.has(item.event_id) &&
-        !inFlightRef.current.has(item.event_id),
+    const requestedIds = new Set(events.filter(({ has_crop }) => has_crop).map(({ event_id }) => event_id));
+    const missing = [...requestedIds].filter(
+      (id) => !cacheRef.current.has(id) && !failedRef.current.has(id),
     );
     if (!missing.length) return;
 
@@ -65,14 +60,8 @@ export function useCropCache(events: FlowCrossingEvent[]) {
 
     async function worker() {
       while (active && cursor < missing.length) {
-        const current = missing[cursor];
+        const id = missing[cursor];
         cursor += 1;
-        if (!current) break;
-        const id = current.event_id;
-        if (cacheRef.current.has(id) || failedRef.current.has(id) || inFlightRef.current.has(id)) {
-          continue;
-        }
-        inFlightRef.current.add(id);
         try {
           const blob = await getFlowEventCrop(id, controller.signal);
           if (!active || controller.signal.aborted) return;
@@ -85,7 +74,7 @@ export function useCropCache(events: FlowCrossingEvent[]) {
           const cache = cacheRef.current;
           cache.set(id, url);
           while (cache.size > MAX_CACHED_CROPS) {
-            const oldestKey = cache.keys().next().value;
+            const oldestKey = [...cache.keys()].find((key) => !requestedIds.has(key));
             if (!oldestKey) break;
             const oldestUrl = cache.get(oldestKey);
             if (oldestUrl) URL.revokeObjectURL(oldestUrl);
@@ -96,8 +85,6 @@ export function useCropCache(events: FlowCrossingEvent[]) {
           if (!active || controller.signal.aborted) return;
           failedRef.current.add(id);
           setVersion((v) => v + 1);
-        } finally {
-          inFlightRef.current.delete(id);
         }
       }
     }
@@ -115,6 +102,38 @@ export function useCropCache(events: FlowCrossingEvent[]) {
     getUrl: (eventId: string) => cacheRef.current.get(eventId),
     isFailed: (eventId: string) => failedRef.current.has(eventId),
   };
+}
+
+function useVisibleWallCards(events: FlowCrossingEvent[]) {
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [visibleIds, setVisibleIds] = useState<Set<string>>(() => new Set());
+  const eventIds = useMemo(() => events.map(({ event_id }) => event_id).join('\n'), [events]);
+
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return;
+    const cards = scroll.querySelectorAll<HTMLElement>('[data-event-id]');
+    let active = true;
+    const visible = new Set<string>();
+    const observer = new IntersectionObserver((entries) => {
+      if (!active) return;
+      entries.forEach(({ target, isIntersecting }) => {
+        const id = target.getAttribute('data-event-id');
+        if (!id) return;
+        if (isIntersecting) visible.add(id);
+        else visible.delete(id);
+      });
+      const next = new Set(visible);
+      setVisibleIds((previous) => previous.size === next.size && [...next].every((id) => previous.has(id)) ? previous : next);
+    }, { rootMargin: '160px 0px' });
+    cards.forEach((card) => observer.observe(card));
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [eventIds]);
+
+  return { scrollRef, visibleIds };
 }
 
 function useEventFrame(event: FlowCrossingEvent | null) {
@@ -328,6 +347,7 @@ export function FlowCaptureCard({ item, workflow, timeLabel, cropUrl, cropFailed
   return (
     <Tile
       type={onSelect ? 'button' : undefined}
+      data-event-id={item.event_id}
       className={`people-flow__capture ${isIn ? 'is-in' : 'is-out'}`}
       title={locationTip}
       aria-label={[actionLabel, directionLabel, gateLabel, timeLabel].filter(Boolean).join(' · ')}
@@ -363,13 +383,13 @@ function useVisitorTimeline(date: string, ids: string, visitorId: string | null 
     key: string;
     events: FlowCrossingEvent[];
     loading: boolean;
-  }>({ key: '', events: [], loading: false });
+  }>(EMPTY_TIMELINE);
 
   const key = visitorId && ids ? `${date}/${ids}/${visitorId}` : '';
 
   useEffect(() => {
     if (!key || !visitorId || !ids) {
-      setTimeline({ key: '', events: [], loading: false });
+      setTimeline(EMPTY_TIMELINE);
       return;
     }
     const controller = new AbortController();
@@ -394,7 +414,7 @@ function useVisitorTimeline(date: string, ids: string, visitorId: string | null 
     return () => controller.abort();
   }, [date, ids, key, visitorId]);
 
-  return timeline.key === key ? timeline : { key: '', events: [], loading: false };
+  return timeline.key === key ? timeline : EMPTY_TIMELINE;
 }
 
 export default function FlowPhotoWall({
@@ -414,12 +434,6 @@ export default function FlowPhotoWall({
 }) {
   const [direction, setDirection] = useState<FlowDirectionFilter>('all');
   const [onlyUnique, setOnlyUnique] = useState(false);
-  const [state, setState] = useState<{
-    key: string;
-    events: FlowCrossingEvent[];
-    total: number;
-    error: boolean;
-  }>();
   const [previewEvent, setPreviewEvent] = useState<FlowCrossingEvent | null>(null);
 
   useEffect(() => {
@@ -438,7 +452,6 @@ export default function FlowPhotoWall({
   );
   const effectiveOnlyUnique = dedupEnabled && onlyUnique;
   const effectiveDirection = effectiveOnlyUnique ? 'in' : direction;
-  const requestKey = `${date}/${ids}/${effectiveDirection}/${effectiveOnlyUnique ? 'uv' : 'all'}`;
 
   const locale = getDateLocale();
   const formatTime = useMemo(
@@ -467,67 +480,33 @@ export default function FlowPhotoWall({
     [locale],
   );
 
-  useEffect(() => {
-    if (!ids) return;
-    const controller = new AbortController();
-    const workflowIds = ids.split(',').map(Number);
-    let timer: number;
-
-    async function refresh() {
-      if (!live || !document.hidden) {
-        try {
-          const response = await getFlowEvents(
-            date,
-            workflowIds,
-            {
-              direction: effectiveDirection === 'all' ? undefined : effectiveDirection,
-              limit: WALL_LIMIT,
-              onlyUnique: effectiveOnlyUnique || undefined,
-            },
-            controller.signal,
-          );
-          if (controller.signal.aborted) return;
-          setState({
-            key: requestKey,
-            events: response.events,
-            total: response.total,
-            error: false,
-          });
-        } catch {
-          if (controller.signal.aborted) return;
-          setState((last) => ({
-            key: requestKey,
-            events: last?.key === requestKey ? last.events : [],
-            total: last?.key === requestKey ? last.total : 0,
-            error: true,
-          }));
-        }
-      }
-      if (live) timer = window.setTimeout(refresh, REFRESH_MS);
-    }
-
-    refresh();
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [date, effectiveDirection, effectiveOnlyUnique, ids, live, requestKey, revision]);
-
-  const current = state?.key === requestKey ? state : undefined;
-  const events = current?.events ?? [];
+  const { current, loadMore } = useFlowWallEvents(date, ids, effectiveDirection, effectiveOnlyUnique, live, revision);
+  const events = current?.events ?? EMPTY_EVENTS;
   const total = current?.total ?? 0;
   const loading = !!ids && !current;
+  const loadingMore = current?.moreStatus === 'loading';
+  const firstAppendedId = current?.firstAppendedId;
+  const { scrollRef, visibleIds } = useVisibleWallCards(events);
+
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !firstAppendedId) return;
+    const card = scroll.querySelector(`[data-event-id="${CSS.escape(firstAppendedId)}"]`);
+    if (card) scroll.scrollTop += card.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+  }, [firstAppendedId, scrollRef]);
+
   const visitorTimeline = useVisitorTimeline(date, ids, previewEvent?.visitor_id);
-  const cachedEvents = useMemo(
-    () => (visitorTimeline.events.length ? [...events, ...visitorTimeline.events] : events),
-    [events, visitorTimeline.events],
-  );
+  const cachedEvents = useMemo(() => [
+    ...events.filter(({ event_id }) => visibleIds.has(event_id)),
+    ...(previewEvent ? [previewEvent] : EMPTY_EVENTS),
+    ...visitorTimeline.events,
+  ], [events, previewEvent, visibleIds, visitorTimeline.events]);
   const crops = useCropCache(cachedEvents);
 
   const countLabel = !current
     ? ''
     : total > events.length
-      ? trf('最新 __VAR0__ / __VAR1__', [numbers.format(events.length), numbers.format(total)])
+      ? trf('已显示 __VAR0__ / __VAR1__ 条', [numbers.format(events.length), numbers.format(total)])
       : trf('共 __VAR0__ 条', [numbers.format(total)]);
 
   const previewWorkflow = previewEvent ? workflowMap.get(previewEvent.workflow_id) : undefined;
@@ -537,7 +516,7 @@ export default function FlowPhotoWall({
   const previewDirectionClass = previewEvent?.direction === 'in' ? 'is-in' : 'is-out';
 
   return (
-    <section className="people-flow__panel people-flow__wall" aria-busy={loading}>
+    <section className="people-flow__panel people-flow__wall" aria-busy={loading || loadingMore}>
       <div className="people-flow__panel-head">
         <div className="people-flow__wall-title">
           <h2>{tr('客流记录')}</h2>
@@ -573,7 +552,7 @@ export default function FlowPhotoWall({
         </div>
       </div>
 
-      {current?.error && events.length > 0 && (
+      {current?.refreshFailed && events.length > 0 && (
         <div className="people-flow__wall-error" role="status">
           {tr('客流记录刷新失败，正在显示上次记录')}
         </div>
@@ -594,7 +573,7 @@ export default function FlowPhotoWall({
         <div className="people-flow__wall-empty">
           <CameraOutlined aria-hidden="true" />
           <span>
-            {current?.error
+            {current?.refreshFailed
               ? tr('客流记录读取失败')
               : effectiveOnlyUnique
                 ? tr('暂无可用的首次进入抓拍')
@@ -606,7 +585,7 @@ export default function FlowPhotoWall({
           </span>
         </div>
       ) : (
-        <div className="people-flow__wall-scroll">
+        <div className="people-flow__wall-scroll" ref={scrollRef}>
           <div className="people-flow__wall-grid">
             {events.map((item) => (
               <FlowCaptureCard
@@ -620,6 +599,17 @@ export default function FlowPhotoWall({
               />
             ))}
           </div>
+        </div>
+      )}
+
+      {current?.hasMore && (
+        <div className="people-flow__wall-footer">
+          {current.moreStatus === 'failed' && (
+            <span role="status">{tr('更多客流记录加载失败，请重试')}</span>
+          )}
+          <AppButton variant="outline" tone="info" loading={loadingMore} onClick={loadMore}>
+            {tr('加载更多')}
+          </AppButton>
         </div>
       )}
 

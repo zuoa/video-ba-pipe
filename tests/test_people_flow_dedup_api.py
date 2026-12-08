@@ -443,6 +443,13 @@ def test_people_flow_dedup_rest_apis_and_recompute(tmp_path, monkeypatch):
         unique_page = get_flow("events", only_unique="true", direction="in", limit=1, offset=1)
         assert unique_page["total"] == 2
         assert [event["event_id"] for event in unique_page["events"]] == ["e1"]
+        newest = unique_events["events"][0]
+        older = get_flow(
+            "events", only_unique="true", direction="in", limit=1,
+            before_at=newest["occurred_at"], before_id=newest["event_id"],
+        )
+        assert older["total"] == 2
+        assert older["events"] == unique_page["events"]
 
         # Events: visitor_id returns chronological timeline across w1 and w2
         timeline = get_flow("events", visitor_id=v1.visitor_id)

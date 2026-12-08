@@ -203,6 +203,7 @@ export function getFlowEvents(
     direction?: FlowDirection;
     limit?: number;
     offset?: number;
+    before?: Pick<FlowCrossingEvent, 'occurred_at' | 'event_id'>;
     onlyUnique?: boolean;
     visitorId?: string;
   },
@@ -213,6 +214,10 @@ export function getFlowEvents(
   if (options.direction) params.set('direction', options.direction);
   if (options.limit) params.set('limit', String(options.limit));
   if (options.offset) params.set('offset', String(options.offset));
+  if (options.before) {
+    params.set('before_at', String(options.before.occurred_at));
+    params.set('before_id', options.before.event_id);
+  }
   if (options.onlyUnique) params.set('only_unique', 'true');
   if (options.visitorId) params.set('visitor_id', options.visitorId);
   return request<FlowEventsResponse>('/api/people-flow/events', { params, signal });

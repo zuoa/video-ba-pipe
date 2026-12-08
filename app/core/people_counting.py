@@ -1152,6 +1152,7 @@ def list_crossing_events(
     offset: int = 0,
     only_unique: bool = False,
     visitor_id: Optional[str] = None,
+    before: Optional[Tuple[float, str]] = None,
 ) -> Tuple[List[dict], int]:
     """Return a page of crossings (newest first, or chronological for visitor_id) and the full count."""
     from app.core.database_models import (
@@ -1215,6 +1216,13 @@ def list_crossing_events(
             .where(unique_cond)
             .alias("ranked_crossings")
         )
+        page_conditions = ranked.c.rn == 1
+        if before is not None:
+            # Select each visitor's representative before applying the page boundary.
+            timestamp, event_id = before
+            page_conditions &= (ranked.c.occurred_at < timestamp) | (
+                (ranked.c.occurred_at == timestamp) & (ranked.c.event_id < event_id)
+            )
         rows = list(
             Event.select(
                 ranked.c.event_id,
@@ -1234,7 +1242,7 @@ def list_crossing_events(
                 ranked.c.dedup_similarity,
             )
             .from_(ranked)
-            .where(ranked.c.rn == 1)
+            .where(page_conditions)
             .order_by(ranked.c.occurred_at.desc(), ranked.c.event_id.desc())
             .limit(clamped_limit)
             .offset(offset)
@@ -1244,6 +1252,12 @@ def list_crossing_events(
         total = int(Event.select(Event.event_id).where(conditions).count())
         if total == 0:
             return [], 0
+        page_conditions = conditions
+        if before is not None:
+            timestamp, event_id = before
+            page_conditions &= (Event.occurred_at < timestamp) | (
+                (Event.occurred_at == timestamp) & (Event.event_id < event_id)
+            )
         order_clauses = (
             (Event.occurred_at.asc(), Event.event_id.asc())
             if visitor_id
@@ -1267,7 +1281,7 @@ def list_crossing_events(
                 Event.dedup_status,
                 Event.dedup_similarity,
             )
-            .where(conditions)
+            .where(page_conditions)
             .order_by(*order_clauses)
             .limit(clamped_limit)
             .offset(offset)

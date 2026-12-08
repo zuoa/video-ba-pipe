@@ -5,6 +5,7 @@ from functools import wraps
 from hashlib import sha256
 from hmac import compare_digest, digest
 import json
+from math import isfinite
 import os
 import re
 from uuid import uuid4
@@ -599,6 +600,18 @@ def get_events():
     if visitor_id and len(visitor_id) > 32:
         return jsonify({'error': '访客编号参数无效'}), 400
 
+    before = None
+    before_at = request.args.get('before_at')
+    before_id = request.args.get('before_id')
+    if before_at is not None or before_id is not None:
+        try:
+            timestamp = float(before_at)
+            if not isfinite(timestamp) or not before_id or len(before_id) > 32 or visitor_id:
+                raise ValueError()
+            before = (timestamp, before_id)
+        except (TypeError, ValueError):
+            return jsonify({'error': '客流记录分页参数无效'}), 400
+
     events, total = list_crossing_events(
         workflow_ids,
         day_start,
@@ -608,6 +621,7 @@ def get_events():
         offset=offset,
         only_unique=only_unique,
         visitor_id=visitor_id,
+        before=before,
     )
     return jsonify({
         'day_start': day_start,
