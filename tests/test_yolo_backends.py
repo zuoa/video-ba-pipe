@@ -538,6 +538,58 @@ def test_shared_rknn_same_frame_reuses_only_compatible_results(monkeypatch):
     assert requests == [0.5, 0.7]
 
 
+def test_rknn_fp16_input_uses_passthrough_only_after_parity(monkeypatch, tmp_path):
+    calls = []
+
+    class Runtime:
+        NPU_CORE_AUTO = 0
+
+        def __init__(self):
+            self.rknn_runtime = self
+            self.matches = True
+
+        def load_rknn(self, path):
+            return 0
+
+        def init_runtime(self, core_mask=None):
+            return 0
+
+        def get_tensor_attr(self, index):
+            return types.SimpleNamespace(type=1, fmt=1, dims=(1, 4, 4, 3), n_dims=4)
+
+        def inference(self, inputs, data_type=None, inputs_pass_through=None):
+            data = inputs[0]
+            calls.append((data.dtype, data_type, inputs_pass_through))
+            if data_type:
+                pixels = np.rint(data.astype(np.float32) * 255.0).astype(np.uint8)
+                if not self.matches:
+                    pixels = pixels + 1
+            else:
+                pixels = data
+            return [pixels]
+
+    monkeypatch.setattr(YOLO_BACKENDS, "RKNNLite", Runtime)
+    monkeypatch.setattr(YOLO_BACKENDS.cv2, "LUT", lambda image, lut: lut[image], raising=False)
+    config = {"rknn_input_encoding": "fp16_0_1", "input_width": 4, "input_height": 4}
+    frame = np.arange(48, dtype=np.uint8).reshape((4, 4, 3))
+    for matches in (True, False):
+        calls.clear()
+        backend = YOLO_BACKENDS.RKNNBackend(str(tmp_path / "detector.rknn"), {}, config)
+        try:
+            backend.model.matches = matches
+            monkeypatch.setattr(backend.output_adapter, "parse", lambda **kwargs: ([], [], {}))
+            expected = "fp16_0_1" if matches else "runtime"
+            assert backend.infer(frame)[2]["rknn_input_encoding"] == expected
+            initial_calls = 5 if matches else 3
+            assert len(calls) == initial_calls
+            assert calls[1] == (np.dtype(np.float16), "float16", [1])
+            backend.infer(frame)
+            assert len(calls) == initial_calls + 1
+            assert calls[-1][0] == np.dtype(np.float16 if matches else np.uint8)
+        finally:
+            backend.cleanup()
+
+
 class YoloOutputAdapterTests(unittest.TestCase):
     def test_dense_prefilter_preserves_candidates_and_flat_export_row_indices(self):
         adapter = YoloOutputAdapter(

@@ -117,6 +117,46 @@ def test_rknn_scheduler_removes_expired_requests_before_inference(monkeypatch):
         scheduler.close()
 
 
+def test_rknn_scheduler_pins_compatible_models_and_serializes_ocr(monkeypatch):
+    scheduler = RKNNModelScheduler(queue_size=2, idle_seconds=60, parallel_cores=2)
+    core_entered = {core: threading.Event() for core in ("core_0", "core_1")}
+    serial_entered = threading.Event()
+    resume = threading.Event()
+
+    def infer(model, job):
+        if job.core is None:
+            assert resume.is_set()
+            serial_entered.set()
+        else:
+            assert model.spec["backend_config"]["rknn_core_mask"] == job.core
+            core_entered[job.core].set()
+            assert resume.wait(3)
+        return {"ok": True}
+
+    monkeypatch.setattr(scheduler, "_infer", infer)
+    yolo = scheduler.acquire({"model_path": "yolo.rknn", "backend": "rknn"}, {})["model_key"]
+    reid = scheduler.acquire({
+        "model_path": "reid.rknn", "backend": "reid_embedding", "reid_runtime": "rknn",
+    }, {})["model_key"]
+    ocr = scheduler.acquire({"model_path": "ocr.rknn", "backend": "rknn_ocr"}, {})["model_key"]
+    try:
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            try:
+                first = pool.submit(scheduler.submit, yolo, {"source_id": 1, "frame_timestamp": 1}, 3, 1)
+                assert core_entered["core_0"].wait(2)
+                second = pool.submit(scheduler.submit, reid, {"source_id": 2, "frame_timestamp": 1}, 3, 1)
+                assert core_entered["core_1"].wait(2)
+                serial = pool.submit(scheduler.submit, ocr, {}, 3, 1)
+                _wait_for_queue(scheduler, 1)
+                assert not serial_entered.is_set()
+            finally:
+                resume.set()
+            assert all(pending.result(2)["ok"] for pending in (first, second, serial))
+        assert serial_entered.is_set()
+    finally:
+        scheduler.close()
+
+
 def _fake_worker(spec, base_config, request_queue, result_queue, gpu_assignment=None):
     result_queue.put({
         "kind": "worker_ready",

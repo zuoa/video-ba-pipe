@@ -232,6 +232,16 @@ SCRIPT_METADATA = {
             ],
             "description": "默认使用流水线原始 RGB 输入"
         },
+        "rknn_input_encoding": {
+            "type": "select",
+            "label": "RKNN 输入编码",
+            "default": "runtime",
+            "options": [
+                {"value": "runtime", "label": "模型默认"},
+                {"value": "fp16_0_1", "label": "FP16 / 255"}
+            ],
+            "description": "用于输入为 FP16 且像素归一化为 0～1 的模型，验证失败时使用模型默认输入"
+        },
         "rknn_core_mask": {
             "type": "select",
             "label": "NPU核心",

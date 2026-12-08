@@ -64,6 +64,7 @@ docker compose -p video-analysis ps
 - RK 镜像不包含 PaddleOCR（官方 Paddle 不支持 arm64）。OCR 算法在 RK 上走 NPU：分别上传 detection / recognition 角色的 `.rknn`（PP-OCRv4 det/rec，需用 **rknn-toolkit2 2.3.2** 转换）。CPU/CUDA 上的 PaddleOCR 压缩包不能直接当 RK 模型用。
 - OCR 与 YOLO 共用全局 RKNN native lock，建议工作流使用 `YOLO --detected--> OCR` 且 OCR 输入模式为「上游裁剪」，避免整帧多行识别堵住检测。
 - 将 `SHARED_RKNN_ENABLED=true` 写入 RK Compose 环境并在系统设置中开启共享推理，可试用单进程 RKNN 调度。它按摄像头轮转，同一模型已有更新帧时跳过仍在排队的旧帧。已开始的请求会执行完毕，调度跳过的检测帧不会推进计数。该模式默认关闭，启用前应以实际编排测量有效分析帧率和过线事件。
+- RK3588 的共享服务可通过 `SHARED_RKNN_PARALLEL_CORES=3` 让 YOLO 和 RKNN ReID 请求分派到不同 NPU 核心。默认值 `1` 使用串行调度。兼容 FP16、像素归一化为 0～1 的 YOLO 模型可在算法配置中选「RKNN 输入编码 → FP16 / 255」。运行时检查输入类型和原始输出，验证失败即使用模型默认输入。
 
 ### RKNN OCR 模型准备
 

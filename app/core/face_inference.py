@@ -721,7 +721,7 @@ class NativeTensorRtRunner(ModelRunner):
 class RknnRunner(ModelRunner):
     runtime = 'rknn'
 
-    def __init__(self, path: str, metadata: Dict[str, Any]):
+    def __init__(self, path: str, metadata: Dict[str, Any], *, parallel_core: str | None = None):
         from app.user_scripts.common.yolo_backends import _rknn_native_call_lock
 
         try:
@@ -730,8 +730,11 @@ class RknnRunner(ModelRunner):
             raise FaceInferenceError(f'RKNNLite 不可用: {exc}') from exc
         self.device = 'npu'
         self._native_lock = _rknn_native_call_lock
+        if parallel_core is not None and parallel_core not in ('core_0', 'core_1', 'core_2'):
+            raise FaceInferenceError('RKNN 并行调用需要指定单个 NPU 核心')
+        self._parallel_core = parallel_core
         core_mask = str(
-            metadata.get('core_mask') or os.getenv('RKNN_CORE_MASK') or 'auto'
+            parallel_core or metadata.get('core_mask') or os.getenv('RKNN_CORE_MASK') or 'auto'
         ).strip().lower()
         mask_map = {
             'auto': RKNNLite.NPU_CORE_AUTO,
@@ -760,7 +763,7 @@ class RknnRunner(ModelRunner):
                 raise
 
     def infer(self, tensor: np.ndarray) -> List[np.ndarray]:
-        with self._native_lock():
+        with self._native_lock(self._parallel_core):
             return [np.asarray(item) for item in self.model.inference(inputs=[tensor])]
 
     def close(self):

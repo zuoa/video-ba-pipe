@@ -298,6 +298,7 @@ SHARED_INFERENCE_ENABLED = os.getenv(
 SHARED_RKNN_ENABLED = os.getenv(
     'SHARED_RKNN_ENABLED', 'false'
 ).lower() in ('true', '1', 'yes', 'on')
+SHARED_RKNN_PARALLEL_CORES = max(1, min(3, int(os.getenv('SHARED_RKNN_PARALLEL_CORES', '1'))))
 SHARED_INFERENCE_SOCKET_PATH = os.getenv(
     'SHARED_INFERENCE_SOCKET_PATH', '/tmp/video-ba-pipe-inference.sock'
 ).strip() or '/tmp/video-ba-pipe-inference.sock'

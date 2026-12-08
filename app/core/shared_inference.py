@@ -52,6 +52,7 @@ from app.config import (
     SHARED_INFERENCE_SOCKET_PATH,
     SHARED_INFERENCE_STARTUP_TIMEOUT_SECONDS,
     SHARED_RKNN_ENABLED,
+    SHARED_RKNN_PARALLEL_CORES,
 )
 from app.core.inference_budget import (
     read_cgroup_oom_kill_count,
@@ -147,6 +148,7 @@ def build_model_spec(model_path: str, model_info: Dict[str, Any], config: Dict[s
     static_config_keys = (
         "rknn_core_mask",
         "rknn_input_format",
+        "rknn_input_encoding",
         "postprocess_profile",
         "postprocess_layout",
         "postprocess_bbox_format",
@@ -260,7 +262,11 @@ def build_reid_model_spec(bundle, requested_backend: str = 'auto', *, require_va
         'model_type': 'REID',
         'input_width': int(metadata.get('input_width') or 128),
         'input_height': int(metadata.get('input_height') or 256),
-        'backend_config': {},
+        'backend_config': {
+            'rknn_core_mask': str(
+                metadata.get('core_mask') or (getattr(bundle, 'preprocess', None) or {}).get('core_mask') or 'auto'
+            ).strip().lower(),
+        } if selected_backend == 'rknn' else {},
         **({'reid_require_validated': True} if require_validated else {}),
     }
 
@@ -286,6 +292,7 @@ def _inference_config(config: Dict[str, Any]) -> Dict[str, Any]:
         "min_face_size",
         "rknn_core_mask",
         "rknn_input_format",
+        "rknn_input_encoding",
         "postprocess_profile",
         "postprocess_layout",
         "postprocess_bbox_format",
@@ -356,6 +363,7 @@ def _create_model_worker_backend(
             backend=spec.get("reid_runtime") or "auto",
             config=base_config,
             require_validated=spec.get("reid_require_validated") is True,
+            parallel_core=spec.get("parallel_core"),
         )
     if backend_name == "paddleocr":
         from app.core.ocr_backend import PaddleOCRBackend
@@ -1329,7 +1337,9 @@ class SharedInferenceServer:
             from app.core.rknn_scheduler import RKNNModelScheduler
 
             self.rknn_scheduler = RKNNModelScheduler(
-                SHARED_INFERENCE_QUEUE_SIZE, SHARED_INFERENCE_IDLE_SECONDS
+                SHARED_INFERENCE_QUEUE_SIZE,
+                SHARED_INFERENCE_IDLE_SECONDS,
+                parallel_cores=SHARED_RKNN_PARALLEL_CORES,
             )
         self.listener = None
 

@@ -248,9 +248,14 @@ def verified_reid_artifact(bundle, artifact, selected_backend: str):
 
 
 class ReIdEmbedder:
-    def __init__(self, path: str, runtime: str, metadata: Dict[str, Any]):
+    def __init__(self, path: str, runtime: str, metadata: Dict[str, Any], *, parallel_core=None):
         self.metadata = dict(metadata)
-        self.runner = create_runner(path, runtime, self.metadata)
+        if runtime == 'rknn' and parallel_core is not None:
+            from app.core.face_inference import RknnRunner
+
+            self.runner = RknnRunner(path, self.metadata, parallel_core=parallel_core)
+        else:
+            self.runner = create_runner(path, runtime, self.metadata)
         self.runtime = runtime
         self.input_width, self.input_height = _parse_input_size(
             self.metadata.get('input_size') or self.metadata.get('input_shape')
@@ -336,14 +341,15 @@ class ReIdWorkerBackend:
     name = 'reid_embedding'
 
     def __init__(self, bundle, backend: str = 'auto', config: Optional[Dict[str, Any]] = None,
-                 *, require_validated: bool = False, artifact_id: Optional[int] = None):
+                 *, require_validated: bool = False, artifact_id: Optional[int] = None,
+                 parallel_core: str | None = None):
         started = time.monotonic()
         self.bundle = bundle
         self.backend, artifact, self.capabilities = select_reid_artifact(
             bundle, backend, require_validated=require_validated, artifact_id=artifact_id,
         )
         path, metadata = verified_reid_artifact(bundle, artifact, self.backend)
-        self.embedder = ReIdEmbedder(path, self.backend, metadata)
+        self.embedder = ReIdEmbedder(path, self.backend, metadata, parallel_core=parallel_core)
         self.model = self.embedder
         self.device = getattr(self.embedder.runner, 'device', None) or self.backend
         self.config = dict(config or {})

@@ -42,6 +42,7 @@ _ULTRALYTICS_IMPORT_ATTEMPTED = False
 RKNNLite = None
 RKNNLITE_IMPORT_ERROR = None
 _RKNNLITE_IMPORT_ATTEMPTED = False
+_RKNNLITE_IMPORT_LOCK = threading.Lock()
 
 
 def _load_ultralytics():
@@ -63,17 +64,16 @@ def _load_ultralytics():
 
 def _load_rknnlite():
     global RKNNLite, RKNNLITE_IMPORT_ERROR, _RKNNLITE_IMPORT_ATTEMPTED
-    if RKNNLite is not None:
+    with _RKNNLITE_IMPORT_LOCK:
+        if RKNNLite is not None or _RKNNLITE_IMPORT_ATTEMPTED:
+            return RKNNLite
+        _RKNNLITE_IMPORT_ATTEMPTED = True
+        try:
+            from rknnlite.api import RKNNLite as loaded_rknnlite
+            RKNNLite = loaded_rknnlite
+        except Exception as exc:
+            RKNNLITE_IMPORT_ERROR = exc
         return RKNNLite
-    if _RKNNLITE_IMPORT_ATTEMPTED:
-        return None
-    _RKNNLITE_IMPORT_ATTEMPTED = True
-    try:
-        from rknnlite.api import RKNNLite as loaded_rknnlite
-        RKNNLite = loaded_rknnlite
-    except Exception as exc:
-        RKNNLITE_IMPORT_ERROR = exc
-    return RKNNLite
 
 # ONNX Runtime performs device discovery during import.  Shared Ultralytics
 # workers never use it, so importing it eagerly both delays model readiness and
@@ -276,6 +276,11 @@ def normalize_backend_config(config: Dict[str, Any]) -> Dict[str, Any]:
         if value not in ("rgb", "bgr"):
             raise ValueError(f"{key} 仅支持 rgb 或 bgr，当前值: {value}")
         normalized[key] = value
+
+    rknn_encoding = str(normalized.get("rknn_input_encoding") or "runtime").strip().lower()
+    if rknn_encoding not in ("runtime", "fp16_0_1"):
+        raise ValueError("rknn_input_encoding 仅支持 runtime 或 fp16_0_1")
+    normalized["rknn_input_encoding"] = rknn_encoding
 
     layout = str(normalized.get("onnx_input_layout") or "auto").strip().lower()
     if layout not in ("auto", "nchw", "nhwc"):
@@ -1541,7 +1546,10 @@ class SharedRKNNBackend(SharedInferenceBackend):
             live_frame.skip_reason = metadata["reason_code"]
         metadata["rknn_cache_hit"] = hit
         if hit:
-            for field in ("rknn_lock_wait_ms", "rknn_native_ms", "rknn_postprocess_ms", "rknn_scheduler_wait_ms"):
+            for field in (
+                "rknn_preprocess_ms", "rknn_lock_wait_ms", "rknn_native_ms",
+                "rknn_postprocess_ms", "rknn_scheduler_wait_ms",
+            ):
                 metadata.pop(field, None)
             metadata["rknn_cache_wait_ms"] = (time.perf_counter() - started) * 1000
         return detections, details, metadata
@@ -1820,10 +1828,12 @@ def _apply_inference_mode(backend: BaseYoloBackend, config: Dict[str, Any]):
 
 
 class _RKNNRuntimeEntry:
-    def __init__(self, runtime):
+    def __init__(self, runtime, core_mask):
         self.runtime = runtime
+        self.core_mask = core_mask
         self.references = 1
         self.inference_lock = threading.Lock()
+        self.fp16_input_verified = {}
 
 
 _RKNN_RUNTIME_POOL: Dict[Tuple[Any, ...], _RKNNRuntimeEntry] = {}
@@ -1833,16 +1843,22 @@ _RKNN_NATIVE_THREAD_LOCK = threading.RLock()
 _RKNN_NATIVE_LOCK_PATH = os.getenv(
     "RKNN_NATIVE_LOCK_PATH", "/tmp/video-ba-pipe-rknn-native.lock"
 )
+_RKNN_FP16_PIXEL_VALUES = (np.arange(256, dtype=np.float32) / 255.0).astype(np.float16)
 
 
 @contextmanager
-def _rknn_native_call_lock():
-    """Serialize RKNN native calls across model and algorithm processes.
+def _rknn_native_call_lock(core: Optional[str] = None):
+    """Fence parallel access on pinned cores against all other RKNN calls."""
+    if core is not None:
+        import fcntl
 
-    librknnrt/driver failures are native crashes rather than catchable Python
-    exceptions.  A process-local backend lock is insufficient when shared
-    model workers or source hosts use different RKNN contexts concurrently.
-    """
+        with open(_RKNN_NATIVE_LOCK_PATH, "a+b") as global_lock:
+            fcntl.flock(global_lock, fcntl.LOCK_SH)
+            with open(f"{_RKNN_NATIVE_LOCK_PATH}.{core}", "a+b") as core_lock:
+                fcntl.flock(core_lock, fcntl.LOCK_EX)
+                yield
+        return
+
     with _RKNN_NATIVE_THREAD_LOCK:
         lock_file = None
         try:
@@ -1926,7 +1942,7 @@ def _acquire_rknn_runtime(model_path: str, config: Dict[str, Any]):
                 if hasattr(runtime, "release"):
                     runtime.release()
                 raise
-        entry = _RKNNRuntimeEntry(runtime)
+        entry = _RKNNRuntimeEntry(runtime, core_mask)
         _RKNN_RUNTIME_POOL[key] = entry
         return key, entry
 
@@ -1967,42 +1983,77 @@ class RKNNBackend(BaseYoloBackend):
     def __init__(self, model_path: str, model_info: Dict[str, Any], config: Dict[str, Any]):
         super().__init__(model_path, model_info, config)
         self.rknn_input_format = (config.get("rknn_input_format") or "rgb").lower()
+        self.rknn_input_encoding = config.get("rknn_input_encoding") or "runtime"
         self._runtime_key = None
         self._runtime_entry = None
         self._runtime_key, self._runtime_entry = _acquire_rknn_runtime(model_path, config)
         self.model = self._runtime_entry.runtime
 
-    def infer(self, frame: np.ndarray, *, shared_frame_view=None):
-        image, scale, pad_x, pad_y = _letterbox(frame, self.input_width, self.input_height)
-        if self.rknn_input_format == "bgr":
-            image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
-
-        image = np.expand_dims(np.ascontiguousarray(image), axis=0)
+    def infer(self, frame: np.ndarray, *, shared_frame_view=None, parallel_core=None):
         entry = self._runtime_entry
         if entry is None:
             raise RuntimeError("RKNN backend 已关闭")
+        if parallel_core is not None and (
+            parallel_core != self._runtime_key[-1]
+            or entry.core_mask is None
+        ):
+            raise RuntimeError("RKNN 并行请求需要绑定到已初始化的 NPU 核心")
 
         def run_model():
+            preparing_at = time.perf_counter()
+            image, scale, pad_x, pad_y = _letterbox(frame, self.input_width, self.input_height)
+            if self.rknn_input_format == "bgr":
+                image = cv2.cvtColor(image, cv2.COLOR_RGB2BGR)
+            image = np.expand_dims(np.ascontiguousarray(image), axis=0)
+            packed = None
+            if self.rknn_input_encoding == "fp16_0_1":
+                if entry.fp16_input_verified.get(image.shape) is not False:
+                    packed = self._pack_fp16(image)
             queued_at = time.perf_counter()
+            input_encoding = "runtime"
             with entry.inference_lock:
-                with _rknn_native_call_lock():
+                with _rknn_native_call_lock(parallel_core):
                     started_at = time.perf_counter()
-                    outputs = self.model.inference(inputs=[image])
+                    if packed is not None:
+                        verified = entry.fp16_input_verified.get(image.shape)
+                        if verified is None:
+                            verified = self._verify_fp16_input(image, packed)
+                            entry.fp16_input_verified[image.shape] = verified
+                            if not verified:
+                                logger.warning("RKNN FP16 输入验证未通过，使用模型原生预处理: %s", self.model_path)
+                        if verified:
+                            outputs = self._infer_fp16(packed)
+                            if outputs:
+                                input_encoding = "fp16_0_1"
+                            else:
+                                entry.fp16_input_verified[image.shape] = False
+                    if input_encoding == "runtime":
+                        outputs = self.model.inference(inputs=[image])
                     finished_at = time.perf_counter()
-            return outputs, (started_at - queued_at) * 1000, (finished_at - started_at) * 1000
+            return outputs, scale, pad_x, pad_y, {
+                "rknn_input_encoding": input_encoding,
+                "rknn_preprocess_ms": (queued_at - preparing_at) * 1000,
+                "rknn_lock_wait_ms": (started_at - queued_at) * 1000,
+                "rknn_native_ms": (finished_at - started_at) * 1000,
+            }
 
         timing = {"rknn_cache_hit": False}
         if shared_frame_view is None:
-            outputs, lock_ms, native_ms = run_model()
+            result = run_model()
         else:
-            cache_key = (self._runtime_key, self.input_width, self.input_height, self.rknn_input_format)
+            cache_key = (
+                self._runtime_key, self.input_width, self.input_height,
+                self.rknn_input_format, self.rknn_input_encoding,
+            )
             requested_at = time.perf_counter()
-            (outputs, lock_ms, native_ms), hit = shared_frame_view.infer_once(cache_key, run_model)
+            result, hit = shared_frame_view.infer_once(cache_key, run_model)
             timing["rknn_cache_hit"] = hit
             if hit:
                 timing["rknn_cache_wait_ms"] = (time.perf_counter() - requested_at) * 1000
+        outputs, scale, pad_x, pad_y, native_timing = result
+        timing["rknn_input_encoding"] = native_timing["rknn_input_encoding"]
         if not timing["rknn_cache_hit"]:
-            timing.update(rknn_lock_wait_ms=lock_ms, rknn_native_ms=native_ms)
+            timing.update(native_timing)
 
         post_started_at = time.perf_counter()
         detections, details, adapter_metadata = self.output_adapter.parse(
@@ -2026,6 +2077,37 @@ class RKNNBackend(BaseYoloBackend):
             **timing,
             **adapter_metadata,
         }
+
+    def _infer_fp16(self, image: np.ndarray):
+        return self.model.inference(
+            inputs=[image], data_type="float16", inputs_pass_through=[1],
+        )
+
+    @staticmethod
+    def _pack_fp16(image: np.ndarray) -> np.ndarray:
+        # OpenCV's LUT kernel supports uint16. Use the FP16 bit patterns
+        # directly to avoid an array of NumPy integer indices per frame.
+        lut = _RKNN_FP16_PIXEL_VALUES.view(np.uint16)
+        return cv2.LUT(image[0], lut).view(np.float16)[None]
+
+    def _verify_fp16_input(self, image: np.ndarray, packed: np.ndarray) -> bool:
+        try:
+            runtime = self.model.rknn_runtime
+            attr = runtime.get_tensor_attr(0)
+            # RKNN_TENSOR_FLOAT16 and RKNN_TENSOR_NHWC in rknn_api.h.
+            if attr.type != 1 or attr.fmt != 1 or tuple(attr.dims[:attr.n_dims]) != image.shape:
+                return False
+            ramp = np.arange(image.size, dtype=np.uint8).reshape(image.shape)
+            for sample, converted in ((image, packed), (ramp, self._pack_fp16(ramp))):
+                reference = self.model.inference(inputs=[sample])
+                candidate = self._infer_fp16(converted)
+                if not reference or not candidate or len(reference) != len(candidate):
+                    return False
+                if any(not np.array_equal(expected, actual) for expected, actual in zip(reference, candidate)):
+                    return False
+            return True
+        except (AttributeError, TypeError, ValueError, RuntimeError):
+            return False
 
     def cleanup(self):
         entry = self._runtime_entry
