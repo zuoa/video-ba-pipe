@@ -870,6 +870,40 @@ button.people-flow__capture:hover {
   stroke-dasharray: 6 5;
 }
 
+.people-flow__frame-point {
+  fill: #fff;
+  stroke: #2f8f83;
+  stroke-width: 1.5px;
+}
+
+.people-flow__frame-arrow {
+  fill: #fff;
+  stroke: #2f8f83;
+  stroke-width: 1px;
+}
+
+.people-flow__frame-direction {
+  fill: rgb(9 18 31 / 92%);
+  stroke: #fff;
+  stroke-width: 1px;
+}
+
+.people-flow__frame-direction path {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 1.8px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.people-flow__frame-direction.is-in {
+  fill: rgb(36 124 255 / 94%);
+}
+
+.people-flow__frame-direction.is-out {
+  fill: rgb(32 191 176 / 94%);
+}
+
 .people-flow__frame-legend {
   display: flex;
   flex-wrap: wrap;
@@ -884,7 +918,8 @@ button.people-flow__capture:hover {
 }
 
 .people-flow__frame-legend-gate::before,
-.people-flow__frame-legend-track::before {
+.people-flow__frame-legend-track::before,
+.people-flow__frame-legend-direction::before {
   content: '';
   width: 20px;
   border-top: 3px solid var(--frame-gate);
@@ -892,6 +927,16 @@ button.people-flow__capture:hover {
 
 .people-flow__frame-legend-track::before {
   border-top: 3px dashed var(--frame-track);
+}
+
+.people-flow__frame-legend-direction::before {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background:
+    linear-gradient(var(--tone, #247cff), var(--tone, #247cff)) center / 8px 2px no-repeat,
+    radial-gradient(circle, var(--tone, #247cff) 0 48%, transparent 52%);
 }
 
 .people-flow__frame-loading {

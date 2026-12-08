@@ -107,7 +107,7 @@ export type FlowRegionDraft = Omit<FlowRegion, 'id'> & { id?: string };
 
 export type FlowDirection = 'in' | 'out';
 export type FlowDirectionFilter = 'all' | FlowDirection;
-type FlowFramePoint = [number, number];
+export type FlowFramePoint = [number, number];
 
 export interface FlowFrameOverlay {
   gate: [FlowFramePoint, FlowFramePoint];

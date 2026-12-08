@@ -13,7 +13,9 @@ import {
   getFlowEventFrame,
   getFlowEvents,
   type FlowCrossingEvent,
+  type FlowDirection,
   type FlowDirectionFilter,
+  type FlowFramePoint,
   type FlowFrameOverlay,
   type FlowWorkflow,
 } from '@/services/people-flow';
@@ -186,15 +188,41 @@ function useEventFrame(event: FlowCrossingEvent | null) {
   };
 }
 
-function FrameOverlay({ overlay }: { overlay: FlowFrameOverlay }) {
-  const toSvgPoints = (points: FlowFrameOverlay['trajectory']) => points
+function FrameOverlay({ overlay, direction }: { overlay: FlowFrameOverlay; direction: FlowDirection }) {
+  const toSvgPoints = (points: FlowFramePoint[]) => points
     .map(([x, y]) => `${(x * 100).toFixed(3)},${(y * 100).toFixed(3)}`)
     .join(' ');
+
+  const markerPoints = overlay.trajectory.filter((_, index) => index % 8 === 0);
+  const lastPoint = overlay.trajectory[overlay.trajectory.length - 1];
+  const beforeLastPoint = overlay.trajectory[overlay.trajectory.length - 2];
+  const angle = Math.atan2(lastPoint[1] - beforeLastPoint[1], lastPoint[0] - beforeLastPoint[0]);
+  const markerAngle = (angle * 180) / Math.PI;
 
   return (
     <svg className="people-flow__frame-overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
       <polyline className="people-flow__frame-gate" points={toSvgPoints(overlay.gate)} vectorEffect="non-scaling-stroke" />
       <polyline className="people-flow__frame-track" points={toSvgPoints(overlay.trajectory)} vectorEffect="non-scaling-stroke" />
+      {markerPoints.map(([x, y], index) => (
+        <circle
+          className="people-flow__frame-point"
+          key={`${x}/${y}/${index}`}
+          cx={x * 100}
+          cy={y * 100}
+          r={0.7}
+          vectorEffect="non-scaling-stroke"
+        />
+      ))}
+      <g transform={`translate(${lastPoint[0] * 100} ${lastPoint[1] * 100}) rotate(${markerAngle})`}>
+        <path className="people-flow__frame-arrow" d="M 3 0 L -2.2 -2.2 L -0.7 0 L -2.2 2.2 Z" />
+      </g>
+      <g className={`people-flow__frame-direction ${direction === 'in' ? 'is-in' : 'is-out'}`}>
+        <circle cx={lastPoint[0] * 100} cy={lastPoint[1] * 100} r={4.2} />
+        <path
+          transform={`translate(${lastPoint[0] * 100} ${lastPoint[1] * 100})`}
+          d={direction === 'in' ? 'M -1.8 0 H 1.2 M -0.3 -1.5 L 1.2 0 L -0.3 1.5' : 'M 1.8 0 H -1.2 M 0.3 -1.5 L -1.2 0 L 0.3 1.5'}
+        />
+      </g>
     </svg>
   );
 }
@@ -602,7 +630,9 @@ export default function FlowPhotoWall({
                         }}
                       />
                     )}
-                    {previewFrame.overlay ? <FrameOverlay overlay={previewFrame.overlay} /> : null}
+                    {previewFrame.overlay ? (
+                      <FrameOverlay overlay={previewFrame.overlay} direction={previewEvent.direction} />
+                    ) : null}
                   </div>
                 ) : previewFrame.loading ? (
                   <div className="people-flow__frame-loading">
@@ -642,6 +672,9 @@ export default function FlowPhotoWall({
               <div className="people-flow__frame-legend">
                 <span className="people-flow__frame-legend-gate">{tr('绊线')}</span>
                 <span className="people-flow__frame-legend-track">{tr('行人轨迹')}</span>
+                <span className="people-flow__frame-legend-direction">
+                  {previewEvent.direction === 'in' ? tr('进入方向') : tr('离开方向')}
+                </span>
               </div>
             ) : null}
             <dl className="people-flow__capture-info">

@@ -58,6 +58,8 @@ export const uiEnglish: Record<string, string> = {
   "正在加载原帧大图": "Loading full-frame image",
   "绊线": "Counting line",
   "行人轨迹": "Pedestrian path",
+  "进入方向": "Entry direction",
+  "离开方向": "Exit direction",
   "原帧大图加载失败，当前显示目标小图": "Failed to load full-frame image; showing target crop",
   "原帧大图加载失败": "Failed to load full-frame image",
   "历史记录仅保存目标小图": "Legacy record only stores the target crop",
