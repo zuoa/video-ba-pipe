@@ -2093,6 +2093,8 @@ export const uiEnglish: Record<string, string> = {
   "目标类别": "target category",
   "目标设备不支持": "The target device does not support",
   "目标追踪": "Object Tracking",
+  "行人属性": "Person Attributes",
+  "接在目标追踪后，使用内置 PP-Human RKNN 模型估计年龄段、性别外观、提袋和背包": "Use after object tracking to estimate age group, perceived gender, and the presence of a handbag or backpack with the built-in PP-Human RKNN model.",
   "直接下载": "Direct download",
   "相似度 / 阈值": "Similarity/threshold",
   "相似度阈值": "similarity threshold",

@@ -4,6 +4,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
+import app.core.rknn_scheduler as rknn_scheduler_module
 import app.core.shared_inference as shared_inference_module
 from app.core.gpu_placement import (
     GpuDeviceSnapshot,
@@ -26,6 +27,51 @@ def _wait_for_queue(scheduler, depth):
     while scheduler.stats()["queued"] != depth:
         assert time.monotonic() < deadline
         time.sleep(0.005)
+
+
+def test_rknn_scheduler_retries_attribute_model_without_releasing_reference(monkeypatch):
+    now = time.monotonic()
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(rknn_scheduler_module, "time", clock)
+    attempts = []
+
+    class Backend:
+        name = "person_attributes"
+
+        def infer(self, frame):
+            return [], [{"shape": list(frame.shape)}], {}
+
+        def cleanup(self):
+            pass
+
+    def load(_spec, _config):
+        attempts.append(now)
+        if len(attempts) == 1:
+            raise RuntimeError("NPU was temporarily busy")
+        return Backend()
+
+    monkeypatch.setattr(rknn_scheduler_module, "_load_model_backend", load)
+    segment = SimpleNamespace(buf=bytearray(3), close=lambda: None)
+    monkeypatch.setattr(rknn_scheduler_module, "shared_memory", SimpleNamespace(SharedMemory=lambda **_: segment))
+    monkeypatch.setattr(rknn_scheduler_module, "_untrack_attached_shared_memory", lambda _: None)
+    scheduler = RKNNModelScheduler(queue_size=2, idle_seconds=60)
+    try:
+        spec = {"backend": "person_attributes", "model_path": "attr.rknn", "startup_retry_seconds": 5.0}
+        key = scheduler.acquire(spec, {})["model_key"]
+        request = {"shm_name": "test-frame", "shape": (1, 1, 3), "dtype": "uint8", "config": {}}
+        failed = scheduler.submit(key, request, 1, 1)
+        assert failed == {"ok": False, "error": "RuntimeError: NPU was temporarily busy"}
+        now += 4
+        assert scheduler.submit(key, request, 1, 1) == failed
+        assert len(attempts) == 1
+        now += 1
+        assert scheduler.submit(key, request, 1, 1)["details"] == [{"shape": [1, 1, 3]}]
+        model = scheduler.stats()["models"][0]
+        assert model["references"] == 1
+        assert model["start_error"] is None
+        assert len(attempts) == 2
+    finally:
+        scheduler.close()
 
 
 def test_rknn_scheduler_rotates_sources_and_replaces_only_older_model_requests(monkeypatch):
@@ -744,6 +790,31 @@ def test_model_start_failure_interrupts_startup_wait(tmp_path):
         reacquired = registry.acquire(spec, {})
         assert reacquired == response
         assert registry.slots[acquired["model_key"]].process.pid == failed_pid
+    finally:
+        registry.close()
+
+
+def test_attribute_worker_recovers_from_failed_start_without_reacquiring(monkeypatch):
+    now = time.monotonic()
+    monkeypatch.setattr(shared_inference_module, "time", SimpleNamespace(monotonic=lambda: now, sleep=time.sleep))
+    registry = _ModelRegistry(queue_size=1, idle_seconds=60, worker_target=_failed_start_worker)
+    spec = {"backend": "person_attributes", "model_path": "attr.rknn", "startup_retry_seconds": 5.0}
+    try:
+        key = registry.acquire(spec, {})["model_key"]
+        failed = registry.submit(key, {"request_id": "failed-start"}, timeout=1, startup_timeout=2)
+        assert failed["error"] == "ImportError: missing CUDA runtime"
+        old_slot = registry.slots[key]
+        assert old_slot.start_retry_at == now + 5
+
+        now += 4
+        assert registry.submit(key, {"request_id": "in-backoff"}, timeout=1) == failed
+        assert registry.slots[key] is old_slot
+
+        now += 1
+        registry.worker_target = _fake_worker
+        assert registry.submit(key, {"request_id": "retry"}, timeout=1, startup_timeout=2)["ok"]
+        assert registry.slots[key] is not old_slot
+        assert registry.slots[key].references == 1
     finally:
         registry.close()
 

@@ -92,7 +92,7 @@ _source_generation = uuid.uuid4().hex
 
 def _is_rknn_spec(spec: Dict[str, Any]) -> bool:
     return (
-        spec.get("backend") in {"rknn", "rknn_ocr"}
+        spec.get("backend") in {"rknn", "rknn_ocr", "person_attributes"}
         or spec.get("face_runtime") == "rknn"
         or spec.get("reid_runtime") == "rknn"
     )
@@ -366,6 +366,10 @@ def _create_model_worker_backend(
             require_validated=spec.get("reid_require_validated") is True,
             parallel_core=spec.get("parallel_core"),
         )
+    if backend_name == "person_attributes":
+        from app.core.person_attribute_inference import PersonAttributeWorker
+
+        return PersonAttributeWorker(spec, parallel_core=spec.get("parallel_core"))
     if backend_name == "paddleocr":
         from app.core.ocr_backend import PaddleOCRBackend
 
@@ -635,6 +639,7 @@ class _ModelSlot:
     ready_event: threading.Event = field(default_factory=threading.Event)
     start_error: Optional[str] = None
     start_failure_kind: Optional[str] = None
+    start_retry_at: float = float("inf")
     startup_time_ms: Optional[float] = None
     device: Optional[str] = None
     backend: Optional[str] = None
@@ -820,27 +825,10 @@ class _ModelRegistry:
                     slot = self._new_slot(spec, config)
                 except GpuPlacementError as exc:
                     return exc.to_response()
-            elif slot.start_error and slot.start_failure_kind != "cuda_oom":
-                # Preserve the actual import/model-load failure. Restarting the
-                # dead process first would discard start_error and turn every
-                # following frame into another opaque inference_timeout.
-                return {"ok": False, "error": slot.start_error}
-            elif not slot.process.is_alive():
-                retry_response = self._observe_dead_slot(slot)
-                if retry_response is not None:
-                    return retry_response
-                if not slot.ready and slot.oom_failures == 0:
-                    return {
-                        "ok": False,
-                        "error": (
-                            "model_worker_start_exited:"
-                            f"exitcode={slot.process.exitcode}"
-                        ),
-                    }
-                try:
-                    slot = self._restart_dead_slot(slot)
-                except GpuPlacementError as exc:
-                    return exc.to_response()
+            else:
+                slot, failure = self._ensure_slot_process(slot)
+                if failure is not None:
+                    return failure
             slot.references += 1
             slot.idle_since = None
             return {
@@ -885,24 +873,9 @@ class _ModelRegistry:
             slot = self.slots.get(key)
             if slot is None:
                 return {"ok": False, "error": "model_worker_unavailable"}
-            if slot.start_error and slot.start_failure_kind != "cuda_oom":
-                return {"ok": False, "error": slot.start_error}
-            if not slot.process.is_alive():
-                retry_response = self._observe_dead_slot(slot)
-                if retry_response is not None:
-                    return retry_response
-                if not slot.ready and slot.oom_failures == 0:
-                    return {
-                        "ok": False,
-                        "error": (
-                            "model_worker_start_exited:"
-                            f"exitcode={slot.process.exitcode}"
-                        ),
-                    }
-                try:
-                    slot = self._restart_dead_slot(slot)
-                except GpuPlacementError as exc:
-                    return exc.to_response()
+            slot, failure = self._ensure_slot_process(slot)
+            if failure is not None:
+                return failure
             ready_event = slot.ready_event
 
         if not ready_event.wait(timeout=max(0.1, float(startup_timeout))):
@@ -936,6 +909,27 @@ class _ModelRegistry:
                 self.pending.pop(request_id, None)
             return {"ok": False, "error": "inference_timeout"}
         return pending.response or {"ok": False, "error": "missing_inference_result"}
+
+    def _ensure_slot_process(self, slot: _ModelSlot):
+        """Resolve a cached failure or restart the worker while holding the registry lock."""
+        if slot.start_error and slot.start_failure_kind != "cuda_oom":
+            if time.monotonic() < slot.start_retry_at:
+                return slot, {"ok": False, "error": slot.start_error}
+        else:
+            if slot.process.is_alive():
+                return slot, None
+            retry_response = self._observe_dead_slot(slot)
+            if retry_response is not None:
+                return slot, retry_response
+            if not slot.ready and slot.oom_failures == 0:
+                return slot, {
+                    "ok": False,
+                    "error": f"model_worker_start_exited:exitcode={slot.process.exitcode}",
+                }
+        try:
+            return self._restart_dead_slot(slot), None
+        except GpuPlacementError as exc:
+            return slot, exc.to_response()
 
     def _observe_dead_slot(self, slot: _ModelSlot) -> Optional[Dict[str, Any]]:
         """Record a dead worker once and enforce its OOM retry deadline."""
@@ -1140,6 +1134,9 @@ class _ModelRegistry:
                             slot.oom_retry_at = 0.0
                     slot.start_error = error
                     slot.start_failure_kind = response.get("failure_kind")
+                    retry_seconds = slot.spec.get("startup_retry_seconds")
+                    if kind == "worker_start_failed" and not cuda_oom and retry_seconds:
+                        slot.start_retry_at = time.monotonic() + retry_seconds
                     slot.ready_event.set()
 
                     if kind == "worker_start_failed":
@@ -1452,6 +1449,8 @@ class SharedInferenceServer:
 def _client_request_config(spec: Dict[str, Any], config: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if spec.get("backend") in {"paddleocr", "rknn_ocr"}:
         return {}
+    if spec.get("backend") == "person_attributes":
+        return {"person_boxes": (config or {}).get("person_boxes") or []}
     if spec.get("backend") == "reid_embedding":
         source = config or {}
         return {
@@ -1585,7 +1584,7 @@ class SharedInferenceClient:
                 if (
                     live_frame is not None
                     and rknn_scheduled
-                    and self.spec.get("backend") != "reid_embedding"
+                    and self.spec.get("backend") not in {"reid_embedding", "person_attributes"}
                 ):
                     live_frame.skip_reason = response["error"]
                 raise SharedInferenceOverloaded(

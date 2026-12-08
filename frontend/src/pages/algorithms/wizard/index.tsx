@@ -89,6 +89,11 @@ const DETECTOR_PRESETS: readonly DetectorPreset[] = [
     description: tr("为上游检测框分配跨帧 ID，并可在同一节点选择徘徊、停留或按方向穿越热区。向导间隔最低 0.1 秒"),
   },
   {
+    name: tr("行人属性"),
+    path: 'templates/person_attributes.py',
+    description: tr("接在目标追踪后，使用内置 PP-Human RKNN 模型估计年龄段、性别外观、提袋和背包"),
+  },
+  {
     name: tr("跨平台人脸识别"),
     path: 'templates/face_recognizer.py',
     description: tr("绑定人脸库完成千人级 1:N 识别，自动适配当前设备可用的推理后端"),

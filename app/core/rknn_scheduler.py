@@ -28,7 +28,11 @@ class _Model:
     idle_since: float = 0
     backend: object = None
     start_error: str | None = None
+    start_retry_at: float = math.inf
     core_backends: dict = field(default_factory=dict)
+
+    def cached_start_error(self, now):
+        return self.start_error if now < self.start_retry_at else None
 
 
 @dataclass(eq=False)
@@ -78,8 +82,9 @@ class RKNNModelScheduler:
             if not self.running:
                 return {"ok": False, "error": "service_stopping"}
             model = self.models.setdefault(key, _Model(spec, config))
-            if model.start_error is not None:
-                return {"ok": False, "error": model.start_error}
+            error = model.cached_start_error(time.monotonic())
+            if error is not None:
+                return {"ok": False, "error": error}
             model.references += 1
         return {"ok": True, "model_key": key, "pid": os.getpid()}
 
@@ -139,9 +144,10 @@ class RKNNModelScheduler:
                 return {"ok": False, "error": "model_worker_unavailable"}
             if slice_boxes and (not self.cores or model.spec.get("backend") != "rknn"):
                 return {"ok": False, "error": "rknn_slices_unsupported"}
-            if model.start_error is not None:
-                return {"ok": False, "error": model.start_error}
             now = time.monotonic()
+            error = model.cached_start_error(now)
+            if error is not None:
+                return {"ok": False, "error": error}
             budget = max(0.1, float(timeout))
             if model.backend is None and not any(
                 item.backend is not None for item in model.core_backends.values()
@@ -204,14 +210,18 @@ class RKNNModelScheduler:
             backend_type = model.spec.get("backend")
             core_mask = (model.spec.get("backend_config") or {}).get("rknn_core_mask")
             cores = ()
-            if backend_type == "rknn" or model.spec.get("reid_runtime") == "rknn":
-                if backend_type == "reid_embedding" and core_mask in (None, "auto"):
+            if backend_type in {"rknn", "person_attributes"} or model.spec.get("reid_runtime") == "rknn":
+                if backend_type in {"reid_embedding", "person_attributes"} and core_mask in (None, "auto"):
                     core_mask = os.getenv("RKNN_CORE_MASK") or core_mask
                 core_mask = str(core_mask or "auto").strip().lower()
+                now = time.monotonic()
                 cores = tuple(
                     core for core in self.cores
                     if core_mask in ("auto", core)
-                    and (core not in model.core_backends or model.core_backends[core].start_error is None)
+                    and (
+                        core not in model.core_backends
+                        or model.core_backends[core].cached_start_error(now) is None
+                    )
                 )
             core = None
             if cores:
@@ -263,16 +273,21 @@ class RKNNModelScheduler:
             if started >= request.deadline:
                 return self._discard(request, "expired")
         if model.backend is None:
-            if model.start_error is not None:
-                return {"ok": False, "error": model.start_error}
+            error = model.cached_start_error(started)
+            if error is not None:
+                return {"ok": False, "error": error}
             try:
                 backend = _load_model_backend(model.spec, model.config)
             except Exception as exc:
                 with self.condition:
                     model.start_error = f"{type(exc).__name__}: {exc}"
+                    retry_seconds = model.spec.get("startup_retry_seconds")
+                    if retry_seconds:
+                        model.start_retry_at = time.monotonic() + retry_seconds
                 raise
             with self.condition:
                 model.backend = backend
+                model.start_error = None
         backend = model.backend
 
         # Hold the condition through attach. After attach, the mapping is

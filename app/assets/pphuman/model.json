@@ -1,0 +1,29 @@
+{
+  "precision": "fp16",
+  "sha256": "85b3c5f155f9f4773748cbcfc71da570890be9f675f118230af1c1921f61e166",
+  "age_indices": [
+    21,
+    20,
+    19
+  ],
+  "source_url": "https://bj.bcebos.com/v1/paddledet/models/pipeline/PPLCNet_x1_0_person_attribute_945_infer.tar",
+  "source_sha256": "f9a00e362c3755eb2c7fbba4f6cca9c6590a0b246a6930a5f73c7f8b9aa36dad",
+  "toolkit_version": "2.3.2",
+  "validation": {
+    "crops": 357,
+    "paddle_onnx_max_delta": 7.569789886474609e-06,
+    "agreement": {
+      "age_group": 1.0,
+      "gender": 0.9971988795518207,
+      "has_handbag": 0.9971988795518207,
+      "has_backpack": 1.0
+    },
+    "reference_coverage": {
+      "age_group": 0.9719887955182073,
+      "gender": 0.9159663865546218,
+      "has_handbag": 0.9467787114845938,
+      "has_backpack": 0.9803921568627451
+    },
+    "p95_inference_ms": 15.256859734654427
+  }
+}
