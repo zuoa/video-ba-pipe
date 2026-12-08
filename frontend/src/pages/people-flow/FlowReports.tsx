@@ -1,9 +1,49 @@
 import { useMemo } from 'react';
 import { getDateLocale, tr, trf } from '@/i18n/tr';
 import type { FlowSummary, FlowWorkflow } from '@/services/people-flow';
-import { hourLabel } from './FlowChart';
+import { hourLabel, type FlowPoint } from './FlowChart';
 
 const GATE_COLORS = ['#2b83fc', '#26c1b4', '#8b6bf4', '#ffab4b', '#4781a2', '#bc6b85'];
+
+export function FlowTrendInsights({ summary, entryPeak, entered, numbers, percentChange }: {
+  summary?: FlowSummary;
+  entryPeak?: Pick<FlowPoint, 'hour' | 'in_count'>;
+  entered: number;
+  numbers: Intl.NumberFormat;
+  percentChange: Intl.NumberFormat;
+}) {
+  const reportTime = useMemo(() => new Intl.DateTimeFormat(numbers.resolvedOptions().locale, {
+    timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }), [numbers]);
+  const elapsed = summary ? summary.end - summary.day_start : 0;
+  const endLabel = elapsed >= 86400 ? '24:00' : summary ? reportTime.format(summary.end * 1000) : '';
+  const peakEnd = entryPeak && (elapsed < (entryPeak.hour + 1) * 3600 ? endLabel : hourLabel(entryPeak.hour + 1));
+  const lastWeek = summary?.previous_week?.in_count;
+  const change = lastWeek === undefined ? '—' : lastWeek === 0
+    ? tr('上周同期为 0')
+    : percentChange.format((entered - lastWeek) / lastWeek);
+
+  return (
+    <dl className="people-flow__trend-insights">
+      <div>
+        <dt>{tr('入场高峰')}</dt>
+        <dd>
+          <strong>{entryPeak ? `${hourLabel(entryPeak.hour)} – ${peakEnd}` : '—'}</strong>
+          {entryPeak ? <span>{numbers.format(entryPeak.in_count)} {tr('人次')}</span> : summary && <span>{tr('暂无入场记录')}</span>}
+        </dd>
+      </div>
+      <div>
+        <dt>{tr('上周同期入场对比')}{endLabel && <span>{`00:00 – ${endLabel}`}</span>}</dt>
+        <dd>
+          <strong>{change}</strong>
+          {lastWeek !== undefined ? (
+            <span>{trf('本期 __VAR0__ · 上周 __VAR1__ 人次', [numbers.format(entered), numbers.format(lastWeek)])}</span>
+          ) : summary && <span>{tr('上周同期数据暂不可用')}</span>}
+        </dd>
+      </div>
+    </dl>
+  );
+}
 
 export function GateDistribution({ gates, workflows, entered, numbers }: {
   gates: FlowSummary['gates'];
@@ -55,71 +95,6 @@ export function GateDistribution({ gates, workflows, entered, numbers }: {
             ))}
           </ul>
         ) : <p className="people-flow__no-gates">{tr('暂无入口计数')}</p>}
-      </div>
-    </section>
-  );
-}
-
-export function FlowHeatmap({ summary, dayStart, numbers }: { summary?: FlowSummary; dayStart: number; numbers: Intl.NumberFormat }) {
-  const { days, hours } = useMemo(() => {
-    const format = new Intl.DateTimeFormat(getDateLocale(), {
-      timeZone: 'Asia/Shanghai', weekday: 'short',
-    });
-    const dateFormat = new Intl.DateTimeFormat(getDateLocale(), {
-      timeZone: 'Asia/Shanghai', weekday: 'short', month: '2-digit', day: '2-digit',
-    });
-    const volumes = new Map(summary?.hours.map((hour) => [hour.start, hour.in_count + hour.out_count]));
-    let firstHour = 8;
-    for (const [timestamp, count] of volumes) {
-      if (!count) continue;
-      const localHour = ((timestamp - dayStart) / 3600 % 24 + 24) % 24;
-      firstHour = Math.min(firstHour, Math.floor(localHour / 2) * 2);
-    }
-    const hours = Array.from({ length: (24 - firstHour) / 2 }, (_, index) => firstHour + index * 2);
-    const days = Array.from({ length: 7 }, (_, index) => {
-      const start = dayStart - (6 - index) * 86400;
-      return {
-        label: format.format(start * 1000),
-        date: dateFormat.format(start * 1000),
-        start,
-        cells: hours.map((hour) => {
-          const timestamp = start + hour * 3600;
-          const count = (volumes.get(timestamp) ?? 0) + (volumes.get(timestamp + 3600) ?? 0);
-          return { timestamp, count, available: !!summary && timestamp < summary.end };
-        }),
-      };
-    });
-    return { days, hours };
-  }, [summary, dayStart]);
-  const peak = Math.max(0, ...days.flatMap((day) => day.cells.map((cell) => cell.count)));
-
-  return (
-    <section className="people-flow__panel people-flow__heatmap">
-      <div className="people-flow__panel-head"><h2>{tr('分时客流热力分析')}</h2><span className="people-flow__panel-meta">{tr('近 7 天')}</span></div>
-      <div className="people-flow__heatmap-content">
-        <div className="people-flow__heatmap-scroll">
-          <table aria-label={tr('近 7 天每两小时进出总人次')}>
-            <thead><tr><td />{hours.map((hour) => <th key={hour} scope="col">{hourLabel(hour)}</th>)}</tr></thead>
-            <tbody>
-              {days.map((day) => (
-                <tr key={day.start}>
-                  <th scope="row" title={day.date}>{day.label}</th>
-                  {day.cells.map((cell, index) => {
-                    const hour = hours[index];
-                    const label = `${day.date} ${hourLabel(hour)} – ${hourLabel(hour + 2)} · ${cell.available ? numbers.format(cell.count) : '—'}`;
-                    const level = peak ? Math.ceil(5 * cell.count / peak) : 0;
-                    return <td key={cell.timestamp} aria-label={label} title={label} data-level={cell.available ? level : undefined} />;
-                  })}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <div className="people-flow__heat-key" title={tr('进出人次')}>
-          <span>{tr('高客流')}</span>
-          <div>{[5, 4, 3, 2, 1, 0].map((level) => <i key={level} data-level={level} />)}</div>
-          <span>{tr('低客流')}</span>
-        </div>
       </div>
     </section>
   );

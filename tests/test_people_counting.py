@@ -15,6 +15,7 @@ from app.core.database_models import (
     Algorithm,
     PeopleCrossingEvent,
     PeopleCrossingHourly,
+    PeopleFlowVisitorWorkflowDaily,
     SystemSetting,
     User,
     VideoSource,
@@ -495,6 +496,7 @@ def test_people_flow_combines_selected_workflows_and_compares_matching_hours(mon
     report_day = datetime(2026, 11, 20, tzinfo=people_flow.REPORT_TIMEZONE)
     report_now = report_day + timedelta(hours=10, minutes=30)
     timestamp = int(report_day.timestamp())
+    week_start = timestamp - 7 * 86400
 
     class FixedDatetime(datetime):
         @classmethod
@@ -521,11 +523,19 @@ def test_people_flow_combines_selected_workflows_and_compares_matching_hours(mon
             event('north-future', timestamp + 10 * 3600 + 1860),
             event('prior-1', timestamp - 86400 + 10 * 3600 + 600, 'out'),
             event('prior-late', timestamp - 86400 + 10 * 3600 + 1860),
+            event('week-full', week_start + 9 * 3600),
+            event('week-partial-in', week_start + 10 * 3600 + 600),
+            event('week-partial-out', week_start + 10 * 3600 + 1200, 'out'),
+            event('week-at-end', week_start + 10 * 3600 + 1800, 'out'),
+            event('week-evening', week_start + 22 * 3600),
         ])
         persist_crossings(south.id, source.id, 'counter', [event('south-1', timestamp + 9 * 3600, 'out', '南门入口')])
-        persist_crossings(hidden.id, source.id, 'counter', [event('hidden-1', timestamp + 9 * 3600)])
+        persist_crossings(hidden.id, source.id, 'counter', [
+            event('hidden-1', timestamp + 9 * 3600),
+            event('hidden-week', week_start + 9 * 3600),
+        ])
         if with_rollups:
-            PeopleCrossingEvent.delete().where(PeopleCrossingEvent.event_id == 'north-1').execute()
+            PeopleCrossingEvent.delete().where(PeopleCrossingEvent.event_id.in_(['north-1', 'week-full'])).execute()
 
         app = Flask(__name__)
         app.register_blueprint(people_flow.people_flow_bp)
@@ -545,6 +555,7 @@ def test_people_flow_combines_selected_workflows_and_compares_matching_hours(mon
         assert response.status_code == 200
         assert response.json['day_start'] == timestamp
         assert response.json['previous'] == {'in_count': 0, 'out_count': 1}
+        assert response.json['previous_week'] == {'in_count': 2, 'out_count': 1}
         assert response.json['hours'] == [
             {'start': timestamp - 86400 + 10 * 3600, 'in_count': 1, 'out_count': 1},
             {'start': timestamp + 9 * 3600, 'in_count': 1, 'out_count': 1},
@@ -553,6 +564,99 @@ def test_people_flow_combines_selected_workflows_and_compares_matching_hours(mon
         assert [(gate['workflow_id'], gate['gate_name'], gate['in_count'], gate['out_count']) for gate in response.json['gates']] == [
             (north.id, '北门入口', 2, 0), (south.id, '南门入口', 0, 1),
         ]
+        if with_rollups:
+            PeopleCrossingEvent.delete().where(PeopleCrossingEvent.event_id == 'week-partial-in').execute()
+            assert client.get(path, query_string=params, headers=headers).json['previous_week'] is None
+
+        report_now += timedelta(days=1)
+        historical = client.get(path, query_string=params, headers=headers)
+        assert historical.json['previous_week'] == {'in_count': 3, 'out_count': 2}
+
+
+@pytest.mark.parametrize('with_rollups', [True, False])
+def test_people_flow_trend_uses_calendar_intervals_and_live_cutoff(monkeypatch, with_rollups):
+    models = [User, VideoSource, Workflow, PeopleCrossingEvent, PeopleFlowVisitorWorkflowDaily]
+    if with_rollups:
+        models.append(PeopleCrossingHourly)
+    database = SqliteDatabase(':memory:')
+    timezone = people_flow.REPORT_TIMEZONE
+
+    def timestamp(month, day, hour=0, minute=0):
+        return datetime(2028, month, day, hour, minute, tzinfo=timezone).timestamp()
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2028, 2, 29, 10, 30, tzinfo=timezone).astimezone(tz)
+
+    monkeypatch.setattr(people_flow, 'datetime', FixedDatetime)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        now = FixedDatetime.now(timezone)
+        owner = User.create(username='owner', role='user', password_hash='unused', created_at=now)
+        source = VideoSource.create(name='入口相机', source_code='entry', source_url='file:///unused.mp4')
+        workflow_fields = {'video_source': source, 'created_at': now, 'updated_at': now}
+        north = Workflow.create(name='北门', created_by=owner.username, **workflow_fields)
+        south = Workflow.create(name='南门', created_by=owner.username, **workflow_fields)
+        hidden = Workflow.create(name='其他编排', created_by='another', **workflow_fields)
+        persist_crossings(north.id, source.id, 'counter', [
+            {**event('jan-entry', timestamp(1, 15, 9)), 'visitor_id': 'jan-visitor'},
+            event('sunday-exit', timestamp(2, 27, 17), 'out'),
+            {**event('monday-north', timestamp(2, 28, 9)), 'visitor_id': 'entry-visitor'},
+            event('monday-exit', timestamp(2, 28, 12), 'out'),
+            {**event('today-first', timestamp(2, 29, 9)), 'visitor_id': 'entry-visitor'},
+            {**event('today-partial', timestamp(2, 29, 10, 15)), 'visitor_id': 'entry-visitor'},
+            event('today-cutoff', timestamp(2, 29, 10, 30), 'out'),
+        ])
+        persist_crossings(south.id, source.id, 'counter', [
+            {**event('monday-south', timestamp(2, 28, 10)), 'visitor_id': 'entry-visitor'},
+        ])
+        persist_crossings(hidden.id, source.id, 'counter', [event('hidden-today', timestamp(2, 29, 10))])
+        if with_rollups:
+            PeopleCrossingEvent.delete().where(PeopleCrossingEvent.event_id == 'jan-entry').execute()
+        PeopleFlowVisitorWorkflowDaily.create(
+            day_start=timestamp(1, 15), workflow=north.id, visitor_id='jan-visitor',
+            first_in_at=timestamp(1, 15, 9), in_count=1,
+        )
+        PeopleFlowVisitorWorkflowDaily.create(
+            day_start=timestamp(2, 28), workflow=south.id, visitor_id='entry-visitor',
+            first_in_at=timestamp(2, 28, 10), in_count=1,
+        )
+
+        app = Flask(__name__)
+        app.register_blueprint(people_flow.people_flow_bp)
+        client = app.test_client()
+        headers = {'Authorization': f'Bearer {generate_token(owner.id, owner.username, owner.role)}'}
+        path = '/api/people-flow/trend'
+        params = {'date': '2028-02-29', 'workflow_id': [north.id, south.id], 'include_unique': 'true'}
+        assert client.get(path, query_string={**params, 'period': 'week'}).status_code == 401
+        assert client.get(path, query_string={**params, 'period': 'week', 'workflow_id': [hidden.id]}, headers=headers).status_code == 403
+        assert client.get(path, query_string={**params, 'period': 'invalid'}, headers=headers).status_code == 400
+
+        week = client.get(path, query_string={**params, 'period': 'week'}, headers=headers).json
+        assert week['live'] is True
+        assert len(week['buckets']) == 7
+        assert week['buckets'][0]['start'] == timestamp(2, 28)
+        assert week['buckets'][0]['values'] == {'in_count': 2, 'out_count': 1, 'occupancy': 2, 'new_visitors': 1}
+        assert week['buckets'][1]['values'] == {'in_count': 2, 'out_count': 0, 'occupancy': 2, 'new_visitors': 1}
+        assert all(bucket['values'] is None for bucket in week['buckets'][2:])
+
+        month = client.get(path, query_string={**params, 'period': 'month'}, headers=headers).json
+        assert len(month['buckets']) == 29
+        assert month['buckets'][0]['start'] == timestamp(2, 1)
+        assert month['buckets'][-1]['end'] == timestamp(3, 1)
+        assert month['buckets'][-1]['values'] == week['buckets'][1]['values']
+
+        year = client.get(path, query_string={**params, 'period': 'year'}, headers=headers).json
+        assert len(year['buckets']) == 12
+        assert year['buckets'][0]['values'] == {'in_count': 1, 'out_count': 0, 'occupancy': 1, 'new_visitors': 1}
+        assert year['buckets'][1]['values'] == {'in_count': 4, 'out_count': 2, 'occupancy': 2, 'new_visitors': 2}
+        assert all(bucket['values'] is None for bucket in year['buckets'][2:])
+
+        january = client.get(path, query_string={**params, 'period': 'month', 'date': '2028-01-15'}, headers=headers).json
+        assert january['live'] is False
+        assert len(january['buckets']) == 31
+        assert all(bucket['values'] is not None for bucket in january['buckets'])
 
 
 def test_custom_counting_labels_and_center_anchor():

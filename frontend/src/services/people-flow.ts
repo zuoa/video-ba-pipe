@@ -74,7 +74,21 @@ export interface FlowSummary {
     }
   >;
   previous: FlowCounts;
+  previous_week?: FlowCounts | null;
   dedup?: FlowDedupSummary;
+}
+
+export type FlowTrendPeriod = 'day' | 'week' | 'month' | 'year';
+
+export interface FlowTrendValues extends FlowCounts {
+  occupancy: number;
+  new_visitors?: number;
+  cumulative_uv?: number;
+}
+
+export interface FlowTrendResponse {
+  live: boolean;
+  buckets: Array<{ start: number; end: number; values: FlowTrendValues | null }>;
 }
 
 export interface FlowSettings {
@@ -194,6 +208,19 @@ export function getFlowSummary(date: string, workflowIds: number[], signal: Abor
   const params = new URLSearchParams({ date });
   workflowIds.forEach((id) => params.append('workflow_id', String(id)));
   return request<FlowSummary>('/api/people-flow/summary', { params, signal });
+}
+
+export function getFlowTrend(
+  date: string,
+  workflowIds: number[],
+  period: Exclude<FlowTrendPeriod, 'day'>,
+  includeUnique: boolean,
+  signal: AbortSignal,
+) {
+  const params = new URLSearchParams({ date, period });
+  workflowIds.forEach((id) => params.append('workflow_id', String(id)));
+  if (includeUnique) params.set('include_unique', 'true');
+  return request<FlowTrendResponse>('/api/people-flow/trend', { params, signal });
 }
 
 export function getFlowEvents(

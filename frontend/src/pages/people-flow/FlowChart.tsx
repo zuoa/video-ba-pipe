@@ -1,20 +1,50 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { tr } from '@/i18n/tr';
-import type { FlowCounts } from '@/services/people-flow';
+import type { FlowTrendPeriod, FlowTrendValues } from '@/services/people-flow';
 
-export interface FlowPoint extends FlowCounts {
+export interface FlowPoint extends FlowTrendValues {
   hour: number;
-  occupancy: number;
-  new_visitors?: number;
-  cumulative_uv?: number;
 }
 
-type ChartMode = 'flow' | 'occupancy' | 'uv' | 'bars';
+export interface FlowChartBucket {
+  label: string;
+  title: string;
+  values?: FlowTrendValues | null;
+}
+
+export type FlowTrendMetric = 'flow' | 'occupancy' | 'uv';
+export type FlowChartType = 'line' | 'bars' | 'heatmap';
+
+type Series = {
+  field: keyof FlowTrendValues;
+  label: string;
+  tone: string;
+  color: string;
+};
+
+const SERIES: Record<FlowTrendMetric, Series[]> = {
+  flow: [
+    { field: 'in_count', label: '进入人次', tone: 'is-in', color: '--flow-in' },
+    { field: 'out_count', label: '离开人次', tone: 'is-out', color: '--flow-out' },
+  ],
+  occupancy: [{ field: 'occupancy', label: '估算在场', tone: 'is-occupancy', color: '--flow-occupancy' }],
+  uv: [
+    { field: 'new_visitors', label: '每小时首次进入', tone: 'is-in', color: '--flow-in' },
+    { field: 'cumulative_uv', label: '当日累计去重进入', tone: 'is-uv', color: '--flow-uv' },
+  ],
+};
+
+const PERIOD_SERIES: Record<FlowTrendMetric, Series[]> = {
+  flow: SERIES.flow,
+  occupancy: [{ ...SERIES.occupancy[0], label: '估算峰值在场' }],
+  uv: [{ ...SERIES.uv[0], label: '按日去重进入' }],
+};
 
 const LEFT = 48;
 const RIGHT = 14;
 const TOP = 13;
 const BOTTOM = 32;
+const HEAT_LEVELS = [0, 1, 2, 3, 4, 5];
 
 export function hourLabel(hour: number) {
   return `${String(hour).padStart(2, '0')}:00`;
@@ -27,9 +57,84 @@ function tickStep(maximum: number) {
   return Math.ceil(step * magnitude);
 }
 
-export default function FlowChart({ points, mode, label, numbers }: {
-  points: FlowPoint[];
-  mode: ChartMode;
+function seriesMaximum(buckets: FlowChartBucket[], series: Series[]) {
+  return Math.max(0, ...buckets.flatMap(({ values }) => series.map(({ field }) => values?.[field] ?? 0)));
+}
+
+export function FlowLegend({ metric, period }: { metric: FlowTrendMetric; period: FlowTrendPeriod }) {
+  const series = period === 'day' ? SERIES[metric] : PERIOD_SERIES[metric];
+  return (
+    <div className="people-flow__legend">
+      {series.map(({ field, label, tone }) => (
+        <span key={field}><i className={`people-flow__dot ${tone}`} aria-hidden="true" />{tr(label)}</span>
+      ))}
+    </div>
+  );
+}
+
+export function FlowHeatmap({ buckets, metric, period, numbers }: {
+  buckets: FlowChartBucket[];
+  metric: FlowTrendMetric;
+  period: FlowTrendPeriod;
+  numbers: Intl.NumberFormat;
+}) {
+  const series = period === 'day' ? SERIES[metric] : PERIOD_SERIES[metric];
+  const maximum = seriesMaximum(buckets, series);
+  const compact = useMemo(() => new Intl.NumberFormat(numbers.resolvedOptions().locale, {
+    notation: 'compact',
+    maximumFractionDigits: 1,
+  }), [numbers]);
+  const label = tr('分时客流热力图');
+
+  return (
+    <div className="people-flow__chart people-flow__heatmap">
+      <div className="people-flow__heatmap-scroll" tabIndex={0} role="region" aria-label={label}>
+        <table aria-label={label} style={{ minWidth: 112 + buckets.length * 28 }}>
+          <thead>
+            <tr>
+              <td className="people-flow__heatmap-label" />
+              {buckets.map(({ label: axisLabel, title }, index) => (
+                <th key={index} scope="col" aria-label={title}>
+                  {period === 'day' ? axisLabel.slice(0, 2) : axisLabel}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {series.map(({ field, label: seriesLabel }) => (
+              <tr key={field}>
+                <th scope="row" className="people-flow__heatmap-label">{tr(seriesLabel)}</th>
+                {buckets.map(({ title, values }, index) => {
+                  const value = values ? (values[field] ?? 0) : undefined;
+                  const fullValue = value === undefined ? tr('暂无时段数据') : numbers.format(value);
+                  const level = value === undefined ? undefined : maximum ? Math.ceil(value / maximum * 5) : 0;
+                  return (
+                    <td key={index} data-level={level} title={`${title} · ${fullValue}`} aria-label={fullValue}>
+                      {value === undefined ? '—' : value >= 1000 ? compact.format(value) : fullValue}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {maximum > 0 && (
+        <div className="people-flow__heatmap-scale">
+          <span>{numbers.format(0)}</span>
+          <div aria-hidden="true">{HEAT_LEVELS.map((level) => <i key={level} data-level={level} />)}</div>
+          <span>{numbers.format(maximum)}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function FlowChart({ buckets, metric, period, type, label, numbers }: {
+  buckets: FlowChartBucket[];
+  metric: FlowTrendMetric;
+  period: FlowTrendPeriod;
+  type: Exclude<FlowChartType, 'heatmap'>;
   label: string;
   numbers: Intl.NumberFormat;
 }) {
@@ -37,23 +142,14 @@ export default function FlowChart({ points, mode, label, numbers }: {
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [hover, setHover] = useState<number | null>(null);
   const [focus, setFocus] = useState<number | null>(null);
-  const { firstHour, lastHour, visiblePoints } = useMemo(() => {
-    // Expand the default daytime window to include all hours with recorded activity.
-    const traffic = points.filter(
-      (point) => point.in_count || point.out_count || point.new_visitors || point.cumulative_uv,
-    );
-    const first = traffic[0]?.hour ?? 8;
-    const last = traffic[traffic.length - 1]?.hour ?? 20;
-    const firstHour = Math.min(8, 2 * Math.floor(first / 2));
-    const lastHour = Math.min(23, Math.max(20, 2 * Math.ceil(last / 2)));
-    return { firstHour, lastHour, visiblePoints: points.slice(firstHour, lastHour + 1) };
-  }, [points]);
-  const active = visiblePoints[hover ?? focus ?? -1];
-  const occupancy = mode === 'occupancy';
-  const uvMode = mode === 'uv';
+  const series = period === 'day' ? SERIES[metric] : PERIOD_SERIES[metric];
+  const maximum = useMemo(() => seriesMaximum(buckets, series), [buckets, series]);
+  const points = useMemo(() => buckets.flatMap(({ values }, index) => values ? [{ index, values }] : []), [buckets]);
+  const activeIndex = hover ?? focus ?? -1;
+  const active = buckets[activeIndex];
   const plotWidth = Math.max(0, size.width - LEFT - RIGHT);
-  const spacing = plotWidth / (lastHour - firstHour + 1);
-  const activeX = active ? LEFT + spacing * (active.hour - firstHour + 0.5) : 0;
+  const spacing = plotWidth / buckets.length;
+  const activeX = active?.values ? LEFT + spacing * (activeIndex + 0.5) : 0;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -68,7 +164,7 @@ export default function FlowChart({ points, mode, label, numbers }: {
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !spacing || !size.height) return;
+    if (!canvas || !buckets.length || !spacing || !size.height) return;
     const { width, height } = size;
     const pixelRatio = window.devicePixelRatio || 1;
     canvas.width = Math.round(width * pixelRatio);
@@ -79,24 +175,14 @@ export default function FlowChart({ points, mode, label, numbers }: {
 
     const css = getComputedStyle(canvas);
     const axisColor = css.getPropertyValue('--flow-text-secondary').trim();
-    const gridColor = css.getPropertyValue('--flow-line').trim();
+    const gridColor = css.getPropertyValue('--app-line-soft').trim();
     const axisLineColor = css.getPropertyValue('--flow-axis').trim();
     const bottom = height - BOTTOM;
-    const maximum = Math.max(
-      0,
-      ...points.map((point) =>
-        uvMode
-          ? Math.max(point.new_visitors ?? 0, point.cumulative_uv ?? 0)
-          : occupancy
-            ? point.occupancy
-            : Math.max(point.in_count, point.out_count),
-      ),
-    );
     const step = tickStep(maximum);
     const topValue = Math.max(3 * step, Math.ceil(maximum / step) * step);
-    const x = (hour: number) => LEFT + spacing * (hour - firstHour + 0.5);
+    const x = (index: number) => LEFT + spacing * (index + 0.5);
     const y = (value: number) => bottom - (value / topValue) * (bottom - TOP);
-    ctx.font = '13px Arial, sans-serif';
+    ctx.font = '12px SFMono-Regular, Consolas, monospace';
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'right';
 
@@ -118,146 +204,90 @@ export default function FlowChart({ points, mode, label, numbers }: {
     ctx.lineTo(LEFT, bottom);
     ctx.stroke();
     ctx.textAlign = 'center';
-    const labelStep = spacing * 2 >= 54 ? 2 : spacing * 3 >= 54 ? 3 : spacing * 4 >= 44 ? 4 : 6;
-    for (let hour = firstHour; hour <= lastHour; hour += labelStep) {
-      ctx.fillText(hourLabel(hour), x(hour), bottom + 16);
+    const labelWidth = Math.max(...buckets.map((bucket) => ctx.measureText(bucket.label).width)) + 10;
+    const labelStep = Math.max(1, Math.ceil(labelWidth / spacing));
+    for (let index = 0; index < buckets.length; index += labelStep) {
+      ctx.fillText(buckets[index].label, x(index), bottom + 16);
     }
 
-    if (active) {
+    if (active?.values) {
       ctx.strokeStyle = axisLineColor;
       ctx.setLineDash([4, 3]);
       ctx.beginPath();
       ctx.moveTo(activeX, TOP);
       ctx.lineTo(activeX, bottom);
       ctx.stroke();
+      ctx.setLineDash([]);
     }
-    ctx.setLineDash([]);
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
 
-    if (uvMode) {
-      if (visiblePoints.length) {
-        const barInk = css.getPropertyValue('--flow-uv-bar').trim() || '#8bd5c5';
-        const lineInk = css.getPropertyValue('--flow-uv').trim() || '#0f9f8a';
-        const barWidth = Math.min(22, spacing * 0.44);
-        ctx.fillStyle = barInk;
-        for (const point of visiblePoints) {
-          const val = point.new_visitors ?? 0;
-          const barTop = y(val);
-          if (barTop >= bottom) continue;
-          ctx.beginPath();
-          if (ctx.roundRect) {
-            ctx.roundRect(x(point.hour) - barWidth / 2, barTop, barWidth, bottom - barTop, [4, 4, 0, 0]);
-          } else {
-            ctx.rect(x(point.hour) - barWidth / 2, barTop, barWidth, bottom - barTop);
-          }
-          ctx.fill();
-        }
-
-        ctx.beginPath();
-        visiblePoints.forEach((point, index) => {
-          const val = point.cumulative_uv ?? 0;
-          if (index === 0) ctx.moveTo(x(point.hour), y(val));
-          else {
-            const previous = visiblePoints[index - 1];
-            const prevVal = previous.cumulative_uv ?? 0;
-            const middle = (x(previous.hour) + x(point.hour)) / 2;
-            ctx.bezierCurveTo(middle, y(prevVal), middle, y(val), x(point.hour), y(val));
-          }
-        });
-        ctx.strokeStyle = lineInk;
-        ctx.lineWidth = 2.5;
-        ctx.stroke();
-        ctx.lineTo(x(visiblePoints[visiblePoints.length - 1].hour), bottom);
-        ctx.lineTo(x(visiblePoints[0].hour), bottom);
-        ctx.closePath();
-        const shade = ctx.createLinearGradient(0, TOP, 0, bottom);
-        shade.addColorStop(0, `${lineInk}33`);
-        shade.addColorStop(1, `${lineInk}08`);
-        ctx.fillStyle = shade;
-        ctx.fill();
-
-        ctx.fillStyle = lineInk;
-        for (const point of visiblePoints) {
-          const val = point.cumulative_uv ?? 0;
-          ctx.beginPath();
-          ctx.arc(x(point.hour), y(val), point === active ? 5 : 3.9, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.4;
-          ctx.stroke();
-        }
-      }
-      return;
-    }
-
-    const series = occupancy
-      ? [{ field: 'occupancy', color: '--flow-occupancy' }] as const
-      : [{ field: 'in_count', color: '--flow-in' }, { field: 'out_count', color: '--flow-out' }] as const;
-
-    for (const { field, color } of series) {
+    for (const [seriesIndex, { field, color }] of series.entries()) {
       const ink = css.getPropertyValue(color).trim();
+      const pointY = (point: (typeof points)[number]) => y(point.values[field] ?? 0);
       ctx.fillStyle = ink;
-      if (mode === 'bars') {
-        const barWidth = Math.min(17, spacing * 0.36);
-        const shift = field === 'in_count' ? -barWidth - 2 : 2;
-        for (const point of visiblePoints) {
-          const barTop = y(point[field]);
+      if (type === 'bars') {
+        const barWidth = Math.min(24, spacing * (series.length === 1 ? 0.58 : 0.35));
+        const shift = (seriesIndex - (series.length - 1) / 2) * (barWidth + 2) - barWidth / 2;
+        for (const point of points) {
+          const barTop = pointY(point);
           if (barTop >= bottom) continue;
           ctx.beginPath();
-          if (ctx.roundRect) ctx.roundRect(x(point.hour) + shift, barTop, barWidth, bottom - barTop, [3, 3, 0, 0]);
-          else ctx.rect(x(point.hour) + shift, barTop, barWidth, bottom - barTop);
+          if (ctx.roundRect) ctx.roundRect(x(point.index) + shift, barTop, barWidth, bottom - barTop, [3, 3, 0, 0]);
+          else ctx.rect(x(point.index) + shift, barTop, barWidth, bottom - barTop);
           ctx.fill();
         }
         continue;
       }
-      if (!visiblePoints.length) continue;
+      if (!points.length) continue;
 
       ctx.beginPath();
-      visiblePoints.forEach((point, index) => {
-        if (index === 0) ctx.moveTo(x(point.hour), y(point[field]));
+      points.forEach((point, index) => {
+        if (index === 0) ctx.moveTo(x(point.index), pointY(point));
         else {
-          const previous = visiblePoints[index - 1];
-          const middle = (x(previous.hour) + x(point.hour)) / 2;
-          ctx.bezierCurveTo(middle, y(previous[field]), middle, y(point[field]), x(point.hour), y(point[field]));
+          const previous = points[index - 1];
+          const middle = (x(previous.index) + x(point.index)) / 2;
+          ctx.bezierCurveTo(middle, pointY(previous), middle, pointY(point), x(point.index), pointY(point));
         }
       });
       ctx.strokeStyle = ink;
       ctx.lineWidth = 2.5;
+      ctx.setLineDash(seriesIndex === 0 ? [] : [6, 3]);
       ctx.stroke();
-      ctx.lineTo(x(visiblePoints[visiblePoints.length - 1].hour), bottom);
-      ctx.lineTo(x(visiblePoints[0].hour), bottom);
+      ctx.setLineDash([]);
+      ctx.lineTo(x(points[points.length - 1].index), bottom);
+      ctx.lineTo(x(points[0].index), bottom);
       ctx.closePath();
       const shade = ctx.createLinearGradient(0, TOP, 0, bottom);
-      shade.addColorStop(0, `${ink}47`);
-      shade.addColorStop(1, `${ink}12`);
+      shade.addColorStop(0, `${ink}33`);
+      shade.addColorStop(1, `${ink}08`);
       ctx.fillStyle = shade;
       ctx.fill();
 
       ctx.fillStyle = ink;
-      for (const point of visiblePoints) {
+      for (const point of points) {
         ctx.beginPath();
-        ctx.arc(x(point.hour), y(point[field]), point === active ? 5 : 3.9, 0, Math.PI * 2);
+        ctx.arc(x(point.index), pointY(point), point.index === activeIndex ? 5 : 3.9, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.4;
         ctx.stroke();
       }
     }
-  }, [size, spacing, active, activeX, mode, points, visiblePoints, firstHour, lastHour, occupancy, uvMode, numbers]);
+  }, [size, spacing, active, activeIndex, activeX, type, series, maximum, points, buckets, numbers]);
 
   return (
     <div
       className="people-flow__chart"
-      tabIndex={visiblePoints.length ? 0 : undefined}
+      tabIndex={points.length ? 0 : undefined}
       aria-label={label}
       onPointerMove={(event) => {
         const x = event.clientX - event.currentTarget.getBoundingClientRect().left;
         const index = Math.floor((x - LEFT) / spacing);
-        setHover(visiblePoints[index] ? index : null);
+        setHover(buckets[index]?.values ? index : null);
       }}
       onPointerLeave={() => setHover(null)}
-      onFocus={() => setFocus(visiblePoints.length - 1)}
+      onFocus={() => setFocus(points.length - 1)}
       onBlur={() => setFocus(null)}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
@@ -268,27 +298,20 @@ export default function FlowChart({ points, mode, label, numbers }: {
           event.preventDefault();
           setHover(null);
           const offset = event.key === 'ArrowLeft' ? -1 : 1;
-          setFocus((index) => Math.max(0, Math.min(visiblePoints.length - 1, (index ?? 0) + offset)));
+          setFocus((index) => Math.max(0, Math.min(points.length - 1, (index ?? 0) + offset)));
         }
       }}
     >
       <canvas ref={canvasRef} aria-hidden="true" />
-      {active && (
-        <div className="people-flow__chart-tooltip" role="status" style={{ left: Math.min(Math.max(6, activeX + 10), Math.max(6, size.width - 176)) }}>
-          <strong>{hourLabel(active.hour)} – {hourLabel(active.hour + 1)}</strong>
-          {uvMode ? (
-            <>
-              <span><i className="people-flow__dot is-uv-bar" />{tr('首次进入')} <b>{numbers.format(active.new_visitors ?? 0)}</b></span>
-              <span><i className="people-flow__dot is-uv" />{tr('累计去重进入')} <b>{numbers.format(active.cumulative_uv ?? 0)}</b></span>
-            </>
-          ) : occupancy ? (
-            <span><i className="people-flow__dot is-occupancy" />{tr('估算在场')} <b>{numbers.format(active.occupancy)}</b></span>
-          ) : (
-            <>
-              <span><i className="people-flow__dot is-in" />{tr('进入')} <b>{numbers.format(active.in_count)}</b></span>
-              <span><i className="people-flow__dot is-out" />{tr('离开')} <b>{numbers.format(active.out_count)}</b></span>
-            </>
-          )}
+      {active?.values && (
+        <div className="people-flow__chart-tooltip" role="status" style={{ left: Math.min(Math.max(6, activeX + 10), Math.max(6, size.width - 234)) }}>
+          <strong>{active.title}</strong>
+          {series.map(({ field, label: seriesLabel, tone }) => (
+            <span key={field}>
+              <i className={`people-flow__dot ${tone}`} aria-hidden="true" />{tr(seriesLabel)}
+              <b>{numbers.format(active.values?.[field] ?? 0)}</b>
+            </span>
+          ))}
         </div>
       )}
     </div>

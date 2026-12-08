@@ -27,6 +27,7 @@ from app.core.people_counting import (
     render_crossing_crop_jpeg,
     resolve_crossing_crop_path,
     summarize_people_flow,
+    summarize_people_flow_trend,
     workflow_counting_configs,
 )
 from app.core.people_flow_dedup import recompute_dedup_for_date
@@ -376,6 +377,42 @@ def get_summary():
     now, day_start, end, workflow_ids = parsed
     return jsonify({'day_start': day_start, 'end': end, 'updated_at': now.timestamp(),
                     **summarize_people_flow(workflow_ids, day_start, end)})
+
+
+@people_flow_bp.get('/trend')
+@require_auth
+def get_trend():
+    parsed, error_response = _parse_day_and_workflows()
+    if error_response is not None:
+        return error_response
+    now, day_start, _, workflow_ids = parsed
+    selected = datetime.fromtimestamp(day_start, REPORT_TIMEZONE).date()
+    period = request.args.get('period')
+
+    if period == 'year':
+        dates = [date(selected.year, month, 1) for month in range(1, 13)] + [date(selected.year + 1, 1, 1)]
+    elif period == 'month':
+        first = selected.replace(day=1)
+        next_month = (first + timedelta(days=32)).replace(day=1)
+        dates = [first + timedelta(days=day) for day in range((next_month - first).days + 1)]
+    elif period == 'week':
+        monday = selected - timedelta(days=selected.weekday())
+        dates = [monday + timedelta(days=day) for day in range(8)]
+    else:
+        return jsonify({'error': '客流趋势周期无效'}), 400
+
+    boundaries = [int(datetime.combine(day, time.min, REPORT_TIMEZONE).timestamp()) for day in dates]
+    end = min(now.timestamp(), boundaries[-1])
+    values = summarize_people_flow_trend(
+        workflow_ids, boundaries, end, include_unique=request.args.get('include_unique') == 'true',
+    )
+    return jsonify({
+        'live': now.timestamp() < boundaries[-1],
+        'buckets': [
+            {'start': start, 'end': stop, 'values': bucket}
+            for start, stop, bucket in zip(boundaries, boundaries[1:], values)
+        ],
+    })
 
 
 def _display_enabled():

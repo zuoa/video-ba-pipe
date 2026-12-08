@@ -4,6 +4,7 @@ export const uiTemplatesEnglish: Record<string, string> = {
   "推理 Worker：__VAR0__": "Inference worker: __VAR0__",
   "已选 __VAR0__ 个编排": "__VAR0__ workflows selected",
   "已显示 __VAR0__ / __VAR1__ 条": "Showing __VAR0__ of __VAR1__ records",
+  "本期 __VAR0__ · 上周 __VAR1__ 人次": "__VAR0__ entries this period · __VAR1__ last week",
   "计算顺序：__VAR0__ ÷ __VAR1__": "Calculation: __VAR0__ ÷ __VAR1__",
   "目标框来自 __VAR0__": "Target box input is __VAR0__",
   "计数线 __VAR0__": "Counting line __VAR0__",

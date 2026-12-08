@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { history, Link, useIntl, useModel, useSearchParams } from '@umijs/max';
-import { Alert, Avatar, Button, DatePicker, Dropdown, message, Segmented, Select, Tooltip } from 'antd';
+import { Alert, Avatar, Button, DatePicker, Dropdown, message, Select, Tooltip } from 'antd';
 import {
   ArrowDownOutlined,
   ArrowUpOutlined,
@@ -39,11 +39,12 @@ import {
 } from '@/services/people-flow';
 import { clearAuthStorage, LOGIN_PATH } from '@/utils/auth';
 import DedupSettingsModal from './DedupSettingsModal';
-import FlowChart, { hourLabel, type FlowPoint } from './FlowChart';
+import { hourLabel, type FlowPoint } from './FlowChart';
 import FlowDedupGallery from './FlowDedupGallery';
 import FlowPhotoWall from './FlowPhotoWall';
 import FlowRegionsModal from './FlowRegionsModal';
-import { FlowHeatmap, GateDistribution } from './FlowReports';
+import { GateDistribution } from './FlowReports';
+import FlowTrend from './FlowTrend';
 import './index.css';
 
 const EMPTY_GATES: FlowSummary['gates'] = [];
@@ -98,6 +99,7 @@ function dailyMetrics(summary?: FlowSummary) {
   let exited = 0;
   let peak = 0;
   let peakHour = 0;
+  let entryPeak: FlowPoint | undefined;
   if (summary) {
     const counts = new Map(summary.hours.map((hour) => [hour.start, hour]));
     const dedupHours = new Map((summary.dedup?.hours ?? []).map((hour) => [hour.start, hour]));
@@ -118,24 +120,12 @@ function dailyMetrics(summary?: FlowSummary) {
       const new_visitors = uvBucket?.new_visitors ?? 0;
       const cumulative_uv = uvBucket ? uvBucket.cumulative_uv : lastCumulativeUv;
       lastCumulativeUv = cumulative_uv;
-      points.push({ hour, in_count, out_count, occupancy, new_visitors, cumulative_uv });
+      const point = { hour, in_count, out_count, occupancy, new_visitors, cumulative_uv };
+      points.push(point);
+      if (in_count > (entryPeak?.in_count ?? 0)) entryPeak = point;
     }
   }
-  return { points, entered, exited, peak, peakHour, occupancy: Math.max(0, entered - exited) };
-}
-
-function FlowLegend({ mode = 'flow' }: { mode?: 'flow' | 'occupancy' | 'uv' }) {
-  return <div className="people-flow__legend">
-    {mode === 'uv' ? <>
-      <span><i className="people-flow__dot is-uv-bar" />{tr('每小时首次进入')}</span>
-      <span><i className="people-flow__dot is-uv" />{tr('当日累计去重进入')}</span>
-    </> : mode === 'occupancy' ? (
-      <span><i className="people-flow__dot is-occupancy" />{tr('估算在场')}</span>
-    ) : <>
-      <span><i className="people-flow__dot is-in" />{tr('进入人次')}</span>
-      <span><i className="people-flow__dot is-out" />{tr('离开人次')}</span>
-    </>}
-  </div>;
+  return { points, entered, exited, peak, peakHour, entryPeak, occupancy: Math.max(0, entered - exited) };
 }
 
 function AccountMenu() {
@@ -301,7 +291,6 @@ export default function PeopleFlowPage() {
   const [revision, setRevision] = useState(0);
   const [today, setToday] = useState(todayInReportTimezone);
   const [selectedDate, setSelectedDate] = useState<string>();
-  const [trend, setTrend] = useState<'flow' | 'occupancy' | 'uv'>('flow');
   const legacySelection = search.has('region') ? null : search.get('workflows');
   const userId = initialState?.currentUser?.id;
   const regionStorageKey = userId == null ? null : `people-flow:region:v1:${userId}`;
@@ -390,11 +379,6 @@ export default function PeopleFlowPage() {
   );
   const metrics = useMemo(() => dailyMetrics(summary), [summary]);
 
-  useEffect(() => {
-    if (!showDedup && trend === 'uv') {
-      setTrend('flow');
-    }
-  }, [showDedup, trend]);
   const filtersReady = Boolean(workflows && (regionSettings || legacySelection !== null));
   const loading = !workflowError && !regionError && !result?.error && (!filtersReady || (!!selected.length && !summary));
   const refreshedAt = summary ? new Intl.DateTimeFormat(locale, { timeZone: TIMEZONE, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(summary.updated_at * 1000) : '';
@@ -632,55 +616,24 @@ export default function PeopleFlowPage() {
           })}
         </div>
 
-        <div className="people-flow__analytics">
-          <section className="people-flow__panel people-flow__trend" aria-busy={loading}>
-            <div className="people-flow__panel-head">
-              <h2>{tr('客流变化趋势')}</h2>
-              <Segmented
-                aria-label={tr('趋势指标')}
-                value={trend}
-                onChange={(value) => setTrend(value as 'flow' | 'occupancy' | 'uv')}
-                options={[
-                  { label: tr('进出客流'), value: 'flow' },
-                  { label: tr('估算在场'), value: 'occupancy' },
-                  ...(showDedup ? [{ label: tr('去重进入'), value: 'uv' }] : []),
-                ]}
-              />
-            </div>
-            <FlowLegend mode={trend} />
-            {trend === 'uv' && dedupUnavailable ? (
-              <div className="people-flow__chart people-flow__chart-empty" role="status">{tr('去重结果暂未生成')}</div>
-            ) : (
-              <FlowChart key={`${date}/${trend}`} points={metrics.points} mode={trend} numbers={numbers} label={tr('客流变化趋势，使用方向键查看各时段')} />
-            )}
-            <div className="people-flow__chart-foot">
-              <InfoCircleOutlined />
-              <span>
-                {summary && !metrics.entered && !metrics.exited
-                  ? tr('所选编排在这一天暂无穿越记录')
-                  : trend === 'uv'
-                    ? dedup?.model_name
-                      ? trf('按自然日对所选点位的进入记录做 ReID 去重（__VAR0__）', [dedup.model_name])
-                      : tr('按自然日对所选点位的进入记录做 ReID 去重')
-                    : trend === 'occupancy'
-                      ? tr('日初按 0 计，以累计净流入估算在场，最低为 0')
-                      : tr('人次按计数线穿越记录累计')}
-              </span>
-            </div>
-          </section>
-          <div className="people-flow__reports">
-            <GateDistribution gates={summary?.gates ?? EMPTY_GATES} workflows={selected} entered={summary ? metrics.entered : undefined} numbers={numbers} />
-            <FlowHeatmap summary={summary} dayStart={summary?.day_start ?? Date.parse(`${date}T00:00:00+08:00`) / 1000} numbers={numbers} />
-          </div>
-        </div>
+        <FlowPhotoWall date={date} workflows={selected} live={live} revision={revision} numbers={numbers} dedupEnabled={showDedup} />
 
-        <div className="people-flow__bottom">
-          <FlowPhotoWall date={date} workflows={selected} live={live} revision={revision} numbers={numbers} dedupEnabled={showDedup} />
-          <section className="people-flow__panel people-flow__hourly">
-            <div className="people-flow__panel-head"><h2>{live ? tr('今日客流概况') : tr('当日客流概况')}</h2></div>
-            <FlowLegend />
-            <FlowChart key={date} points={metrics.points} mode="bars" numbers={numbers} label={tr('分时进出人次，使用方向键查看各时段')} />
-          </section>
+        <div className="people-flow__analytics">
+          <FlowTrend
+            date={date}
+            workflows={selected}
+            revision={revision}
+            loading={loading}
+            summary={summary}
+            points={metrics.points}
+            entered={metrics.entered}
+            entryPeak={metrics.entryPeak}
+            showDedup={showDedup}
+            dedupUnavailable={dedupUnavailable}
+            numbers={numbers}
+            percentChange={formatChange}
+          />
+          <GateDistribution gates={summary?.gates ?? EMPTY_GATES} workflows={selected} entered={summary ? metrics.entered : undefined} numbers={numbers} />
         </div>
       </main>
       {galleryScope && (

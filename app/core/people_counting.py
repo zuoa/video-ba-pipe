@@ -1,5 +1,6 @@
 """Workflow configuration, async persistence, hourly rollups, and retention for pedestrian crossings."""
 
+from bisect import bisect_right
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 import json
@@ -1047,7 +1048,7 @@ def _summarize_people_flow_dedup(
 
 
 def summarize_people_flow(workflow_ids, day_start, end, *, include_dedup=True):
-    """Return seven days of hourly flow, and gate totals for the selected day."""
+    """Return hourly flow, gate totals, and matching prior-day and prior-week counts."""
     from app.core.database_models import PeopleCrossingEvent as Event
     from app.core.database_models import PeopleCrossingHourly as Hourly
 
@@ -1055,9 +1056,14 @@ def summarize_people_flow(workflow_ids, day_start, end, *, include_dedup=True):
     history_start = day_start - 6 * day_seconds
     previous_start = day_start - day_seconds
     previous_end = end - day_seconds
+    week_start = day_start - 7 * day_seconds
+    week_end = end - 7 * day_seconds
     counts = defaultdict(lambda: {"in_count": 0, "out_count": 0})
     gates = {}
     previous = {"in_count": 0, "out_count": 0}
+    previous_week = {"in_count": 0, "out_count": 0}
+    week_detail_start, week_detail_end = week_start, week_end
+    week_boundary_count = 0
 
     def add_gate(row, in_count, out_count, timestamp):
         key = (row["workflow"], row["source_id"], row["node_id"], row["gate_id"])
@@ -1087,17 +1093,26 @@ def summarize_people_flow(workflow_ids, day_start, end, *, include_dedup=True):
     if database.table_exists(Hourly._meta.table_name):
         full_end = bucket_start_for(end)
         previous_full_end = bucket_start_for(previous_end)
+        week_detail_start = bucket_start_for(week_end)
+        week_detail_end = week_detail_start + HOUR_SECONDS if week_detail_start < week_end else week_detail_start
         hourly = Hourly.select().where(Hourly.workflow.in_(workflow_ids))
         history = hourly.select(
             Hourly.bucket_start, pw.fn.SUM(Hourly.in_count).alias("in_count"),
             pw.fn.SUM(Hourly.out_count).alias("out_count"),
         ).where(
-            Hourly.bucket_start >= history_start, Hourly.bucket_start < day_start,
+            ((Hourly.bucket_start >= history_start) & (Hourly.bucket_start < day_start))
+            | ((Hourly.bucket_start >= week_start) & (Hourly.bucket_start < week_detail_end)),
         ).group_by(Hourly.bucket_start)
         for row in history.dicts().iterator():
             bucket = row["bucket_start"]
             in_count = int(row["in_count"])
             out_count = int(row["out_count"])
+            if bucket < history_start:
+                if bucket < week_detail_start:
+                    add_counts(previous_week, in_count, out_count)
+                else:
+                    week_boundary_count = in_count + out_count
+                continue
             add_counts(counts[bucket], in_count, out_count)
             if previous_start <= bucket < previous_full_end:
                 add_counts(previous, in_count, out_count)
@@ -1127,6 +1142,20 @@ def summarize_people_flow(workflow_ids, day_start, end, *, include_dedup=True):
             elif previous_start <= timestamp < previous_end:
                 add_counts(previous, in_count, out_count)
 
+    if week_detail_start < week_end:
+        in_period = pw.fn.SUM(pw.Case(None, ((Event.occurred_at < week_end, 1),), 0)).alias("in_period")
+        detail_counts = Event.select(Event.direction, in_period, pw.fn.COUNT(Event.event_id).alias("total")).where(
+            Event.workflow.in_(workflow_ids),
+            Event.occurred_at >= week_detail_start, Event.occurred_at < week_detail_end,
+        ).group_by(Event.direction)
+        detail_total = 0
+        for row in detail_counts.dicts():
+            previous_week[f'{row["direction"]}_count'] += int(row["in_period"])
+            detail_total += int(row["total"])
+        # Rollups retain full-hour totals after individual crossing times are purged.
+        if detail_total < week_boundary_count:
+            previous_week = None
+
     dedup_summary = None
     if include_dedup:
         total_day_in = sum(int(gate["in_count"]) for gate in gates.values())
@@ -1138,8 +1167,90 @@ def summarize_people_flow(workflow_ids, day_start, end, *, include_dedup=True):
         "hours": [{"start": start, **counts[start]} for start in sorted(counts)],
         "gates": [gates[key] for key in sorted(gates)],
         "previous": previous,
+        "previous_week": previous_week,
         "dedup": dedup_summary,
     }
+
+
+def summarize_people_flow_trend(workflow_ids, boundaries, end, *, include_unique=False):
+    """Aggregate calendar intervals, estimating occupancy from hourly net flow within each day."""
+    from app.core.database_models import (
+        PeopleCrossingEvent as Event,
+        PeopleCrossingHourly as Hourly,
+        PeopleFlowVisitorWorkflowDaily as VisitorDaily,
+    )
+
+    start = boundaries[0]
+    day_seconds = 24 * HOUR_SECONDS
+    database = Event._meta.database
+    values = [dict(in_count=0, out_count=0, occupancy=0) if bucket < end else None for bucket in boundaries[:-1]]
+    if not workflow_ids or start >= end:
+        return values
+
+    def bucket_for(field, seconds):
+        # All timestamps in these queries are at or after start. SQLite truncates positive casts.
+        elapsed = (field - start) / float(seconds)
+        ticks = elapsed.cast("INTEGER") if isinstance(database, pw.SqliteDatabase) else pw.fn.FLOOR(elapsed)
+        return start + ticks * seconds
+
+    has_details = database.table_exists(Event._meta.table_name)
+    hourly_counts = {}
+    detail_start = start
+    if database.table_exists(Hourly._meta.table_name):
+        detail_start = bucket_start_for(end)
+        rollups = Hourly.select(
+            Hourly.bucket_start, pw.fn.SUM(Hourly.in_count).alias("in_count"), pw.fn.SUM(Hourly.out_count).alias("out_count"),
+        ).where(
+            Hourly.workflow.in_(workflow_ids), Hourly.bucket_start >= start, Hourly.bucket_start < detail_start,
+        ).group_by(Hourly.bucket_start)
+        for row in rollups.dicts().iterator():
+            hourly_counts[row["bucket_start"]] = [int(row["in_count"]), int(row["out_count"])]
+
+    if has_details and detail_start < end:
+        bucket = bucket_for(Event.occurred_at, HOUR_SECONDS)
+        details = Event.select(bucket.alias("bucket_start"), Event.direction, pw.fn.COUNT(Event.event_id).alias("count")).where(
+            Event.workflow.in_(workflow_ids), Event.occurred_at >= detail_start, Event.occurred_at < end,
+        ).group_by(bucket, Event.direction)
+        for row in details.dicts().iterator():
+            counts = hourly_counts.setdefault(int(row["bucket_start"]), [0, 0])
+            counts[0 if row["direction"] == "in" else 1] += int(row["count"])
+
+    day = None
+    net = 0
+    for bucket, (entered, exited) in sorted(hourly_counts.items()):
+        current_day = (bucket - start) // day_seconds
+        if current_day != day:
+            day, net = current_day, 0
+        net += entered - exited
+        totals = values[bisect_right(boundaries, bucket) - 1]
+        totals["in_count"] += entered
+        totals["out_count"] += exited
+        totals["occupancy"] = max(totals["occupancy"], net)
+
+    if include_unique:
+        visitors = []
+        if database.table_exists(VisitorDaily._meta.table_name):
+            visitors.append(VisitorDaily.select(VisitorDaily.day_start.alias("start"), VisitorDaily.visitor_id).where(
+                VisitorDaily.workflow.in_(workflow_ids), VisitorDaily.day_start >= start, VisitorDaily.day_start < end,
+                VisitorDaily.in_count > 0, VisitorDaily.first_in_at < end,
+            ))
+        if has_details:
+            visitors.append(Event.select(bucket_for(Event.occurred_at, day_seconds).alias("start"), Event.visitor_id).where(
+                Event.workflow.in_(workflow_ids), Event.occurred_at >= start, Event.occurred_at < end,
+                Event.direction == "in", Event.visitor_id.is_null(False),
+            ))
+
+        if visitors:
+            # Count each visitor once per day across all selected workflows, including retained rollups.
+            daily_visitors = (visitors[0].union(visitors[1]) if len(visitors) == 2 else visitors[0].distinct()).cte("daily_visitors")
+            daily_counts = daily_visitors.select_from(
+                daily_visitors.c.start, pw.fn.COUNT(daily_visitors.c.visitor_id).alias("count"),
+            ).group_by(daily_visitors.c.start).bind(database)
+            for row in daily_counts.dicts().iterator():
+                totals = values[bisect_right(boundaries, int(row["start"])) - 1]
+                totals["new_visitors"] = totals.get("new_visitors", 0) + int(row["count"])
+
+    return values
 
 
 def list_crossing_events(

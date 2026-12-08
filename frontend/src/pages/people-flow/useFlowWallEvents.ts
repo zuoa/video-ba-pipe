@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getFlowEvents, type FlowCrossingEvent, type FlowDirectionFilter } from '@/services/people-flow';
 
 const REFRESH_MS = 5000;
-const PAGE_SIZE = 48;
+const PAGE_SIZE = 100;
 
 type WallEvents = {
   key: string;
@@ -118,7 +118,7 @@ export function useFlowWallEvents(date: string, ids: string, direction: FlowDire
           : current.events;
         let events = [...retained, ...response.events];
         let total = response.total;
-        let firstAppendedId = response.events[0]?.event_id;
+        let firstAppendedId: string | undefined = response.events[0]?.event_id;
         if (response.events.length < PAGE_SIZE && events.length !== total) {
           // A crossing can be written late inside the loaded time range.
           const previousIds = new Set(current.events.map(({ event_id }) => event_id));
