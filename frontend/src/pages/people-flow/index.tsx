@@ -616,8 +616,6 @@ export default function PeopleFlowPage() {
           })}
         </div>
 
-        <FlowPhotoWall date={date} workflows={selected} live={live} revision={revision} numbers={numbers} dedupEnabled={showDedup} />
-
         <div className="people-flow__analytics">
           <FlowTrend
             date={date}
@@ -635,6 +633,8 @@ export default function PeopleFlowPage() {
           />
           <GateDistribution gates={summary?.gates ?? EMPTY_GATES} workflows={selected} entered={summary ? metrics.entered : undefined} numbers={numbers} />
         </div>
+
+        <FlowPhotoWall date={date} workflows={selected} live={live} revision={revision} numbers={numbers} dedupEnabled={showDedup} />
       </main>
       {galleryScope && (
         <FlowDedupGallery

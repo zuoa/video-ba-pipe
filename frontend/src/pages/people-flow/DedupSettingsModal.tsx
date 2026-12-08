@@ -29,7 +29,7 @@ const DEFAULT_DEDUP_CONFIG: FlowDedupConfig = {
   enabled: false,
   model_bundle_id: null,
   reid_backend: 'auto',
-  same_camera_threshold: 0.72,
+  same_camera_threshold: 0.75,
   cross_camera_threshold: 0.65,
   min_crop_height: 48,
   min_cross_camera_seconds: 2.0,
@@ -325,6 +325,7 @@ export default function DedupSettingsModal({
               {
                 key: 'advanced',
                 label: tr('高级参数与隐私保留'),
+                forceRender: true,
                 children: (
                   <div className="people-flow__dedup-advanced-grid">
                     <Form.Item name="reid_backend" label={tr('推理后端')}>

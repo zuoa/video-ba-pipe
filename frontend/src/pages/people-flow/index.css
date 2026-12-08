@@ -633,13 +633,6 @@
   font-size: 12px;
 }
 
-.people-flow__wall-scroll {
-  margin-top: 12px;
-  max-height: clamp(316px, 42vh, 428px);
-  overflow-y: auto;
-  padding-right: 4px;
-}
-
 .people-flow .people-flow__wall-footer {
   display: grid;
   justify-items: center;

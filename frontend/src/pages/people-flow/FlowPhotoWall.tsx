@@ -105,14 +105,14 @@ export function useCropCache(events: FlowCrossingEvent[]) {
 }
 
 function useVisibleWallCards(events: FlowCrossingEvent[]) {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
   const [visibleIds, setVisibleIds] = useState<Set<string>>(() => new Set());
   const eventIds = useMemo(() => events.map(({ event_id }) => event_id).join('\n'), [events]);
 
   useEffect(() => {
-    const scroll = scrollRef.current;
-    if (!scroll) return;
-    const cards = scroll.querySelectorAll<HTMLElement>('[data-event-id]');
+    const grid = gridRef.current;
+    if (!grid) return;
+    const cards = grid.querySelectorAll<HTMLElement>('[data-event-id]');
     let active = true;
     const visible = new Set<string>();
     const observer = new IntersectionObserver((entries) => {
@@ -133,7 +133,7 @@ function useVisibleWallCards(events: FlowCrossingEvent[]) {
     };
   }, [eventIds]);
 
-  return { scrollRef, visibleIds };
+  return { gridRef, visibleIds };
 }
 
 function useEventFrame(event: FlowCrossingEvent | null) {
@@ -300,7 +300,7 @@ function getVisitorBadge(item: FlowCrossingEvent): {
       };
     }
     return {
-      label: trf('复访 ×__VAR0__', [String(seq)]),
+      label: `x${seq}`,
       tone: 'is-repeat',
       title: [code, trf('第 __VAR0__ 次到访', [String(seq)]), sim].filter(Boolean).join(' · '),
     };
@@ -485,15 +485,19 @@ export default function FlowPhotoWall({
   const total = current?.total ?? 0;
   const loading = !!ids && !current;
   const loadingMore = current?.moreStatus === 'loading';
-  const firstAppendedId = current?.firstAppendedId;
-  const { scrollRef, visibleIds } = useVisibleWallCards(events);
+  const canAutoLoadMore = current?.hasMore && !current.moreStatus;
+  const loadMoreFooterRef = useRef<HTMLDivElement>(null);
+  const { gridRef, visibleIds } = useVisibleWallCards(events);
 
   useEffect(() => {
-    const scroll = scrollRef.current;
-    if (!scroll || !firstAppendedId) return;
-    const card = scroll.querySelector(`[data-event-id="${CSS.escape(firstAppendedId)}"]`);
-    if (card) scroll.scrollTop += card.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-  }, [firstAppendedId, scrollRef]);
+    const footer = loadMoreFooterRef.current;
+    if (!canAutoLoadMore || !footer) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) loadMore();
+    }, { rootMargin: '0px 0px 240px' });
+    observer.observe(footer);
+    return () => observer.disconnect();
+  }, [canAutoLoadMore, loadMore]);
 
   const visitorTimeline = useVisitorTimeline(date, ids, previewEvent?.visitor_id);
   const cachedEvents = useMemo(() => [
@@ -585,25 +589,23 @@ export default function FlowPhotoWall({
           </span>
         </div>
       ) : (
-        <div className="people-flow__wall-scroll" ref={scrollRef}>
-          <div className="people-flow__wall-grid">
-            {events.map((item) => (
-              <FlowCaptureCard
-                key={item.event_id}
-                item={item}
-                workflow={workflowMap.get(item.workflow_id)}
-                timeLabel={formatTime.format(item.occurred_at * 1000)}
-                cropUrl={crops.getUrl(item.event_id)}
-                cropFailed={crops.isFailed(item.event_id)}
-                onSelect={setPreviewEvent}
-              />
-            ))}
-          </div>
+        <div className="people-flow__wall-grid" ref={gridRef}>
+          {events.map((item) => (
+            <FlowCaptureCard
+              key={item.event_id}
+              item={item}
+              workflow={workflowMap.get(item.workflow_id)}
+              timeLabel={formatTime.format(item.occurred_at * 1000)}
+              cropUrl={crops.getUrl(item.event_id)}
+              cropFailed={crops.isFailed(item.event_id)}
+              onSelect={setPreviewEvent}
+            />
+          ))}
         </div>
       )}
 
       {current?.hasMore && (
-        <div className="people-flow__wall-footer">
+        <div className="people-flow__wall-footer" ref={loadMoreFooterRef}>
           {current.moreStatus === 'failed' && (
             <span role="status">{tr('更多客流记录加载失败，请重试')}</span>
           )}

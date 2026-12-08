@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getFlowEvents, type FlowCrossingEvent, type FlowDirectionFilter } from '@/services/people-flow';
 
 const REFRESH_MS = 5000;
@@ -11,7 +11,6 @@ type WallEvents = {
   hasMore: boolean;
   refreshFailed?: boolean;
   moreStatus?: 'loading' | 'failed';
-  firstAppendedId?: string;
 };
 
 function isOlder(a: FlowCrossingEvent, b: FlowCrossingEvent) {
@@ -22,6 +21,7 @@ export function useFlowWallEvents(date: string, ids: string, direction: FlowDire
   const key = `${date}/${ids}/${direction}/${onlyUnique}/${revision}`;
   const [state, setState] = useState<WallEvents>();
   const loadMoreRef = useRef<() => void>();
+  const loadMore = useCallback(() => loadMoreRef.current?.(), []);
 
   useEffect(() => {
     if (!ids) return;
@@ -118,12 +118,9 @@ export function useFlowWallEvents(date: string, ids: string, direction: FlowDire
           : current.events;
         let events = [...retained, ...response.events];
         let total = response.total;
-        let firstAppendedId: string | undefined = response.events[0]?.event_id;
         if (response.events.length < PAGE_SIZE && events.length !== total) {
           // A crossing can be written late inside the loaded time range.
-          const previousIds = new Set(current.events.map(({ event_id }) => event_id));
           ({ events, total } = await reloadAll());
-          firstAppendedId = events.find(({ event_id }) => !previousIds.has(event_id))?.event_id;
         }
         expanded = true;
         publish({
@@ -131,7 +128,6 @@ export function useFlowWallEvents(date: string, ids: string, direction: FlowDire
           total,
           hasMore: events.length < total,
           moreStatus: undefined,
-          firstAppendedId,
         });
       } catch {
         publish({ moreStatus: 'failed' });
@@ -148,6 +144,6 @@ export function useFlowWallEvents(date: string, ids: string, direction: FlowDire
 
   return {
     current: state?.key === key ? state : undefined,
-    loadMore: () => loadMoreRef.current?.(),
+    loadMore,
   };
 }

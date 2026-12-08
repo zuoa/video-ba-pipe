@@ -246,6 +246,5 @@ export const uiTemplatesEnglish: Record<string, string> = {
   "复访 __VAR0__ 人次 · 去重率 __VAR1__": "__VAR0__ repeat · __VAR1__ dedup rate",
   "按自然日跨点位 ReID 去重（__VAR0__），柱状为小时新增 UV，曲线为当日累计 UV": "Cross-camera ReID dedup (__VAR0__) per calendar day: bars show hourly new UV, line shows cumulative UV.",
   "相似度 __VAR0__%": "Similarity __VAR0__%",
-  "复访 ×__VAR0__": "Repeat ×__VAR0__",
   "第 __VAR0__ 次到访": "Visit #__VAR0__"
 };
