@@ -153,6 +153,20 @@ SCRIPT_METADATA = {
             "visible_when": {"inference_mode": "sahi"},
             "description": "额外执行一次整帧推理，有利于保留大目标，但会增加耗时"
         },
+        "sahi_parallel": {
+            "type": "boolean",
+            "label": "RKNN切片并行",
+            "default": False,
+            "visible_when": {"inference_mode": "sahi"},
+            "description": "启用 RKNN 多核共享服务时，每帧共享一次图像并调度切片"
+        },
+        "sahi_focus_regions": {
+            "type": "string",
+            "label": "SAHI重点区域",
+            "default": "",
+            "visible_when": {"inference_mode": "sahi"},
+            "description": "归一化矩形列表，例如 [[0,0.1,0.5,0.85]]。仅在可减少推理次数时执行整帧加重点区域切片，留空使用原切片策略"
+        },
         "sahi_max_slices": {
             "type": "int",
             "label": "SAHI最大切片数",

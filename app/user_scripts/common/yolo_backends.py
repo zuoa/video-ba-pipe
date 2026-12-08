@@ -260,6 +260,8 @@ def normalize_backend_config(config: Dict[str, Any]) -> Dict[str, Any]:
     normalized["sahi_include_full_frame"] = _parse_bool(
         normalized.get("sahi_include_full_frame"), False
     )
+    normalized["sahi_parallel"] = _parse_bool(normalized.get("sahi_parallel"), False)
+    normalized["sahi_focus_regions"] = _sahi_focus_regions(normalized.get("sahi_focus_regions"))
     raw_max_slices = normalized.get("sahi_max_slices", 64)
     try:
         max_slices = int(raw_max_slices)
@@ -1513,6 +1515,20 @@ class SharedUltralyticsBackend(SharedInferenceBackend):
 class SharedRKNNBackend(SharedInferenceBackend):
     backend_name = "rknn"
 
+    def infer_slices(self, frame, boxes):
+        from app.core.shared_inference import SharedInferenceOverloaded
+
+        try:
+            response = self.client.infer_slices(frame, self.config, boxes)
+        except SharedInferenceOverloaded as exc:
+            return [self._overloaded_result(exc)]
+        if response is None:
+            return None
+        return [
+            (item["detections"], item["details"], {**item["metadata"], "shared_inference": True})
+            for item in response["slices"]
+        ]
+
     def infer(self, frame: np.ndarray, *, shared_frame_view=None):
         if shared_frame_view is None:
             return super().infer(frame)
@@ -1598,6 +1614,42 @@ def build_sahi_slice_boxes(
         for y_start in y_starts
         for x_start in x_starts
     ]
+
+
+def _sahi_focus_regions(raw_regions):
+    if raw_regions is None or (isinstance(raw_regions, str) and not raw_regions.strip()):
+        return []
+    message = "sahi_focus_regions 必须是由 [x1, y1, x2, y2] 组成的列表，坐标为 0 到 1，最多 32 个区域"
+    if isinstance(raw_regions, str):
+        try:
+            raw_regions = json.loads(raw_regions)
+        except ValueError as exc:
+            raise ValueError(message) from exc
+    if not isinstance(raw_regions, list) or len(raw_regions) > 32:
+        raise ValueError(message)
+    for box in raw_regions:
+        if (
+            not isinstance(box, (list, tuple)) or len(box) != 4
+            or any(type(value) not in (int, float) for value in box)
+            or not (0 <= box[0] < box[2] <= 1 and 0 <= box[1] < box[3] <= 1)
+        ):
+            raise ValueError(message)
+    return raw_regions
+
+
+def _sahi_focus_boxes(frame_shape, regions, width, height, overlap_x, overlap_y, limit):
+    frame_height, frame_width = frame_shape[:2]
+    boxes = {}
+    for x1, y1, x2, y2 in regions:
+        left, top = int(x1 * frame_width), int(y1 * frame_height)
+        right, bottom = int(np.ceil(x2 * frame_width)), int(np.ceil(y2 * frame_height))
+        for x, y, end_x, end_y in build_sahi_slice_boxes(
+            (bottom - top, right - left), width, height, overlap_x, overlap_y,
+        ):
+            boxes[(left + x, top + y, left + end_x, top + end_y)] = None
+            if len(boxes) >= limit:
+                return []
+    return [list(box) for box in boxes]
 
 
 def _sahi_item_box(item: Dict[str, Any]) -> Optional[List[float]]:
@@ -1733,15 +1785,36 @@ class SahiYoloBackend:
             max_slices=max_slices,
         )
 
+        baseline_slice_count = len(slice_boxes)
+        full_frame_box = [0, 0, int(frame.shape[1]), int(frame.shape[0])]
+        full_frame_requested = bool(self.config.get("sahi_include_full_frame", False))
+        focus_boxes = _sahi_focus_boxes(
+            frame.shape, self.config.get("sahi_focus_regions") or [],
+            slice_width, slice_height, overlap_width_ratio, overlap_height_ratio,
+            baseline_slice_count - 1 + int(full_frame_requested),
+        )
+        if focus_boxes:
+            slice_boxes = focus_boxes
+        full_frame_inference = bool(focus_boxes or full_frame_requested) and slice_boxes != [full_frame_box]
+        inference_boxes = slice_boxes + ([full_frame_box] if full_frame_inference else [])
+        parallel_results = None
+        if (
+            self.config.get("sahi_parallel") and len(inference_boxes) > 1
+            and isinstance(self.backend, SharedRKNNBackend)
+        ):
+            parallel_results = self.backend.infer_slices(frame, inference_boxes)
+        results = parallel_results if parallel_results is not None else (
+            self.backend.infer(frame[y1:y2, x1:x2]) for x1, y1, x2, y2 in inference_boxes
+        )
+
         aggregated_detections: List[Dict[str, Any]] = []
         aggregated_details: List[Dict[str, Any]] = []
         base_metadata: Dict[str, Any] = {}
         overloaded_slices = 0
 
-        for slice_index, slice_box in enumerate(slice_boxes):
-            x1, y1, x2, y2 = slice_box
-            sliced_frame = frame[y1:y2, x1:x2]
-            detections, details, metadata = self.backend.infer(sliced_frame)
+        for slice_index, (slice_box, (detections, details, metadata)) in enumerate(
+            zip(inference_boxes, results, strict=True)
+        ):
             if (metadata or {}).get("execution_state") == "skipped":
                 return [], [], metadata
             if not base_metadata and metadata:
@@ -1755,35 +1828,7 @@ class SahiYoloBackend:
                 _remap_sahi_items(
                     details,
                     slice_box,
-                    slice_index,
-                    annotate_slice=True,
-                )
-            )
-
-        full_frame_requested = bool(
-            self.config.get("sahi_include_full_frame", False)
-        )
-        full_frame_inference = full_frame_requested and not (
-            len(slice_boxes) == 1
-            and slice_boxes[0] == [0, 0, int(frame.shape[1]), int(frame.shape[0])]
-        )
-        if full_frame_inference:
-            detections, details, metadata = self.backend.infer(frame)
-            if (metadata or {}).get("execution_state") == "skipped":
-                return [], [], metadata
-            if not base_metadata and metadata:
-                base_metadata = dict(metadata)
-            if (metadata or {}).get("overloaded"):
-                overloaded_slices += 1
-            full_frame_box = [0, 0, int(frame.shape[1]), int(frame.shape[0])]
-            aggregated_detections.extend(
-                _remap_sahi_items(detections, full_frame_box, -1)
-            )
-            aggregated_details.extend(
-                _remap_sahi_items(
-                    details,
-                    full_frame_box,
-                    -1,
+                    slice_index if slice_index < len(slice_boxes) else -1,
                     annotate_slice=True,
                 )
             )
@@ -1803,7 +1848,10 @@ class SahiYoloBackend:
             "sahi_overlap_width_ratio": overlap_width_ratio,
             "sahi_overlap_height_ratio": overlap_height_ratio,
             "sahi_slice_count": len(slice_boxes),
-            "sahi_inference_count": len(slice_boxes) + int(full_frame_inference),
+            "sahi_inference_count": len(inference_boxes),
+            "sahi_baseline_slice_count": baseline_slice_count,
+            "sahi_focus_active": bool(focus_boxes),
+            "sahi_parallel": parallel_results is not None,
             "sahi_slice_boxes": slice_boxes,
             "sahi_include_full_frame": full_frame_requested,
             "sahi_full_frame_inference": full_frame_inference,

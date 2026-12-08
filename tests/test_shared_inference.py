@@ -157,6 +157,89 @@ def test_rknn_scheduler_pins_compatible_models_and_serializes_ocr(monkeypatch):
         scheduler.close()
 
 
+def test_rknn_slice_group_leaves_capacity_for_another_camera_and_returns_in_order(monkeypatch):
+    scheduler = RKNNModelScheduler(queue_size=1, idle_seconds=60, parallel_cores=3)
+    entered = [threading.Event() for _ in range(3)]
+    release_first = threading.Event()
+    release_second = threading.Event()
+    other_entered = threading.Event()
+    finished = []
+
+    def infer(_model, job):
+        if job.parent is None:
+            other_entered.set()
+            return {"ok": True}
+        index = job.slice_index
+        entered[index].set()
+        if index == 0:
+            assert release_first.wait(3)
+        if index == 1:
+            assert release_second.wait(3)
+        finished.append(index)
+        return {"ok": True, "slice_index": index}
+
+    monkeypatch.setattr(scheduler, "_infer", infer)
+    key = scheduler.acquire({"model_path": "detector.rknn", "backend": "rknn"}, {})["model_key"]
+    request = {
+        "source_id": 1, "frame_timestamp": 1, "shape": (1, 3, 3),
+        "slice_boxes": [(0, 0, 1, 1), (1, 0, 2, 1), (2, 0, 3, 1)],
+    }
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            batch = pool.submit(scheduler.submit_slices, key, request, 3, 1)
+            try:
+                assert entered[0].wait(2) and entered[1].wait(2)
+                other = pool.submit(scheduler.submit, key, {"source_id": 2, "frame_timestamp": 1}, 3, 1)
+                assert other_entered.wait(2)
+                assert not entered[2].is_set()
+                release_second.set()
+                assert entered[2].wait(2)
+            finally:
+                release_first.set()
+                release_second.set()
+            assert other.result(2)["ok"]
+            assert [item["slice_index"] for item in batch.result(2)["slices"]] == [0, 1, 2]
+        assert finished[0] == 1
+        assert scheduler.stats()["slice_frames_completed"] == 1
+    finally:
+        scheduler.close()
+
+
+def test_rknn_newer_frame_cancels_remaining_slices_without_returning_partial_result(monkeypatch):
+    scheduler = RKNNModelScheduler(queue_size=1, idle_seconds=60, parallel_cores=2)
+    first_two = threading.Barrier(3)
+    resume = threading.Event()
+    executed = []
+
+    def infer(_model, job):
+        if job.parent is not None:
+            executed.append(job.slice_index)
+            first_two.wait(2)
+            assert resume.wait(3)
+        return {"ok": True}
+
+    monkeypatch.setattr(scheduler, "_infer", infer)
+    key = scheduler.acquire({"model_path": "detector.rknn", "backend": "rknn"}, {})["model_key"]
+    request = {
+        "source_id": 1, "frame_timestamp": 1, "shape": (1, 3, 3),
+        "slice_boxes": [(0, 0, 1, 1), (1, 0, 2, 1), (2, 0, 3, 1)],
+    }
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            old = pool.submit(scheduler.submit_slices, key, request, 3, 1)
+            try:
+                first_two.wait(2)
+                current = pool.submit(scheduler.submit, key, {"source_id": 1, "frame_timestamp": 2}, 3, 1)
+                assert old.result(2)["error"] == "rknn_superseded"
+            finally:
+                resume.set()
+            assert current.result(2)["ok"]
+        assert sorted(executed) == [0, 1]
+        assert scheduler.stats().get("slice_frames_completed", 0) == 0
+    finally:
+        scheduler.close()
+
+
 def _fake_worker(spec, base_config, request_queue, result_queue, gpu_assignment=None):
     result_queue.put({
         "kind": "worker_ready",

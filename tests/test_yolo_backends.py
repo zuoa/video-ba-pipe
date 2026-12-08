@@ -322,6 +322,37 @@ class BackendConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SAHI 切片数"):
             wrapped_backend.infer(np.zeros((60, 100, 3), dtype=np.uint8))
 
+    def test_sahi_focus_keeps_full_frame_and_remaps_selected_crop(self):
+        class Backend:
+            name = "rk"
+            model_path = "model.rknn"
+            model_info = {}
+            model = object()
+            classes = {}
+            input_width = input_height = 60
+            output_adapter = None
+
+            def infer(self, frame):
+                calls.append(frame.shape[:2])
+                item = {"box": [1, 1, 10, 10], "confidence": 0.9, "class": 0}
+                return [item], [item], {}
+
+        calls = []
+        config = YOLO_BACKENDS.normalize_backend_config({
+            "inference_mode": "sahi",
+            "sahi_focus_regions": "[[0.25, 0.25, 0.5, 0.5]]",
+        })
+        backend = YOLO_BACKENDS.SahiYoloBackend(Backend(), config)
+
+        detections, details, metadata = backend.infer(np.zeros((100, 100, 3), dtype=np.uint8))
+
+        self.assertEqual(calls, [(25, 25), (100, 100)])
+        self.assertEqual([item["box"] for item in detections], [[26, 26, 35, 35], [1, 1, 10, 10]])
+        self.assertEqual([item["sahi_slice_index"] for item in details], [0, -1])
+        self.assertEqual(metadata["sahi_baseline_slice_count"], 4)
+        self.assertEqual(metadata["sahi_inference_count"], 2)
+        self.assertTrue(metadata["sahi_focus_active"])
+
     def test_create_backend_wraps_selected_backend_in_sahi_mode(self):
         class Backend:
             name = "ultralytics"

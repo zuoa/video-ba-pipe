@@ -13,6 +13,7 @@ import numpy as np
 
 from app import logger
 from app.core.shared_inference import (
+    RKNN_MAX_SLICE_REQUEST,
     _load_model_backend,
     _untrack_attached_shared_memory,
     model_key,
@@ -40,6 +41,11 @@ class _Request:
     core: str | None = None
     event: threading.Event = field(default_factory=threading.Event)
     response: dict | None = None
+    slice_boxes: tuple = ()
+    slice_results: list = field(default_factory=list)
+    next_slice: int = 0
+    parent: "_Request | None" = None
+    slice_index: int = -1
 
     def same_stage(self, other):
         return (
@@ -99,6 +105,28 @@ class RKNNModelScheduler:
         return job.response
 
     def submit(self, key, request, timeout, startup_timeout):
+        return self._submit(key, request, timeout, startup_timeout, ())
+
+    def submit_slices(self, key, request, timeout, startup_timeout):
+        boxes = request.get("slice_boxes")
+        shape = request.get("shape")
+        if (
+            not isinstance(boxes, (list, tuple)) or not 2 <= len(boxes) <= RKNN_MAX_SLICE_REQUEST
+            or not isinstance(shape, (list, tuple)) or len(shape) != 3
+            or any(type(value) is not int or value <= 0 for value in shape)
+        ):
+            return {"ok": False, "error": "invalid_rknn_slice_request"}
+        height, width, _ = shape
+        for box in boxes:
+            if (
+                not isinstance(box, (list, tuple)) or len(box) != 4
+                or any(type(value) is not int for value in box)
+                or not (0 <= box[0] < box[2] <= width and 0 <= box[1] < box[3] <= height)
+            ):
+                return {"ok": False, "error": "invalid_rknn_slice_box"}
+        return self._submit(key, request, timeout, startup_timeout, tuple(boxes))
+
+    def _submit(self, key, request, timeout, startup_timeout, slice_boxes):
         camera = request.get("source_id")
         timestamp = request.get("frame_timestamp")
         if camera is None or not isinstance(timestamp, (float, int)) or not math.isfinite(timestamp):
@@ -109,6 +137,8 @@ class RKNNModelScheduler:
             model = self.models.get(key)
             if model is None:
                 return {"ok": False, "error": "model_worker_unavailable"}
+            if slice_boxes and (not self.cores or model.spec.get("backend") != "rknn"):
+                return {"ok": False, "error": "rknn_slices_unsupported"}
             if model.start_error is not None:
                 return {"ok": False, "error": model.start_error}
             now = time.monotonic()
@@ -117,7 +147,10 @@ class RKNNModelScheduler:
                 item.backend is not None for item in model.core_backends.values()
             ):
                 budget += max(0.1, float(startup_timeout))
-            job = _Request(key, request, now, now + budget, timestamp)
+            job = _Request(
+                key, request, now, now + budget, timestamp,
+                slice_boxes=slice_boxes, slice_results=[None] * len(slice_boxes),
+            )
             jobs = self.pending.get(camera, [])
             if timestamp is not None:
                 same_stage = [pending for pending in jobs if job.same_stage(pending)]
@@ -143,12 +176,16 @@ class RKNNModelScheduler:
         with self.condition:
             if job.response is not None:
                 return job.response
-            jobs = self.pending.get(camera)
-            if jobs is not None and job in jobs:
-                jobs.remove(job)
-                if not jobs:
-                    self.pending.pop(camera)
+            self._remove_pending(camera, job)
+            self.condition.notify_all()
             return self._discard(job, "expired")
+
+    def _remove_pending(self, camera, job):
+        jobs = self.pending.get(camera)
+        if jobs is not None and job in jobs:
+            jobs.remove(job)
+            if not jobs:
+                self.pending.pop(camera)
 
     def _next_request(self):
         occupied = {job.core for job in self.active}
@@ -158,6 +195,11 @@ class RKNNModelScheduler:
             self.pending.move_to_end(self.last_camera)
         for camera, jobs in self.pending.items():
             job = jobs[0]
+            if job.slice_boxes and sum(
+                active.parent is not None and active_camera == camera
+                for active, active_camera in self.active.items()
+            ) >= 2:
+                continue
             model = self.models[job.key]
             backend_type = model.spec.get("backend")
             core_mask = (model.spec.get("backend_config") or {}).get("rknn_core_mask")
@@ -171,31 +213,42 @@ class RKNNModelScheduler:
                     if core_mask in ("auto", core)
                     and (core not in model.core_backends or model.core_backends[core].start_error is None)
                 )
+            core = None
             if cores:
                 available = [core for core in cores if core not in occupied]
                 if not available:
                     continue
-                job.core = next((core for core in available if core in model.core_backends), available[0])
-                if job.core not in model.core_backends:
+                core = next((core for core in available if core in model.core_backends), available[0])
+                if core not in model.core_backends:
                     spec = {
                         **model.spec,
-                        "parallel_core": job.core,
+                        "parallel_core": core,
                         "backend_config": {
                             **(model.spec.get("backend_config") or {}),
-                            "rknn_core_mask": job.core,
+                            "rknn_core_mask": core,
                         },
                     }
-                    config = {**model.config, "rknn_core_mask": job.core}
-                    model.core_backends[job.core] = _Model(spec, config)
-                model = model.core_backends[job.core]
+                    config = {**model.config, "rknn_core_mask": core}
+                    model.core_backends[core] = _Model(spec, config)
+                model = model.core_backends[core]
             elif occupied:
                 # Let non-parallel work reach the head of the queue.
                 return None
 
-            self.pending.pop(camera)
-            jobs.pop(0)
-            if jobs:
-                self.pending[camera] = jobs
+            if job.slice_boxes:
+                parent = job
+                job = _Request(
+                    parent.key, parent.payload, parent.created_at, parent.deadline, parent.timestamp,
+                    parent=parent, slice_index=parent.next_slice,
+                )
+                parent.next_slice += 1
+                if parent.next_slice == len(parent.slice_boxes):
+                    self._remove_pending(camera, parent)
+            else:
+                self._remove_pending(camera, job)
+            job.core = core
+            if camera in self.pending:
+                self.pending.move_to_end(camera)
             self.last_camera = camera
             self.active[job] = camera
             return model, job
@@ -203,11 +256,12 @@ class RKNNModelScheduler:
 
     def _infer(self, model, job):
         started = time.monotonic()
+        request = job.parent or job
         with self.condition:
-            if job.response is not None:
-                return job.response
-            if started >= job.deadline:
-                return self._discard(job, "expired")
+            if request.response is not None:
+                return request.response
+            if started >= request.deadline:
+                return self._discard(request, "expired")
         if model.backend is None:
             if model.start_error is not None:
                 return {"ok": False, "error": model.start_error}
@@ -224,17 +278,21 @@ class RKNNModelScheduler:
         # Hold the condition through attach. After attach, the mapping is
         # valid even if a timed-out client unlinks its segment.
         with self.condition:
-            if job.response is not None:
-                return job.response
-            if time.monotonic() >= job.deadline:
-                return self._discard(job, "expired")
+            if request.response is not None:
+                return request.response
+            if time.monotonic() >= request.deadline:
+                return self._discard(request, "expired")
             segment = shared_memory.SharedMemory(name=job.payload["shm_name"])
-        try:
+            # Multiple slices may attach the same name. Keep each register/unregister pair ordered.
             _untrack_attached_shared_memory(segment)
+        try:
             frame = np.ndarray(
                 tuple(job.payload["shape"]), dtype=np.dtype(job.payload["dtype"]),
                 buffer=segment.buf,
             )
+            if job.parent is not None:
+                x1, y1, x2, y2 = request.slice_boxes[job.slice_index]
+                frame = frame[y1:y2, x1:x2]
             config = {**(model.spec.get("backend_config") or {}), **job.payload["config"]}
             backend.config = config
             if getattr(backend, "output_adapter", None) is not None:
@@ -303,14 +361,23 @@ class RKNNModelScheduler:
         except Exception as exc:
             response = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
         with self.condition:
-            self.active.pop(job)
-            if job.response is None:
-                if time.monotonic() >= job.deadline:
-                    self._discard(job, "expired")
+            camera = self.active.pop(job)
+            request = job.parent or job
+            if request.response is None:
+                if time.monotonic() >= request.deadline:
+                    self._discard(request, "expired")
                 else:
                     self.counters["completed" if response["ok"] else "failed"] += 1
-                    job.response = response
-                    job.event.set()
+                    if job.parent is not None and response["ok"]:
+                        request.slice_results[job.slice_index] = response
+                        if all(result is not None for result in request.slice_results):
+                            self.counters["slice_frames_completed"] += 1
+                            request.response = {"ok": True, "slices": request.slice_results}
+                    else:
+                        request.response = response
+            if request.response is not None:
+                self._remove_pending(camera, request)
+                request.event.set()
             self.condition.notify_all()
 
     def stats(self):
@@ -355,7 +422,7 @@ class RKNNModelScheduler:
             self.running = False
             jobs = [job for group in self.pending.values() for job in group]
             self.pending.clear()
-            jobs.extend(self.active)
+            jobs.extend(job.parent or job for job in self.active)
             for job in jobs:
                 if job.response is None:
                     job.response = {"ok": False, "error": "service_stopping"}

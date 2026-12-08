@@ -66,6 +66,7 @@ from app.core.gpu_placement import (
 
 
 _AUTHKEY = b"video-ba-pipe-local-inference-v1"
+RKNN_MAX_SLICE_REQUEST = 513  # 512 SAHI tiles plus an optional full-frame pass
 
 
 class SharedInferenceError(RuntimeError):
@@ -1385,13 +1386,16 @@ class SharedInferenceServer:
                     key = request["model_key"]
                     registry = acquired_models.pop(key, None)
                     response = registry.release(key) if registry else {"ok": True, "released": False}
-                elif action == "infer":
+                elif action in {"infer", "infer_slices"}:
                     key = request["model_key"]
                     registry = acquired_models.get(key)
                     if registry is None:
                         response = {"ok": False, "error": "model_not_acquired"}
+                    elif action == "infer_slices" and registry is not self.rknn_scheduler:
+                        response = {"ok": False, "error": "rknn_slices_unsupported"}
                     else:
-                        response = registry.submit(
+                        submit = registry.submit_slices if action == "infer_slices" else registry.submit
+                        response = submit(
                             key,
                             request["request"],
                             request.get("timeout", SHARED_INFERENCE_REQUEST_TIMEOUT_SECONDS),
@@ -1525,6 +1529,14 @@ class SharedInferenceClient:
         self.model_key = response["model_key"]
 
     def infer(self, frame: np.ndarray, config: Dict[str, Any]) -> Dict[str, Any]:
+        return self._infer(frame, config)
+
+    def infer_slices(self, frame, config, boxes):
+        if len(boxes) > RKNN_MAX_SLICE_REQUEST:
+            return None
+        return self._infer(frame, config, boxes)
+
+    def _infer(self, frame, config, slice_boxes=None):
         live_frame = live_inference_frame.get() if _is_rknn_spec(self.spec) else None
         if live_frame is not None and live_frame.skip_reason:
             raise SharedInferenceOverloaded(live_frame.skip_reason, rknn_scheduled=True)
@@ -1540,6 +1552,8 @@ class SharedInferenceClient:
                 "dtype": contiguous.dtype.str,
                 "config": _client_request_config(self.spec, config),
             }
+            if slice_boxes is not None:
+                request["slice_boxes"] = slice_boxes
             if live_frame is not None:
                 request["source_id"] = live_frame.source_id
                 request["source_generation"] = _source_generation
@@ -1548,7 +1562,7 @@ class SharedInferenceClient:
                 if self.closed:
                     raise SharedInferenceError("shared inference client is closed")
                 message = {
-                    "action": "infer",
+                    "action": "infer" if slice_boxes is None else "infer_slices",
                     "model_key": self.model_key,
                     "request": request,
                     "timeout": self.timeout,
@@ -1579,6 +1593,10 @@ class SharedInferenceClient:
                     rknn_scheduled=rknn_scheduled,
                 )
             if not response.get("ok"):
+                if slice_boxes is not None and response.get("error") in {
+                    "rknn_slices_unsupported", "unsupported_action:infer_slices",
+                }:
+                    return None
                 raise SharedInferenceError(
                     _service_error_message(response, "shared inference failed")
                 )
