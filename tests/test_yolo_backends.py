@@ -506,6 +506,38 @@ class BackendConfigTests(unittest.TestCase):
             YOLO_BACKENDS.RKNNBackend = original_local
 
 
+def test_shared_rknn_same_frame_reuses_only_compatible_results(monkeypatch):
+    from app.core.frame_utils import SharedFrameView
+
+    requests = []
+
+    class Client:
+        spec = {"backend": "rknn"}
+        model_key = "detector"
+
+        def __init__(self, *args):
+            pass
+
+        def infer(self, frame, config):
+            requests.append(config["confidence"])
+            return {"detections": [{"box": [1, 1, 2, 2]}], "metadata": {"rknn_native_ms": 50}}
+
+    monkeypatch.setattr("app.core.shared_inference.SharedInferenceClient", Client)
+    frame = np.zeros((4, 4, 3), dtype=np.uint8)
+    view = SharedFrameView(frame, pixel_format="rgb")
+    first = YOLO_BACKENDS.SharedRKNNBackend("detector.rknn", {}, {"confidence": 0.5})
+    second = YOLO_BACKENDS.SharedRKNNBackend("detector.rknn", {}, {"confidence": 0.5})
+    distinct = YOLO_BACKENDS.SharedRKNNBackend("detector.rknn", {}, {"confidence": 0.7})
+    dets, _, meta = first.infer(frame, shared_frame_view=view)
+    assert not meta["rknn_cache_hit"]
+    dets[0]["box"][0] = 8
+    dets, _, meta = second.infer(frame, shared_frame_view=view)
+    assert dets[0]["box"][0] == 1
+    assert meta["rknn_cache_hit"] and "rknn_native_ms" not in meta
+    assert not distinct.infer(frame, shared_frame_view=view)[2]["rknn_cache_hit"]
+    assert requests == [0.5, 0.7]
+
+
 class YoloOutputAdapterTests(unittest.TestCase):
     def test_dense_prefilter_preserves_candidates_and_flat_export_row_indices(self):
         adapter = YoloOutputAdapter(

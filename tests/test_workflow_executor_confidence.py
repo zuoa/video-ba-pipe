@@ -1,5 +1,8 @@
+from types import SimpleNamespace
+
 import numpy as np
 
+from app.core.shared_inference import live_inference_frame
 from app.core.workflow_executor import WorkflowExecutor
 
 
@@ -63,6 +66,26 @@ def test_process_algorithm_filters_detections_by_config_confidence():
     assert detections[0]["confidence"] == 0.95
     assert metadata["confidence_threshold"] == 0.7
     assert metadata["confidence_filtered_count"] == 1
+
+
+def test_rknn_discard_is_not_a_counting_sample(monkeypatch):
+    executor = _build_executor()
+    executor.video_source = SimpleNamespace(id=6)
+
+    def discard(*args, **kwargs):
+        frame = live_inference_frame.get()
+        assert (frame.source_id, frame.timestamp) == (6, 123.0)
+        frame.skip_reason = "rknn_superseded"
+        return {"detections": []}
+
+    monkeypatch.setattr(executor.algorithms["algo_1"], "process", discard)
+    result = executor._process_algorithm(
+        node_id="algo_1", frame=np.zeros((2, 2, 3), dtype=np.uint8),
+        frame_timestamp=123.0, upstream_results={},
+    )
+    assert live_inference_frame.get() is None
+    assert result["skip_reason"] == "rknn_superseded"
+    assert executor._detection_sample(result) is None
 
 
 def test_process_algorithm_supports_legacy_top_level_confidence():

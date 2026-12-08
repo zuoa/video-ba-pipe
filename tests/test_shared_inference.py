@@ -1,5 +1,7 @@
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import app.core.shared_inference as shared_inference_module
@@ -9,6 +11,7 @@ from app.core.gpu_placement import (
     spec_requires_cuda,
 )
 from app.core.ocr_backend import build_ocr_model_spec
+from app.core.rknn_scheduler import RKNNModelScheduler
 from app.core.shared_inference import (
     _ModelRegistry,
     build_face_model_spec,
@@ -16,6 +19,102 @@ from app.core.shared_inference import (
     build_reid_model_spec,
     model_key,
 )
+
+
+def _wait_for_queue(scheduler, depth):
+    deadline = time.monotonic() + 2
+    while scheduler.stats()["queued"] != depth:
+        assert time.monotonic() < deadline
+        time.sleep(0.005)
+
+
+def test_rknn_scheduler_rotates_sources_and_replaces_only_older_model_requests(monkeypatch):
+    scheduler = RKNNModelScheduler(queue_size=2, idle_seconds=60)
+    entered = threading.Event()
+    resume = threading.Event()
+    executed = []
+
+    def record_request(model, job):
+        executed.append(job.payload["name"])
+        entered.set()
+        assert resume.wait(3)
+        return {"ok": True}
+
+    monkeypatch.setattr(scheduler, "_infer", record_request)
+    detector = scheduler.acquire({"model_path": "detector.rknn"}, {})["model_key"]
+    reid = scheduler.acquire({"model_path": "reid.rknn"}, {})["model_key"]
+    futures = {}
+
+    def enqueue(pool, name, source, timestamp, key=detector, generation="host"):
+        futures[name] = pool.submit(scheduler.submit, key, {
+            "name": name, "source_id": source, "frame_timestamp": timestamp,
+            "source_generation": generation,
+        }, 3, 1)
+
+    try:
+        with ThreadPoolExecutor(max_workers=9) as pool:
+            try:
+                enqueue(pool, "active", 1, 1)
+                assert entered.wait(2)
+                enqueue(pool, "old", 1, 2)
+                _wait_for_queue(scheduler, 1)
+                enqueue(pool, "reid", 1, 2, reid)
+                _wait_for_queue(scheduler, 2)
+                enqueue(pool, "other camera", 2, 2)
+                _wait_for_queue(scheduler, 3)
+                enqueue(pool, "latest", 1, 3)
+                assert futures["old"].result(2)["error"] == "rknn_superseded"
+                enqueue(pool, "same timestamp variant", 1, 3)
+                _wait_for_queue(scheduler, 4)
+                enqueue(pool, "late", 1, 2)
+                assert futures["late"].result(2)["error"] == "rknn_superseded"
+                enqueue(pool, "queue full", 1, 3)
+                assert futures["queue full"].result(2)["error"] == "rknn_queue_full"
+                enqueue(pool, "restarted source", 1, 1, reid, generation="new")
+                _wait_for_queue(scheduler, 5)
+            finally:
+                resume.set()
+            for name in ("active", "other camera", "reid", "latest", "same timestamp variant", "restarted source"):
+                assert futures[name].result(2)["ok"]
+        assert executed == ["active", "other camera", "reid", "latest", "same timestamp variant", "restarted source"]
+        assert scheduler.stats()["completed"] == 6
+    finally:
+        scheduler.close()
+
+
+def test_rknn_scheduler_removes_expired_requests_before_inference(monkeypatch):
+    scheduler = RKNNModelScheduler(queue_size=1, idle_seconds=60)
+    entered = threading.Event()
+    resume = threading.Event()
+    executed = []
+
+    def record_request(model, job):
+        executed.append(job.payload["name"])
+        entered.set()
+        assert resume.wait(3)
+        return {"ok": True}
+
+    monkeypatch.setattr(scheduler, "_infer", record_request)
+    key = scheduler.acquire({"model_path": "detector.rknn"}, {})["model_key"]
+    # Only the steady-state request budget is charged here.
+    scheduler.models[key].backend = object()
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                active = pool.submit(scheduler.submit, key, {"name": "active"}, 2, 1)
+                assert entered.wait(2)
+                expired = scheduler.submit(key, {"name": "expired"}, 0.1, 1)
+                assert expired["error"] == "rknn_expired"
+                assert scheduler.stats()["queued"] == 0
+                next_job = pool.submit(scheduler.submit, key, {"name": "next"}, 2, 1)
+                _wait_for_queue(scheduler, 1)
+            finally:
+                resume.set()
+            assert active.result(2)["ok"] and next_job.result(2)["ok"]
+        assert executed == ["active", "next"]
+    finally:
+        scheduler.models[key].backend = None
+        scheduler.close()
 
 
 def _fake_worker(spec, base_config, request_queue, result_queue, gpu_assignment=None):

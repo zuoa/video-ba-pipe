@@ -66,6 +66,7 @@ from app.core.frame_utils import (
     rgb_to_frame_format,
 )
 from app.core.ringbuffer import VideoRingBuffer
+from app.core.shared_inference import LiveInferenceFrame, live_inference_frame
 from app.core.utils import save_frame
 from app.core.video_recorder import VideoRecorderManager
 from app.core.workflow_debug_log import (
@@ -1485,7 +1486,31 @@ class WorkflowExecutor:
                 process_kwargs['shared_frame_view'] = shared_frame_view
             if 'shm_frame_ref' in process_params:
                 process_kwargs['shm_frame_ref'] = shm_frame_ref
-            result = algo.process(frame_nv12, effective_roi_regions, **process_kwargs)
+            source_id = getattr(getattr(self, 'video_source', None), 'id', None)
+            live_frame = None
+            if source_id is not None and frame_timestamp is not None and not getattr(self, 'test_mode', False):
+                live_frame = LiveInferenceFrame(source_id, frame_timestamp)
+            token = live_inference_frame.set(live_frame)
+            try:
+                result = algo.process(frame_nv12, effective_roi_regions, **process_kwargs)
+            finally:
+                live_inference_frame.reset(token)
+            metadata = result.get('metadata') if isinstance(result, dict) else None
+            skip_reason = live_frame.skip_reason if live_frame is not None else None
+            if isinstance(metadata, dict) and metadata.get('rknn_scheduled'):
+                skip_reason = skip_reason or metadata.get('reason_code')
+            if skip_reason:
+                return {
+                    'node_id': node_id,
+                    'skipped': True,
+                    'rknn_scheduled': True,
+                    'has_detection': False,
+                    'skip_reason': skip_reason,
+                    'result': {'detections': [], 'metadata': {
+                        'execution_state': 'skipped',
+                        'reason_code': skip_reason,
+                    }},
+                }
             if not counting:
                 result = self._apply_algorithm_confidence_filter(node_id, result)
             if isinstance(result, dict):
@@ -2267,7 +2292,7 @@ class WorkflowExecutor:
                 shared_frame_view=context.get('shared_frame_view'),
                 shm_frame_ref=context.get('shm_frame_ref'),
             )
-            if result:
+            if result and not result.get('skipped'):
                 result['_sample_frame_timestamp'] = frame_timestamp
                 if counting_source is not None:
                     self._commit_counting_result(node_id, result, context=context)
@@ -5007,6 +5032,11 @@ class WorkflowExecutor:
                         self._maybe_save_detection_snapshot(context, source_code)
                     except Exception as exc:  # noqa: BLE001
                         logger.debug(f"[Workflow-{self.workflow_id}] 写入检测帧快照失败（忽略）: {exc}")
+                with self._state_lock:
+                    return not any(
+                        (self.node_results_cache.get(node_id) or {}).get('rknn_scheduled')
+                        for node_id in self.skipped_nodes
+                    )
             finally:
                 if owns_debug_ctx:
                     flush_workflow_debug(self.workflow_id)

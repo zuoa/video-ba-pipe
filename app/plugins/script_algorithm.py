@@ -356,6 +356,8 @@ class ScriptAlgorithm(BaseAlgorithm):
 
             detections = result.get('detections', [])
             metadata = result.get('metadata', {})
+            if isinstance(metadata, dict) and metadata.get('rknn_scheduled') and metadata.get('overloaded'):
+                return result
 
             # 4. 执行post_detect Hooks（无 hook 时不触发整帧转 RGB）
             if self.algorithm_id and self.hook_manager.has_hooks_for_algorithm(self.algorithm_id, 'post_detect'):

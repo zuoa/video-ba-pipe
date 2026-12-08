@@ -2,7 +2,7 @@
 
 Source workflow hosts exchange frame descriptors over a Unix socket.  Pixels live
 in short-lived POSIX shared-memory segments, while exactly one model process is
-kept for each stable model key.  OCR uses one process per det+rec pair.
+kept for each stable model key. Opt-in RKNN models share one scheduler.
 Queues are deliberately bounded: overload drops analysis work instead of
 consuming unbounded Jetson unified memory.
 """
@@ -21,6 +21,7 @@ import threading
 import time
 import traceback
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from multiprocessing import resource_tracker, shared_memory
 from multiprocessing.connection import Client, Listener
@@ -50,6 +51,7 @@ from app.config import (
     SHARED_INFERENCE_REQUEST_TIMEOUT_SECONDS,
     SHARED_INFERENCE_SOCKET_PATH,
     SHARED_INFERENCE_STARTUP_TIMEOUT_SECONDS,
+    SHARED_RKNN_ENABLED,
 )
 from app.core.inference_budget import (
     read_cgroup_oom_kill_count,
@@ -70,7 +72,28 @@ class SharedInferenceError(RuntimeError):
 
 
 class SharedInferenceOverloaded(SharedInferenceError):
-    pass
+    def __init__(self, reason: str, *, rknn_scheduled: bool = False):
+        super().__init__(reason)
+        self.rknn_scheduled = rknn_scheduled
+
+
+@dataclass
+class LiveInferenceFrame:
+    source_id: int
+    timestamp: float
+    skip_reason: Optional[str] = None
+
+
+live_inference_frame = ContextVar("live_inference_frame", default=None)
+_source_generation = uuid.uuid4().hex
+
+
+def _is_rknn_spec(spec: Dict[str, Any]) -> bool:
+    return (
+        spec.get("backend") in {"rknn", "rknn_ocr"}
+        or spec.get("face_runtime") == "rknn"
+        or spec.get("reid_runtime") == "rknn"
+    )
 
 
 def _selected_backend_name(
@@ -360,6 +383,33 @@ def _untrack_attached_shared_memory(segment: shared_memory.SharedMemory) -> None
         pass
 
 
+def _load_model_backend(spec, base_config):
+    model_info = {
+        "id": spec.get("model_id"),
+        "path": spec["model_path"],
+        "file_size": spec.get("file_size"),
+        "framework": spec.get("framework"),
+        "model_type": spec.get("model_type"),
+        "input_shape": spec.get("input_shape") or (
+            f"{spec.get('input_width', 640)}x{spec.get('input_height', 640)}"
+        ),
+        "classes": spec.get("classes") or {},
+        "model_postprocess": spec.get("model_postprocess") or {},
+    }
+    worker_config = {
+        **(spec.get("backend_config") or {}),
+        **base_config,
+        "backend": spec.get("backend") or base_config.get("backend"),
+    }
+    try:
+        return _create_model_worker_backend(spec, model_info, worker_config)
+    finally:
+        # Face and ReID construction resolves bundle metadata through Peewee.
+        from app.core.database_models import close_database_connection, db
+
+        close_database_connection(db)
+
+
 def _model_worker_main(
     spec: Dict[str, Any],
     base_config: Dict[str, Any],
@@ -381,32 +431,7 @@ def _model_worker_main(
     configure_opencv_threads()
     startup_started_at = time.monotonic()
     try:
-        model_info = {
-            "id": spec.get("model_id"),
-            "path": spec["model_path"],
-            "file_size": spec.get("file_size"),
-            "framework": spec.get("framework"),
-            "model_type": spec.get("model_type"),
-            "input_shape": spec.get("input_shape") or (
-                f"{spec.get('input_width', 640)}x{spec.get('input_height', 640)}"
-            ),
-            "classes": spec.get("classes") or {},
-            "model_postprocess": spec.get("model_postprocess") or {},
-        }
-        worker_config = {
-            **(spec.get("backend_config") or {}),
-            **base_config,
-            "backend": spec.get("backend") or base_config.get("backend"),
-        }
-        try:
-            backend = _create_model_worker_backend(spec, model_info, worker_config)
-        finally:
-            # Face/ReID worker startup resolves bundle metadata through
-            # Peewee. The model process remains alive for inference, but it
-            # never needs that startup connection again.
-            from app.core.database_models import close_database_connection, db
-
-            close_database_connection(db)
+        backend = _load_model_backend(spec, base_config)
 
         # YOLO(model_path) does not necessarily initialize CUDA or move all
         # weights to the target device.  Complete one warm-up before announcing
@@ -1299,10 +1324,17 @@ class SharedInferenceServer:
             gpu_nvml_stale_seconds=GPU_NVML_STALE_SECONDS,
             gpu_failure_mode=GPU_SCHEDULING_FAILURE_MODE,
         )
+        self.rknn_scheduler = None
+        if SHARED_RKNN_ENABLED:
+            from app.core.rknn_scheduler import RKNNModelScheduler
+
+            self.rknn_scheduler = RKNNModelScheduler(
+                SHARED_INFERENCE_QUEUE_SIZE, SHARED_INFERENCE_IDLE_SECONDS
+            )
         self.listener = None
 
     def _handle_connection(self, connection) -> None:
-        acquired_keys = set()
+        acquired_models = {}
         try:
             while self.running:
                 request = connection.recv()
@@ -1315,35 +1347,57 @@ class SharedInferenceServer:
                     return
                 elif action == "stats":
                     response = self.registry.stats()
+                    if self.rknn_scheduler is not None:
+                        rknn_stats = self.rknn_scheduler.stats()
+                        response["models"].extend(rknn_stats.pop("models"))
+                        response["model_count"] = len(response["models"])
+                        response["rknn_scheduler"] = rknn_stats
                 elif action == "configure_oom":
                     response = self.registry.configure_oom_policy(
                         request.get("policy") or {}
                     )
                 elif action == "acquire":
-                    response = self.registry.acquire(request["spec"], request["config"])
-                    if response.get("ok") and response.get("model_key"):
-                        acquired_keys.add(response["model_key"])
-                elif action == "release":
-                    response = self.registry.release(request["model_key"])
-                    acquired_keys.discard(request["model_key"])
-                elif action == "infer":
-                    response = self.registry.submit(
-                        request["model_key"],
-                        request["request"],
-                        request.get("timeout", SHARED_INFERENCE_REQUEST_TIMEOUT_SECONDS),
-                        request.get(
-                            "startup_timeout",
-                            SHARED_INFERENCE_STARTUP_TIMEOUT_SECONDS,
-                        ),
+                    spec = request["spec"]
+                    key = model_key(spec)
+                    registry = acquired_models.get(key)
+                    if registry is not None:
+                        connection.send({"ok": True, "model_key": key})
+                        continue
+                    registry = (
+                        self.rknn_scheduler
+                        if self.rknn_scheduler is not None and _is_rknn_spec(spec)
+                        else self.registry
                     )
+                    response = registry.acquire(spec, request["config"])
+                    if response.get("ok") and response.get("model_key"):
+                        acquired_models[response["model_key"]] = registry
+                elif action == "release":
+                    key = request["model_key"]
+                    registry = acquired_models.pop(key, None)
+                    response = registry.release(key) if registry else {"ok": True, "released": False}
+                elif action == "infer":
+                    key = request["model_key"]
+                    registry = acquired_models.get(key)
+                    if registry is None:
+                        response = {"ok": False, "error": "model_not_acquired"}
+                    else:
+                        response = registry.submit(
+                            key,
+                            request["request"],
+                            request.get("timeout", SHARED_INFERENCE_REQUEST_TIMEOUT_SECONDS),
+                            request.get(
+                                "startup_timeout",
+                                SHARED_INFERENCE_STARTUP_TIMEOUT_SECONDS,
+                            ),
+                        )
                 else:
                     response = {"ok": False, "error": f"unsupported_action:{action}"}
                 connection.send(response)
         except (EOFError, BrokenPipeError, ConnectionResetError):
             pass
         finally:
-            for key in acquired_keys:
-                self.registry.release(key)
+            for key, registry in acquired_models.items():
+                registry.release(key)
             connection.close()
 
     def serve_forever(self) -> None:
@@ -1372,6 +1426,8 @@ class SharedInferenceServer:
                 self.listener.close()
             except OSError:
                 pass
+        if self.rknn_scheduler is not None:
+            self.rknn_scheduler.close()
         self.registry.close()
         try:
             os.unlink(self.socket_path)
@@ -1459,6 +1515,9 @@ class SharedInferenceClient:
         self.model_key = response["model_key"]
 
     def infer(self, frame: np.ndarray, config: Dict[str, Any]) -> Dict[str, Any]:
+        live_frame = live_inference_frame.get() if _is_rknn_spec(self.spec) else None
+        if live_frame is not None and live_frame.skip_reason:
+            raise SharedInferenceOverloaded(live_frame.skip_reason, rknn_scheduled=True)
         contiguous = np.ascontiguousarray(frame)
         segment = shared_memory.SharedMemory(create=True, size=contiguous.nbytes)
         try:
@@ -1471,34 +1530,44 @@ class SharedInferenceClient:
                 "dtype": contiguous.dtype.str,
                 "config": _client_request_config(self.spec, config),
             }
+            if live_frame is not None:
+                request["source_id"] = live_frame.source_id
+                request["source_generation"] = _source_generation
+                request["frame_timestamp"] = live_frame.timestamp
             with self.lock:
                 if self.closed:
                     raise SharedInferenceError("shared inference client is closed")
+                message = {
+                    "action": "infer",
+                    "model_key": self.model_key,
+                    "request": request,
+                    "timeout": self.timeout,
+                    "startup_timeout": self.startup_timeout,
+                }
+                if self.connection is None:
+                    self._connect_and_acquire()
                 try:
-                    self.connection.send({
-                        "action": "infer",
-                        "model_key": self.model_key,
-                        "request": request,
-                        "timeout": self.timeout,
-                        "startup_timeout": self.startup_timeout,
-                    })
+                    self.connection.send(message)
                     response = self.connection.recv()
                 except (EOFError, BrokenPipeError, ConnectionResetError, OSError):
-                    try:
-                        self.connection.close()
-                    except Exception:
-                        pass
+                    self.connection.close()
+                    self.connection = None
                     self._connect_and_acquire()
-                    self.connection.send({
-                        "action": "infer",
-                        "model_key": self.model_key,
-                        "request": request,
-                        "timeout": self.timeout,
-                        "startup_timeout": self.startup_timeout,
-                    })
+                    message["model_key"] = self.model_key
+                    self.connection.send(message)
                     response = self.connection.recv()
             if response.get("overloaded"):
-                raise SharedInferenceOverloaded(response.get("error") or "model queue full")
+                rknn_scheduled = bool(response.get("rknn_scheduled"))
+                if (
+                    live_frame is not None
+                    and rknn_scheduled
+                    and self.spec.get("backend") != "reid_embedding"
+                ):
+                    live_frame.skip_reason = response["error"]
+                raise SharedInferenceOverloaded(
+                    response.get("error") or "model queue full",
+                    rknn_scheduled=rknn_scheduled,
+                )
             if not response.get("ok"):
                 raise SharedInferenceError(
                     _service_error_message(response, "shared inference failed")
@@ -1700,13 +1769,8 @@ class SharedInferenceServiceController:
         if self.process is None:
             return
         if self.process.poll() is None:
-            try:
-                connection = Client(self.socket_path, family="AF_UNIX", authkey=_AUTHKEY)
-                connection.send({"action": "shutdown"})
-                connection.recv()
-                connection.close()
-            except (OSError, EOFError, ConnectionError):
-                self.process.terminate()
+            # The signal handler closes the listener on its accepting thread.
+            self.process.terminate()
             try:
                 self.process.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -1716,6 +1780,7 @@ class SharedInferenceServiceController:
 
 
 def run_server() -> None:
+    os.environ["SHARED_INFERENCE_WORKER"] = "true"
     server = SharedInferenceServer()
 
     def stop_server(*_args):

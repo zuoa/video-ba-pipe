@@ -720,18 +720,16 @@ class NativeTensorRtRunner(ModelRunner):
 
 class RknnRunner(ModelRunner):
     runtime = 'rknn'
-    _native_lock = threading.RLock()
 
     def __init__(self, path: str, metadata: Dict[str, Any]):
+        from app.user_scripts.common.yolo_backends import _rknn_native_call_lock
+
         try:
             from rknnlite.api import RKNNLite
         except Exception as exc:
             raise FaceInferenceError(f'RKNNLite 不可用: {exc}') from exc
         self.device = 'npu'
-        self.model = RKNNLite()
-        result = self.model.load_rknn(path)
-        if result != 0:
-            raise FaceInferenceError(f'RKNN 模型加载失败: code={result}')
+        self._native_lock = _rknn_native_call_lock
         core_mask = str(
             metadata.get('core_mask') or os.getenv('RKNN_CORE_MASK') or 'auto'
         ).strip().lower()
@@ -748,20 +746,28 @@ class RknnRunner(ModelRunner):
         ):
             if hasattr(RKNNLite, attr):
                 mask_map[key] = getattr(RKNNLite, attr)
-        result = self.model.init_runtime(core_mask=mask_map.get(core_mask, RKNNLite.NPU_CORE_AUTO))
-        if result != 0:
-            self.model.release()
-            raise FaceInferenceError(f'RKNN runtime 初始化失败: code={result}')
+        with self._native_lock():
+            self.model = RKNNLite()
+            try:
+                result = self.model.load_rknn(path)
+                if result != 0:
+                    raise FaceInferenceError(f'RKNN 模型加载失败: code={result}')
+                result = self.model.init_runtime(core_mask=mask_map.get(core_mask, RKNNLite.NPU_CORE_AUTO))
+                if result != 0:
+                    raise FaceInferenceError(f'RKNN runtime 初始化失败: code={result}')
+            except Exception:
+                self.model.release()
+                raise
 
     def infer(self, tensor: np.ndarray) -> List[np.ndarray]:
-        with self._native_lock:
+        with self._native_lock():
             return [np.asarray(item) for item in self.model.inference(inputs=[tensor])]
 
     def close(self):
-        if self.model is not None:
-            with self._native_lock:
+        with self._native_lock():
+            if self.model is not None:
                 self.model.release()
-            self.model = None
+                self.model = None
 
 
 class TorchScriptRunner(ModelRunner):

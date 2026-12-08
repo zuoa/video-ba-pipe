@@ -184,7 +184,7 @@ class WorkflowRunner:
             )
             with debug_cm:
                 try:
-                    self.executor.run_once(
+                    completed = self.executor.run_once(
                         frame_nv12,
                         frame_timestamp,
                         executor=self.node_executor,
@@ -192,8 +192,9 @@ class WorkflowRunner:
                         shared_frame_view=frame_view,
                         shm_frame_ref=shm_ref,
                     )
-                    with self._condition:
-                        self._completed_frames += 1
+                    if completed is not False:
+                        with self._condition:
+                            self._completed_frames += 1
                     self._consecutive_errors = 0
                 except Exception as exc:
                     self._consecutive_errors += 1

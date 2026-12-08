@@ -8,6 +8,7 @@ Current backends:
 - ONNX Runtime
 """
 
+import copy
 import json
 import os
 import threading
@@ -1463,23 +1464,31 @@ class SharedInferenceBackend(BaseYoloBackend):
         from app.core.shared_inference import SharedInferenceOverloaded
 
         try:
-            response = self.client.infer(frame, self.config)
+            return self._infer_shared(frame)
         except SharedInferenceOverloaded as exc:
-            self._overload_count += 1
-            now = time.monotonic()
-            if now - self._last_overload_log_at >= 10.0:
-                logger.warning(
-                    f"共享推理队列已满，已丢弃 {self._overload_count} "
-                    f"个分析帧: {exc}"
-                )
-                self._overload_count = 0
-                self._last_overload_log_at = now
-            return [], [], {
-                "shared_inference": True,
-                "overloaded": True,
-                "inference_mode": "letterbox",
-                "nms_iou": float(self.config.get("nms_iou", 0.7)),
-            }
+            return self._overloaded_result(exc)
+
+    def _overloaded_result(self, error):
+        self._overload_count += 1
+        now = time.monotonic()
+        if now - self._last_overload_log_at >= 10.0:
+            logger.warning(f"共享推理调度已丢弃 {self._overload_count} 个分析帧: {error}")
+            self._overload_count = 0
+            self._last_overload_log_at = now
+        return [], [], {
+            "shared_inference": True,
+            "overloaded": True,
+            "inference_mode": "letterbox",
+            "nms_iou": float(self.config.get("nms_iou", 0.7)),
+            **({
+                "rknn_scheduled": True,
+                "execution_state": "skipped",
+                "reason_code": str(error),
+            } if error.rknn_scheduled else {}),
+        }
+
+    def _infer_shared(self, frame: np.ndarray):
+        response = self.client.infer(frame, self.config)
         metadata = dict(response.get("metadata") or {})
         metadata["shared_inference"] = True
         metadata["model_key"] = self.client.model_key
@@ -1498,6 +1507,44 @@ class SharedUltralyticsBackend(SharedInferenceBackend):
 
 class SharedRKNNBackend(SharedInferenceBackend):
     backend_name = "rknn"
+
+    def infer(self, frame: np.ndarray, *, shared_frame_view=None):
+        if shared_frame_view is None:
+            return super().infer(frame)
+        from app.core.shared_inference import (
+            SharedInferenceOverloaded,
+            _client_request_config,
+            live_inference_frame,
+        )
+
+        signature = json.dumps(_client_request_config(self.client.spec, self.config), sort_keys=True)
+        key = ("shared_rknn", self.client.model_key, signature)
+        started = time.perf_counter()
+
+        def request_frame():
+            try:
+                return self._infer_shared(frame)
+            except SharedInferenceOverloaded as exc:
+                if not exc.rknn_scheduled:
+                    raise
+                # A discarded frame is shared with later callers of this
+                # frame too, so a slow branch cannot enqueue it again.
+                return self._overloaded_result(exc)
+
+        try:
+            result, hit = shared_frame_view.infer_once(key, request_frame)
+        except SharedInferenceOverloaded as exc:
+            return self._overloaded_result(exc)
+        detections, details, metadata = copy.deepcopy(result)
+        live_frame = live_inference_frame.get()
+        if live_frame is not None and metadata.get("rknn_scheduled"):
+            live_frame.skip_reason = metadata["reason_code"]
+        metadata["rknn_cache_hit"] = hit
+        if hit:
+            for field in ("rknn_lock_wait_ms", "rknn_native_ms", "rknn_postprocess_ms", "rknn_scheduler_wait_ms"):
+                metadata.pop(field, None)
+            metadata["rknn_cache_wait_ms"] = (time.perf_counter() - started) * 1000
+        return detections, details, metadata
 
 
 def _sahi_axis_starts(total_size: int, slice_size: int, overlap_ratio: float) -> List[int]:
@@ -1687,6 +1734,8 @@ class SahiYoloBackend:
             x1, y1, x2, y2 = slice_box
             sliced_frame = frame[y1:y2, x1:x2]
             detections, details, metadata = self.backend.infer(sliced_frame)
+            if (metadata or {}).get("execution_state") == "skipped":
+                return [], [], metadata
             if not base_metadata and metadata:
                 base_metadata = dict(metadata)
             if (metadata or {}).get("overloaded"):
@@ -1712,6 +1761,8 @@ class SahiYoloBackend:
         )
         if full_frame_inference:
             detections, details, metadata = self.backend.infer(frame)
+            if (metadata or {}).get("execution_state") == "skipped":
+                return [], [], metadata
             if not base_metadata and metadata:
                 base_metadata = dict(metadata)
             if (metadata or {}).get("overloaded"):

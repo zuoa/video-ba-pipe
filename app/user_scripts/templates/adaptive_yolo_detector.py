@@ -24,7 +24,7 @@ from app.user_scripts.common.roi import (
     remap_detections_to_full_frame,
     split_regions,
 )
-from app.user_scripts.common.yolo_backends import RKNNBackend, create_backend
+from app.user_scripts.common.yolo_backends import RKNNBackend, SharedRKNNBackend, create_backend
 
 
 SCRIPT_METADATA = {
@@ -404,6 +404,8 @@ def _run_crop_infer(
         crop_boxes.append(crop_box)
         cropped_frame = crop_frame(frame, crop_box)
         detections, details, backend_metadata = backend.infer(cropped_frame)
+        if (backend_metadata or {}).get("overloaded"):
+            return [], [], backend_metadata
         adapter_metadata = backend_metadata or adapter_metadata
 
         mapped_detections = remap_detections_to_full_frame(detections, crop_box)
@@ -543,7 +545,7 @@ def process(
             )
         else:
             frame_to_detect, _ = apply_roi(frame, [], roi_regions_effective)
-            if shared_frame_view is not None and frame_to_detect is frame and isinstance(backend, RKNNBackend):
+            if shared_frame_view is not None and frame_to_detect is frame and isinstance(backend, (RKNNBackend, SharedRKNNBackend)):
                 detections, detections_detail, backend_metadata = backend.infer(
                     frame_to_detect, shared_frame_view=shared_frame_view
                 )

@@ -293,10 +293,8 @@ OOM_RESTART_BACKOFF_MAX_SECONDS = max(
 SHARED_INFERENCE_ENABLED = os.getenv(
     'SHARED_INFERENCE_ENABLED', 'false'
 ).lower() in ('true', '1', 'yes', 'on')
-# RKNN Runtime/driver calls are not reliably safe when several per-model
-# processes initialize or infer concurrently. Keep the experimental shared
-# RKNN path opt-in; shared Ultralytics inference remains controlled by the
-# general switch above.
+# Opt in to scheduling RKNN models on a single owner in the shared service.
+# The native lock still protects calls from local RKNN clients.
 SHARED_RKNN_ENABLED = os.getenv(
     'SHARED_RKNN_ENABLED', 'false'
 ).lower() in ('true', '1', 'yes', 'on')
