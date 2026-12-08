@@ -13,10 +13,9 @@ import {
   getFlowEventFrame,
   getFlowEvents,
   type FlowCrossingEvent,
-  type FlowDirection,
   type FlowDirectionFilter,
-  type FlowFramePoint,
   type FlowFrameOverlay,
+  type FlowFramePoint,
   type FlowWorkflow,
 } from '@/services/people-flow';
 
@@ -25,6 +24,12 @@ const WALL_LIMIT = 48;
 const MAX_CACHED_CROPS = 240;
 const MAX_CACHED_FRAMES = 24;
 const TIMEZONE = 'Asia/Shanghai';
+const TRAJECTORY_ARROW_INTERVAL = 8;
+type FlowFrameSize = { width: number; height: number };
+
+function toSvgPoints(points: FlowFramePoint[]) {
+  return points.map(([x, y]) => `${x.toFixed(3)},${y.toFixed(3)}`).join(' ');
+}
 
 export function useCropCache(events: FlowCrossingEvent[]) {
   const cacheRef = useRef<Map<string, string>>(new Map());
@@ -188,41 +193,60 @@ function useEventFrame(event: FlowCrossingEvent | null) {
   };
 }
 
-function FrameOverlay({ overlay, direction }: { overlay: FlowFrameOverlay; direction: FlowDirection }) {
-  const toSvgPoints = (points: FlowFramePoint[]) => points
-    .map(([x, y]) => `${(x * 100).toFixed(3)},${(y * 100).toFixed(3)}`)
-    .join(' ');
+function FrameOverlay({ overlay }: { overlay: FlowFrameOverlay }) {
+  const svgRef = useRef<SVGSVGElement>(null);
+  const [frameSize, setFrameSize] = useState<FlowFrameSize | null>(null);
 
-  const markerPoints = overlay.trajectory.filter((_, index) => index % 8 === 0);
-  const lastPoint = overlay.trajectory[overlay.trajectory.length - 1];
-  const beforeLastPoint = overlay.trajectory[overlay.trajectory.length - 2];
-  const angle = Math.atan2(lastPoint[1] - beforeLastPoint[1], lastPoint[0] - beforeLastPoint[0]);
-  const markerAngle = (angle * 180) / Math.PI;
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setFrameSize(width > 0 && height > 0 ? { width, height } : null);
+    });
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, []);
+
+  if (!frameSize) {
+    return <svg ref={svgRef} className="people-flow__frame-overlay" aria-hidden="true" />;
+  }
+
+  const toFramePoint = ([x, y]: FlowFramePoint): FlowFramePoint => [x * frameSize.width, y * frameSize.height];
+  const trajectory = overlay.trajectory.map(toFramePoint);
+  const arrows = [];
+  for (let index = 0; index < trajectory.length; index += TRAJECTORY_ARROW_INTERVAL) {
+    const point = trajectory[index];
+    const previous = trajectory[index - 1] ?? point;
+    const next = trajectory[index + 1] ?? point;
+    const [x, y] = point;
+    let dx = next[0] - previous[0];
+    let dy = next[1] - previous[1];
+    if (dx === 0 && dy === 0) {
+      // At a U-turn, the adjacent samples can coincide. Use the outgoing segment.
+      dx = next[0] - x;
+      dy = next[1] - y;
+      if (dx === 0 && dy === 0) continue;
+    }
+    const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+    arrows.push(
+      <path
+        className="people-flow__frame-arrow"
+        key={index}
+        transform={`translate(${x} ${y}) rotate(${angle})`}
+        d="M -1 -4 L 6 0 L -1 4"
+      />,
+    );
+  }
 
   return (
-    <svg className="people-flow__frame-overlay" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-      <polyline className="people-flow__frame-gate" points={toSvgPoints(overlay.gate)} vectorEffect="non-scaling-stroke" />
-      <polyline className="people-flow__frame-track" points={toSvgPoints(overlay.trajectory)} vectorEffect="non-scaling-stroke" />
-      {markerPoints.map(([x, y], index) => (
-        <circle
-          className="people-flow__frame-point"
-          key={`${x}/${y}/${index}`}
-          cx={x * 100}
-          cy={y * 100}
-          r={0.7}
-          vectorEffect="non-scaling-stroke"
-        />
+    <svg ref={svgRef} className="people-flow__frame-overlay" aria-hidden="true">
+      <polyline className="people-flow__frame-gate" points={toSvgPoints(overlay.gate.map(toFramePoint))} />
+      <polyline className="people-flow__frame-track" points={toSvgPoints(trajectory)} />
+      {arrows}
+      {trajectory.map(([x, y], index) => (
+        <circle className="people-flow__frame-point" key={index} cx={x} cy={y} r={2} />
       ))}
-      <g transform={`translate(${lastPoint[0] * 100} ${lastPoint[1] * 100}) rotate(${markerAngle})`}>
-        <path className="people-flow__frame-arrow" d="M 3 0 L -2.2 -2.2 L -0.7 0 L -2.2 2.2 Z" />
-      </g>
-      <g className={`people-flow__frame-direction ${direction === 'in' ? 'is-in' : 'is-out'}`}>
-        <circle cx={lastPoint[0] * 100} cy={lastPoint[1] * 100} r={4.2} />
-        <path
-          transform={`translate(${lastPoint[0] * 100} ${lastPoint[1] * 100})`}
-          d={direction === 'in' ? 'M -1.8 0 H 1.2 M -0.3 -1.5 L 1.2 0 L -0.3 1.5' : 'M 1.8 0 H -1.2 M 0.3 -1.5 L -1.2 0 L 0.3 1.5'}
-        />
-      </g>
     </svg>
   );
 }
@@ -631,7 +655,7 @@ export default function FlowPhotoWall({
                       />
                     )}
                     {previewFrame.overlay ? (
-                      <FrameOverlay overlay={previewFrame.overlay} direction={previewEvent.direction} />
+                      <FrameOverlay overlay={previewFrame.overlay} />
                     ) : null}
                   </div>
                 ) : previewFrame.loading ? (
