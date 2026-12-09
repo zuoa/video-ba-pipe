@@ -574,6 +574,66 @@ def test_people_flow_combines_selected_workflows_and_compares_matching_hours(mon
 
 
 @pytest.mark.parametrize('with_rollups', [True, False])
+def test_people_flow_peak_preserves_earlier_within_hour_high(monkeypatch, with_rollups):
+    models = [User, SystemSetting, VideoSource, Workflow, PeopleCrossingEvent]
+    if with_rollups:
+        models.append(PeopleCrossingHourly)
+    database = SqliteDatabase(':memory:')
+    report_day = datetime(2026, 11, 20, tzinfo=people_flow.REPORT_TIMEZONE)
+    report_now = report_day + timedelta(hours=9, minutes=12)
+    nine = int(report_day.timestamp()) + 9 * 3600
+    ten = nine + 3600
+
+    class FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return report_now.astimezone(tz)
+
+    monkeypatch.setattr(people_flow, 'datetime', FixedDatetime)
+    with database.bind_ctx(models), database.connection_context():
+        database.create_tables(models)
+        owner = User.create(username='owner', role='user', password_hash='unused', created_at=report_day)
+        common = {'created_at': report_day, 'updated_at': report_day, 'created_by': owner.username}
+        north = Workflow.create(name='北门', **common)
+        south = Workflow.create(name='南门', **common)
+        persist_crossings(north.id, 1, 'counter', [
+            event('north-before', nine - 600),
+            event('north-in', nine + 300),
+            event('north-simultaneous-in', nine + 600),
+            event('north-out', nine + 1200, 'out'),
+            event('north-at-cutoff', ten + 1800),
+        ])
+        persist_crossings(south.id, 2, 'counter', [
+            event('south-in', nine + 300),
+            event('south-simultaneous-out', nine + 600, 'out'),
+            event('south-out', nine + 1200, 'out'),
+            event('south-later-in', ten + 180),
+            event('south-at-cutoff', ten + 1800),
+        ])
+
+        app = Flask(__name__)
+        app.register_blueprint(people_flow.people_flow_bp)
+        client = app.test_client()
+        headers = {'Authorization': f'Bearer {generate_token(owner.id, owner.username, owner.role)}'}
+        params = {'date': report_day.date().isoformat(), 'workflow_id': [north.id, south.id]}
+
+        peak = {'count': 3, 'hour_start': nine, 'details_incomplete': False}
+        early = client.get('/api/people-flow/summary', query_string=params, headers=headers).json
+        assert early['peak_occupancy'] == peak
+        report_now = report_day + timedelta(hours=10, minutes=30)
+        later = client.get('/api/people-flow/summary', query_string=params, headers=headers).json
+        assert later['peak_occupancy'] == peak
+        assert sum(hour['in_count'] - hour['out_count'] for hour in later['hours']) == 2
+
+        if with_rollups:
+            PeopleCrossingEvent.delete().where(PeopleCrossingEvent.event_id == 'north-in').execute()
+            with_missing_details = client.get('/api/people-flow/summary', query_string=params, headers=headers).json
+            assert with_missing_details['peak_occupancy'] == {
+                'count': 2, 'hour_start': ten, 'details_incomplete': True,
+            }
+
+
+@pytest.mark.parametrize('with_rollups', [True, False])
 def test_people_flow_trend_uses_calendar_intervals_and_live_cutoff(monkeypatch, with_rollups):
     models = [User, VideoSource, Workflow, PeopleCrossingEvent, PeopleFlowVisitorWorkflowDaily]
     if with_rollups:

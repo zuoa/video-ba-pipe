@@ -127,7 +127,7 @@ export const uiEnglish: Record<string, string> = {
   "峰值在场人数": "Peak occupancy",
   "人": "people",
   "净流入估算 · 日初按 0 计": "Estimated from net entries, starting at 0",
-  "小时估算": "Hourly estimate",
+  "部分过线明细缺失，峰值可能偏低": "Some crossing records are missing. The peak may be underestimated.",
   "客流趋势": "People flow trend",
   "入场高峰": "Peak entry hour",
   "暂无入场记录": "No entries recorded",

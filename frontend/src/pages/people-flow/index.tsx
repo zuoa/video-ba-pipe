@@ -97,8 +97,6 @@ function dailyMetrics(summary?: FlowSummary) {
   const points: FlowPoint[] = [];
   let entered = 0;
   let exited = 0;
-  let peak = 0;
-  let peakHour = 0;
   let entryPeak: FlowPoint | undefined;
   if (summary) {
     const counts = new Map(summary.hours.map((hour) => [hour.start, hour]));
@@ -112,10 +110,6 @@ function dailyMetrics(summary?: FlowSummary) {
       entered += in_count;
       exited += out_count;
       const occupancy = Math.max(0, entered - exited);
-      if (occupancy > peak) {
-        peak = occupancy;
-        peakHour = hour;
-      }
       const uvBucket = dedupHours.get(start);
       const new_visitors = uvBucket?.new_visitors ?? 0;
       const cumulative_uv = uvBucket ? uvBucket.cumulative_uv : lastCumulativeUv;
@@ -125,7 +119,7 @@ function dailyMetrics(summary?: FlowSummary) {
       if (in_count > (entryPeak?.in_count ?? 0)) entryPeak = point;
     }
   }
-  return { points, entered, exited, peak, peakHour, entryPeak, occupancy: Math.max(0, entered - exited) };
+  return { points, entered, exited, entryPeak, occupancy: Math.max(0, entered - exited) };
 }
 
 function AccountMenu() {
@@ -370,6 +364,8 @@ export default function PeopleFlowPage() {
 
   const result = useSummary(date, selected, live, revision);
   const summary = result?.summary;
+  const peak = summary?.peak_occupancy;
+  const peakHour = summary && peak?.hour_start != null ? (peak.hour_start - summary.day_start) / 3600 : undefined;
   const dedup = summary?.dedup;
   const showDedup = Boolean(
     dedupConfig?.enabled ||
@@ -490,8 +486,9 @@ export default function PeopleFlowPage() {
       note: tr('较前一日同期'), ...comparison(metrics.exited, summary?.previous.out_count) },
     { tone: 'is-occupancy', icon: <TeamOutlined />, title: live ? tr('当前在场人数') : tr('日末在场人数'), value: metrics.occupancy, unit: tr('人'),
       note: tr('净流入估算 · 日初按 0 计'), detail: undefined, direction: undefined },
-    { tone: 'is-peak', icon: <RiseOutlined />, title: tr('峰值在场人数'), value: metrics.peak, unit: tr('人'),
-      note: tr('峰值时段'), detail: metrics.peak > 0 ? `${hourLabel(metrics.peakHour)} – ${hourLabel(metrics.peakHour + 1)}` : '—', direction: undefined },
+    { tone: 'is-peak', icon: <RiseOutlined />, title: tr('峰值在场人数'), value: peak?.count, unit: tr('人'),
+      note: tr('峰值时段'), detail: peakHour === undefined ? '—' : `${hourLabel(peakHour)} – ${hourLabel(peakHour + 1)}`,
+      noteTooltip: peak?.details_incomplete ? tr('部分过线明细缺失，峰值可能偏低') : undefined },
   ];
 
   return (
@@ -596,7 +593,7 @@ export default function PeopleFlowPage() {
                     ) : <strong>{value}</strong>}
                     <span>{card.unit}</span>
                   </div>
-                  <div className="people-flow__metric-note" title={card.tone === 'is-peak' ? tr('小时估算') : undefined}>
+                  <div className="people-flow__metric-note">
                     {card.note}
                     {card.detail && <b data-direction={card.direction}>
                       {card.direction === 1 && <ArrowUpOutlined />}

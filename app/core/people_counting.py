@@ -3,6 +3,7 @@
 from bisect import bisect_right
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 import json
 import logging
 import math
@@ -1047,8 +1048,43 @@ def _summarize_people_flow_dedup(
     }
 
 
-def summarize_people_flow(workflow_ids, day_start, end, *, include_dedup=True):
-    """Return hourly flow, gate totals, and matching prior-day and prior-week counts."""
+def _summarize_peak_occupancy(Event, workflow_ids, day_start, end, counts):
+    entries = pw.fn.SUM(pw.Case(None, ((Event.direction == "in", 1),), 0))
+    crossings = Event.select(
+        Event.occurred_at, entries, pw.fn.COUNT(Event.event_id),
+    ).where(
+        Event.workflow.in_(workflow_ids), Event.occurred_at >= day_start, Event.occurred_at < end,
+    ).group_by(Event.occurred_at).order_by(Event.occurred_at).tuples().iterator()
+
+    hour_peaks = {}
+    # Apply crossings with the same timestamp together, before checking for a new peak.
+    for start, rows in groupby(crossings, lambda row: bucket_start_for(row[0])):
+        entered = exited = peak = 0
+        for _, in_count, total in rows:
+            entered += in_count
+            exited += total - in_count
+            peak = max(peak, entered - exited)
+        hour_peaks[start] = (entered, exited, peak)
+
+    net = peak = 0
+    peak_hour = None
+    details_incomplete = False
+    for start in sorted(bucket for bucket in counts if day_start <= bucket < end):
+        entered = counts[start]["in_count"]
+        exited = counts[start]["out_count"]
+        detail_in, detail_out, hour_peak = hour_peaks.get(start, (0, 0, 0))
+        if (detail_in, detail_out) != (entered, exited):
+            details_incomplete = True
+            hour_peak = entered - exited
+        if net + hour_peak > peak:
+            peak = net + hour_peak
+            peak_hour = start
+        net += entered - exited
+    return {"count": peak, "hour_start": peak_hour, "details_incomplete": details_incomplete}
+
+
+def summarize_people_flow(workflow_ids, day_start, end, *, include_dedup=True, include_peak=False):
+    """Return hourly flow, gate totals, comparisons, and optionally the day's occupancy peak."""
     from app.core.database_models import PeopleCrossingEvent as Event
     from app.core.database_models import PeopleCrossingHourly as Hourly
 
@@ -1163,13 +1199,16 @@ def summarize_people_flow(workflow_ids, day_start, end, *, include_dedup=True):
 
     for gate in gates.values():
         del gate["latest"]
-    return {
+    summary = {
         "hours": [{"start": start, **counts[start]} for start in sorted(counts)],
         "gates": [gates[key] for key in sorted(gates)],
         "previous": previous,
         "previous_week": previous_week,
         "dedup": dedup_summary,
     }
+    if include_peak:
+        summary["peak_occupancy"] = _summarize_peak_occupancy(Event, workflow_ids, day_start, end, counts)
+    return summary
 
 
 def summarize_people_flow_trend(workflow_ids, boundaries, end, *, include_unique=False):

@@ -11,6 +11,7 @@ import re
 from uuid import uuid4
 
 from flask import Blueprint, Response, jsonify, make_response, request, send_file, url_for
+from peewee import PostgresqlDatabase
 
 from app.core.database_models import (
     PeopleCrossingDeliveryTask,
@@ -375,8 +376,12 @@ def get_summary():
     if error_response is not None:
         return error_response
     now, day_start, end, workflow_ids = parsed
-    return jsonify({'day_start': day_start, 'end': end, 'updated_at': now.timestamp(),
-                    **summarize_people_flow(workflow_ids, day_start, end)})
+    database = PeopleCrossingEvent._meta.database
+    # Crossing detail and hourly totals must come from the same snapshot.
+    options = {'isolation_level': 'REPEATABLE READ'} if isinstance(database, PostgresqlDatabase) else {}
+    with database.atomic(**options):
+        summary = summarize_people_flow(workflow_ids, day_start, end, include_peak=True)
+    return jsonify({'day_start': day_start, 'end': end, 'updated_at': now.timestamp(), **summary})
 
 
 @people_flow_bp.get('/trend')

@@ -63,6 +63,11 @@ export interface FlowSummary {
   end: number;
   updated_at: number;
   hours: Array<FlowCounts & { start: number }>;
+  peak_occupancy?: {
+    count: number;
+    hour_start: number | null;
+    details_incomplete: boolean;
+  };
   gates: Array<
     FlowCounts & {
       workflow_id: number;
