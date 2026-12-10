@@ -831,19 +831,26 @@ class YoloOutputAdapter:
         has_dense_rows = False
         bbox_format = self.bbox_format
         score_mode = self.score_mode
+        confidence_threshold = float(self.config.get("confidence", 0.6))
 
         if resolved_profile == "dense":
             row_items, has_dense_rows = _collect_row_items_from_dense_outputs(
-                outputs, self.class_count, score_mode, float(self.config.get("confidence", 0.6))
+                outputs, self.class_count, score_mode, confidence_threshold
             )
         elif resolved_profile == "head_decoded":
-            row_items = self._collect_decoded_head_rows(outputs)
+            row_items, has_dense_rows = self._collect_decoded_head_rows(
+                outputs, confidence_threshold=confidence_threshold
+            )
         elif resolved_profile == "head_anchor_based":
-            row_items = self._collect_anchor_based_rows(outputs)
+            row_items, has_dense_rows = self._collect_anchor_based_rows(
+                outputs, confidence_threshold=confidence_threshold
+            )
             bbox_format = "xywh"
             score_mode = "objectness_class"
         elif resolved_profile == "head_dfl":
-            row_items = self._collect_dfl_head_rows(outputs)
+            row_items, has_dense_rows = self._collect_dfl_head_rows(
+                outputs, confidence_threshold=confidence_threshold
+            )
             bbox_format = "xyxy"
             score_mode = "class_only"
         else:
@@ -894,34 +901,111 @@ class YoloOutputAdapter:
 
         return "dense", None
 
-    def _collect_decoded_head_rows(self, outputs: List[Any]) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _logit_pre_filter_threshold(confidence_threshold: Optional[float]) -> Optional[float]:
+        """Return a conservative raw-logit lower bound for sigmoid(x) >= confidence_threshold."""
+        if confidence_threshold is None:
+            return None
+        conf = float(confidence_threshold)
+        if not np.isfinite(conf) or conf <= 0.0:
+            return None
+        if conf >= 1.0:
+            # sigmoid(x) in float32 saturates to 1.0 around x >= 16.0
+            return 15.0
+        return float(np.log(conf / (1.0 - conf))) - 1e-4
+
+    def _collect_decoded_head_rows(
+        self,
+        outputs: List[Any],
+        confidence_threshold: Optional[float] = None,
+    ) -> Tuple[List[Dict[str, Any]], bool]:
         row_items = []
+        matched_any = False
+        conf = float(confidence_threshold) if confidence_threshold is not None else 0.0
         for output_idx, output in enumerate(outputs or []):
             rows = self._normalize_decoded_head(output, output_idx)
             if rows is None or rows.size == 0:
                 continue
-            for row_idx, row in enumerate(rows):
+            matched_any = True
+            rows_f32 = np.asarray(rows, dtype=np.float32)
+            if conf > 0.0:
+                indices = _dense_candidate_indices(rows_f32, self.class_count, self.score_mode, conf)
+            else:
+                indices = range(rows_f32.shape[0])
+            for row_idx in indices:
                 row_items.append({
-                    "row": np.asarray(row, dtype=np.float32).reshape(-1),
+                    "row": rows_f32[row_idx].reshape(-1),
                     "output_index": output_idx,
-                    "row_index": row_idx,
+                    "row_index": int(row_idx),
                     "branch_index": output_idx,
                 })
-        return row_items
+        return row_items, matched_any
 
-    def _collect_anchor_based_rows(self, outputs: List[Any]) -> List[Dict[str, Any]]:
+    def _collect_anchor_based_rows(
+        self,
+        outputs: List[Any],
+        confidence_threshold: Optional[float] = None,
+    ) -> Tuple[List[Dict[str, Any]], bool]:
         row_items = []
+        matched_any = False
+        apply_sigmoid = self._should_apply_sigmoid(default=True)
+        logit_threshold = self._logit_pre_filter_threshold(confidence_threshold) if apply_sigmoid else None
+        raw_prob_threshold = (
+            float(confidence_threshold) - 1e-6
+            if (not apply_sigmoid and confidence_threshold is not None and 0.0 < float(confidence_threshold) <= 1.0)
+            else None
+        )
+
         for output_idx, output in enumerate(outputs or []):
             normalized = self._normalize_anchor_head(output, output_idx)
             if normalized is None:
                 continue
+            matched_any = True
 
             head, stride, branch_anchors = normalized
-            preds = head.astype(np.float32)
-            if self._should_apply_sigmoid(default=True):
-                preds = _sigmoid(preds)
+            head_f32 = head.astype(np.float32, copy=False)
+            anchor_count, grid_h, grid_w, attr_count = head_f32.shape
 
-            anchor_count, grid_h, grid_w, attr_count = preds.shape
+            # Pre-filter cells before sigmoid, meshgrid, and box decoding.
+            # Because sigmoid(obj) * sigmoid(cls) <= min(sigmoid(obj), sigmoid(cls)),
+            # filtering both objectness and max class logit by logit_threshold is exact.
+            mask: Optional[np.ndarray] = None
+            if attr_count >= 5:
+                if logit_threshold is not None:
+                    mask = head_f32[..., 4] >= logit_threshold
+                    if attr_count > 5 and np.any(mask):
+                        mask &= np.max(head_f32[..., 5:], axis=-1) >= logit_threshold
+                elif raw_prob_threshold is not None:
+                    obj_raw = head_f32[..., 4]
+                    if float(np.min(obj_raw)) >= 0.0 and float(np.max(obj_raw)) <= 1.0:
+                        mask = obj_raw >= raw_prob_threshold
+
+            if mask is not None:
+                aa, yy, xx = np.nonzero(mask)
+                if aa.size == 0:
+                    continue
+                sel = head_f32[aa, yy, xx]
+                if apply_sigmoid:
+                    sel = _sigmoid(sel)
+                anchors = np.asarray(branch_anchors, dtype=np.float32)
+                sel_anchors = anchors[aa]
+                decoded = np.empty_like(sel)
+                decoded[:, 0] = (sel[:, 0] * 2.0 - 0.5 + xx.astype(np.float32)) * stride
+                decoded[:, 1] = (sel[:, 1] * 2.0 - 0.5 + yy.astype(np.float32)) * stride
+                decoded[:, 2] = (sel[:, 2] * 2.0) ** 2 * sel_anchors[:, 0]
+                decoded[:, 3] = (sel[:, 3] * 2.0) ** 2 * sel_anchors[:, 1]
+                decoded[:, 4:] = sel[:, 4:]
+                flat_indices = (aa * grid_h + yy) * grid_w + xx
+                for idx in range(decoded.shape[0]):
+                    row_items.append({
+                        "row": decoded[idx],
+                        "output_index": output_idx,
+                        "row_index": int(flat_indices[idx]),
+                        "branch_index": output_idx,
+                    })
+                continue
+
+            preds = _sigmoid(head_f32) if apply_sigmoid else head_f32
             grid_y, grid_x = np.meshgrid(
                 np.arange(grid_h, dtype=np.float32),
                 np.arange(grid_w, dtype=np.float32),
@@ -947,15 +1031,28 @@ class YoloOutputAdapter:
                     "branch_index": output_idx,
                 })
 
-        if not row_items:
+        if not matched_any:
             warning = (
                 "anchor-based 后处理未能匹配输出 shape，请检查 model_postprocess 中的 anchors/strides/layout。"
             )
             self._warn_once(warning)
-        return row_items
+        return row_items, matched_any
 
-    def _collect_dfl_head_rows(self, outputs: List[Any]) -> List[Dict[str, Any]]:
+    def _collect_dfl_head_rows(
+        self,
+        outputs: List[Any],
+        confidence_threshold: Optional[float] = None,
+    ) -> Tuple[List[Dict[str, Any]], bool]:
         row_items = []
+        matched_any = False
+        apply_sigmoid = self._should_apply_sigmoid(default=True)
+        logit_threshold = self._logit_pre_filter_threshold(confidence_threshold) if apply_sigmoid else None
+        raw_prob_threshold = (
+            float(confidence_threshold) - 1e-6
+            if (not apply_sigmoid and confidence_threshold is not None and 0.0 < float(confidence_threshold) <= 1.0)
+            else None
+        )
+
         for group in self._group_spatial_outputs(outputs):
             box_item = self._select_dfl_box_item(group)
             cls_item = self._select_dfl_class_item(group, box_item)
@@ -969,60 +1066,112 @@ class YoloOutputAdapter:
             if reg_max <= 1 or box_cf.shape[0] != reg_max * 4:
                 continue
 
-            stride = self._resolve_spatial_stride(box_cf.shape[1], box_cf.shape[2], box_item["output_index"])
+            grid_h, grid_w = int(box_cf.shape[1]), int(box_cf.shape[2])
+            stride = self._resolve_spatial_stride(grid_h, grid_w, box_item["output_index"])
             if stride <= 0:
                 continue
+            matched_any = True
 
-            box_logits = box_cf.astype(np.float32, copy=False).reshape(4, reg_max, box_cf.shape[1], box_cf.shape[2])
+            cls_f32 = cls_cf.astype(np.float32, copy=False)
+            obj_f32 = obj_item["channels_first"].astype(np.float32, copy=False) if obj_item is not None else None
+
+            # Pre-filter spatial cells in logit/score space BEFORE running DFL softmax or meshgrid.
+            mask: Optional[np.ndarray] = None
+            if logit_threshold is not None:
+                mask = np.max(cls_f32, axis=0) >= logit_threshold
+                if obj_f32 is not None and np.any(mask):
+                    mask &= obj_f32[0] >= logit_threshold
+            elif raw_prob_threshold is not None and obj_f32 is None:
+                if float(np.min(cls_f32)) >= 0.0 and float(np.max(cls_f32)) <= 1.0:
+                    mask = np.max(cls_f32, axis=0) >= raw_prob_threshold
+
+            bins = np.arange(reg_max, dtype=np.float32)
+            out_idx = int(box_item["output_index"])
+
+            if mask is not None:
+                ys, xs = np.nonzero(mask)
+                if ys.size == 0:
+                    continue
+                # Gather only K surviving spatial cells: (4*reg_max, K) -> (K, 4, reg_max)
+                box_sel = box_cf[:, ys, xs].astype(np.float32, copy=False).reshape(4, reg_max, -1)
+                box_logits = np.transpose(box_sel, (2, 0, 1))
+                box_logits = box_logits - np.max(box_logits, axis=-1, keepdims=True)
+                box_probs = np.exp(box_logits)
+                box_probs = box_probs / np.clip(np.sum(box_probs, axis=-1, keepdims=True), 1e-9, None)
+                distances = np.sum(box_probs * bins, axis=-1) * stride  # (K, 4)
+
+                cls_sel = cls_f32[:, ys, xs]  # (C, K)
+                if apply_sigmoid:
+                    cls_sel = _sigmoid(cls_sel)
+                if obj_f32 is not None:
+                    obj_sel = obj_f32[:, ys, xs]
+                    if apply_sigmoid:
+                        obj_sel = _sigmoid(obj_sel)
+                    cls_sel = cls_sel * obj_sel
+                cls_sel = np.ascontiguousarray(cls_sel.T, dtype=np.float32)  # (K, C)
+
+                center_x = (xs.astype(np.float32) + 0.5) * stride
+                center_y = (ys.astype(np.float32) + 0.5) * stride
+                k = ys.size
+                rows_mat = np.empty((k, 4 + cls_sel.shape[1]), dtype=np.float32)
+                rows_mat[:, 0] = center_x - distances[:, 0]
+                rows_mat[:, 1] = center_y - distances[:, 1]
+                rows_mat[:, 2] = center_x + distances[:, 2]
+                rows_mat[:, 3] = center_y + distances[:, 3]
+                rows_mat[:, 4:] = cls_sel
+
+                flat_indices = ys * grid_w + xs
+                for idx in range(k):
+                    row_items.append({
+                        "row": rows_mat[idx],
+                        "output_index": out_idx,
+                        "row_index": int(flat_indices[idx]),
+                        "branch_index": out_idx,
+                    })
+                continue
+
+            box_logits = box_cf.astype(np.float32, copy=False).reshape(4, reg_max, grid_h, grid_w)
             box_logits = np.transpose(box_logits, (2, 3, 0, 1))
             box_logits = box_logits - np.max(box_logits, axis=-1, keepdims=True)
             box_probs = np.exp(box_logits)
-            box_probs_sum = np.sum(box_probs, axis=-1, keepdims=True)
-            box_probs = box_probs / np.clip(box_probs_sum, 1e-9, None)
-            bins = np.arange(reg_max, dtype=np.float32)
+            box_probs = box_probs / np.clip(np.sum(box_probs, axis=-1, keepdims=True), 1e-9, None)
             distances = np.sum(box_probs * bins, axis=-1) * stride
 
-            cls_scores = cls_cf.astype(np.float32, copy=False)
-            if self._should_apply_sigmoid(default=True):
-                cls_scores = _sigmoid(cls_scores)
+            cls_scores = _sigmoid(cls_f32) if apply_sigmoid else cls_f32
             cls_scores = np.transpose(cls_scores, (1, 2, 0))
-
-            if obj_item is not None:
-                objectness = obj_item["channels_first"].astype(np.float32, copy=False)
-                if self._should_apply_sigmoid(default=True):
-                    objectness = _sigmoid(objectness)
-                objectness = np.transpose(objectness, (1, 2, 0))
-                cls_scores = cls_scores * objectness
+            if obj_f32 is not None:
+                objectness = _sigmoid(obj_f32) if apply_sigmoid else obj_f32
+                cls_scores = cls_scores * np.transpose(objectness, (1, 2, 0))
 
             grid_y, grid_x = np.meshgrid(
-                np.arange(box_cf.shape[1], dtype=np.float32),
-                np.arange(box_cf.shape[2], dtype=np.float32),
+                np.arange(grid_h, dtype=np.float32),
+                np.arange(grid_w, dtype=np.float32),
                 indexing="ij",
             )
             center_x = (grid_x + 0.5) * stride
             center_y = (grid_y + 0.5) * stride
 
-            boxes = np.empty((box_cf.shape[1], box_cf.shape[2], 4), dtype=np.float32)
-            boxes[..., 0] = center_x - distances[..., 0]
-            boxes[..., 1] = center_y - distances[..., 1]
-            boxes[..., 2] = center_x + distances[..., 2]
-            boxes[..., 3] = center_y + distances[..., 3]
+            rows_mat = np.empty((grid_h * grid_w, 4 + cls_scores.shape[-1]), dtype=np.float32)
+            rows_mat[:, 0] = (center_x - distances[..., 0]).reshape(-1)
+            rows_mat[:, 1] = (center_y - distances[..., 1]).reshape(-1)
+            rows_mat[:, 2] = (center_x + distances[..., 2]).reshape(-1)
+            rows_mat[:, 3] = (center_y + distances[..., 3]).reshape(-1)
+            rows_mat[:, 4:] = cls_scores.reshape(-1, cls_scores.shape[-1])
 
-            for row_idx, (box, cls_score) in enumerate(zip(boxes.reshape(-1, 4), cls_scores.reshape(-1, cls_scores.shape[-1]))):
-                row = np.concatenate([box, cls_score], axis=0)
+            for row_idx in range(rows_mat.shape[0]):
                 row_items.append({
-                    "row": row.astype(np.float32, copy=False),
-                    "output_index": int(box_item["output_index"]),
-                    "row_index": int(row_idx),
-                    "branch_index": int(box_item["output_index"]),
+                    "row": rows_mat[row_idx],
+                    "output_index": out_idx,
+                    "row_index": row_idx,
+                    "branch_index": out_idx,
                 })
 
-        if not row_items:
+        if not matched_any:
             warning = (
                 "DFL/head-split 后处理未能匹配输出 shape，请检查 model_postprocess 中的 reg_max/strides/layout。"
             )
             self._warn_once(warning)
-        return row_items
+        return row_items, matched_any
 
     def _normalize_decoded_head(
         self,
@@ -1150,8 +1299,8 @@ class YoloOutputAdapter:
         return list(groups.values())
 
     def _resolve_reg_max(self, channel_count: int) -> int:
-        if self.reg_max > 1 and channel_count == self.reg_max * 4:
-            return self.reg_max
+        if self.reg_max > 1:
+            return self.reg_max if channel_count == self.reg_max * 4 else 0
         if channel_count % 4 == 0:
             inferred = channel_count // 4
             if inferred > 1:
@@ -1163,11 +1312,13 @@ class YoloOutputAdapter:
         for item in group:
             reg_max = self._resolve_reg_max(item["channel_count"])
             if reg_max > 1:
-                candidates.append((reg_max, item))
+                is_exact_reg = 1 if (self.reg_max > 1 and reg_max == self.reg_max) else 0
+                is_not_cls = 1 if (self.class_count <= 0 or item["channel_count"] != self.class_count) else 0
+                candidates.append((is_exact_reg, is_not_cls, reg_max, item))
         if not candidates:
             return None
-        candidates.sort(key=lambda pair: pair[0], reverse=True)
-        return candidates[0][1]
+        candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2]), reverse=True)
+        return candidates[0][3]
 
     def _select_dfl_class_item(
         self,
@@ -1720,33 +1871,57 @@ def merge_sahi_detections(
     """Apply class-aware greedy suppression across overlapping slices."""
     detections = list(detections or [])
     details = list(details or [])
-    candidate_indices = [
-        index for index, item in enumerate(detections)
-        if _sahi_item_box(item) is not None
-    ]
-    candidate_indices.sort(
-        key=lambda index: float(detections[index].get("confidence", 0.0) or 0.0),
-        reverse=True,
-    )
+    # Pre-extract boxes, scores, and classes once per detection and partition by class.
+    by_class: Dict[Any, List[Tuple[int, Tuple[float, float, float, float], float]]] = {}
+    for index, item in enumerate(detections):
+        box = _sahi_item_box(item)
+        if box is None:
+            continue
+        score = float(item.get("confidence", 0.0) or 0.0)
+        by_class.setdefault(_sahi_class_key(item), []).append((index, box, score))
 
-    kept_indices: List[int] = []
-    for candidate_index in candidate_indices:
-        candidate = detections[candidate_index]
-        candidate_box = _sahi_item_box(candidate)
-        candidate_class = _sahi_class_key(candidate)
-        duplicate = False
-        for kept_index in kept_indices:
-            kept = detections[kept_index]
-            if _sahi_class_key(kept) != candidate_class:
+    kept_entries: List[Tuple[float, int]] = []
+    use_ios = match_metric == "ios"
+    for entries in by_class.values():
+        entries.sort(key=lambda entry: entry[2], reverse=True)
+        n = len(entries)
+        if n == 1:
+            kept_entries.append((entries[0][2], entries[0][0]))
+            continue
+        boxes = np.array([e[1] for e in entries], dtype=np.float64)
+        x1 = boxes[:, 0]
+        y1 = boxes[:, 1]
+        x2 = boxes[:, 2]
+        y2 = boxes[:, 3]
+        areas = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
+        suppressed = np.zeros(n, dtype=np.bool_)
+        for i in range(n):
+            if suppressed[i]:
                 continue
-            kept_box = _sahi_item_box(kept)
-            match_score = _sahi_match_score(candidate_box, kept_box, match_metric)
-            if match_score > 0.0 and match_score >= match_threshold:
-                duplicate = True
+            kept_entries.append((entries[i][2], entries[i][0]))
+            if i + 1 >= n:
                 break
-        if not duplicate:
-            kept_indices.append(candidate_index)
+            rem = np.flatnonzero(~suppressed[i + 1 :]) + (i + 1)
+            if rem.size == 0:
+                break
+            ix1 = np.maximum(x1[i], x1[rem])
+            iy1 = np.maximum(y1[i], y1[rem])
+            ix2 = np.minimum(x2[i], x2[rem])
+            iy2 = np.minimum(y2[i], y2[rem])
+            inter = np.maximum(0.0, ix2 - ix1) * np.maximum(0.0, iy2 - iy1)
+            if use_ios:
+                denom = np.minimum(areas[i], areas[rem])
+            else:
+                denom = areas[i] + areas[rem] - inter
+            valid = denom > 0.0
+            scores = np.zeros_like(inter)
+            scores[valid] = inter[valid] / denom[valid]
+            dup = (scores > 0.0) & (scores >= match_threshold)
+            if np.any(dup):
+                suppressed[rem[dup]] = True
 
+    kept_entries.sort(key=lambda pair: (-pair[0], pair[1]))
+    kept_indices = [index for _, index in kept_entries]
     merged_detections = [detections[index] for index in kept_indices]
     merged_details = [details[index] for index in kept_indices if index < len(details)]
     return merged_detections, merged_details

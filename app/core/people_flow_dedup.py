@@ -451,11 +451,14 @@ class DailyVisitorIndex:
     def _compute_candidate_scores(
         self,
         query: np.ndarray,
+        min_score: float = 0.2,
     ) -> List[Tuple[str, float, float, float]]:
         """Return [(visitor_id, combined_score, max_proto_sim, ema_sim), ...] sorted descending."""
         if self._size == 0 or not self._visitors:
             return []
-        sims = self._matrix[:self._size] @ query
+        if query.size != self.dimension:
+            return []
+        sims = np.clip(self._matrix[:self._size] @ query, -1.0, 1.0)
         num_visitors = len(self._index_to_visitor_id)
         ema_scores = np.full(num_visitors, -2.0, dtype=np.float32)
         proto_scores = np.full(num_visitors, -2.0, dtype=np.float32)
@@ -472,22 +475,24 @@ class DailyVisitorIndex:
         # Fall back to EMA if a visitor has no separate prototype rows.
         proto_effective = np.where(proto_scores > -1.5, proto_scores, ema_scores)
         ema_effective = np.where(ema_scores > -1.5, ema_scores, proto_effective)
-        combined = 0.65 * proto_effective + 0.35 * ema_effective
+        combined = np.clip(0.65 * proto_effective + 0.35 * ema_effective, -1.0, 1.0)
 
-        # Only consider plausible candidates above floor to avoid sorting 10k zeros.
-        order = np.argsort(combined)[::-1]
-        results: List[Tuple[str, float, float, float]] = []
-        for idx in order:
-            score = float(combined[idx])
-            if score < 0.2:
-                break
-            results.append((
-                self._index_to_visitor_id[int(idx)],
-                score,
+        # Pre-filter candidates above floor BEFORE sorting so we never sort 10k+ non-matches.
+        cand_indices = np.flatnonzero(combined >= float(min_score))
+        if cand_indices.size == 0:
+            return []
+        if cand_indices.size > 1:
+            cand_indices = cand_indices[np.argsort(combined[cand_indices])[::-1]]
+
+        return [
+            (
+                self._index_to_visitor_id[idx],
+                float(combined[idx]),
                 float(proto_effective[idx]),
                 float(ema_effective[idx]),
-            ))
-        return results
+            )
+            for idx in cand_indices.tolist()
+        ]
 
     def assign(
         self,
@@ -533,7 +538,8 @@ class DailyVisitorIndex:
         query = query / norm
 
         # Stage 3 & 4: Multi-prototype exact cosine search with camera-aware thresholds
-        candidates = self._compute_candidate_scores(query)
+        min_thresh = min(float(config.same_camera_threshold), float(config.cross_camera_threshold))
+        candidates = self._compute_candidate_scores(query, min_score=min_thresh)
         passing: List[Tuple[VisitorEntry, float, float, float]] = []
         for vid, score, max_proto, _ema_sim in candidates:
             entry = self._visitors[vid]
@@ -579,7 +585,11 @@ class DailyVisitorIndex:
                     len(best_entry.prototype_slots) < MAX_PROTOTYPES_PER_VISITOR
                     and best_max_proto < PROTOTYPE_DIVERSITY_MAX_SIM
                 ):
-                    next_slot = len(best_entry.prototype_slots) + 1
+                    next_slot = next(
+                        slot
+                        for slot in range(1, MAX_PROTOTYPES_PER_VISITOR + 2)
+                        if slot not in best_entry.prototype_slots
+                    )
                     best_entry.prototype_slots[next_slot] = query
                     self._upsert_matrix_row(best_entry.visitor_id, next_slot, query)
                     updated_slots[next_slot] = query

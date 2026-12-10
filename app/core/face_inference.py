@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import cv2
@@ -209,8 +210,23 @@ def _scrfd_matrix(value: np.ndarray, columns: int, label: str) -> np.ndarray:
     raise FaceInferenceError(f'SCRFD {label}输出应为 N×{columns}')
 
 
+@lru_cache(maxsize=64)
+def _scrfd_anchor_centers(height: int, width: int, stride: int, anchors: int) -> np.ndarray:
+    centers = np.stack(
+        np.mgrid[:height, :width][::-1], axis=-1,
+    ).astype(np.float32)
+    centers = (centers * float(stride)).reshape(-1, 2)
+    if anchors > 1:
+        centers = np.repeat(centers, anchors, axis=0)
+    centers.setflags(write=False)
+    return centers
+
+
 def _decode_scrfd_outputs(
-    arrays: Sequence[np.ndarray], input_width: int, input_height: int,
+    arrays: Sequence[np.ndarray],
+    input_width: int,
+    input_height: int,
+    confidence: Optional[float] = None,
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     output_count = len(arrays)
     if output_count == 9:
@@ -228,35 +244,45 @@ def _decode_scrfd_outputs(
     decoded_boxes = []
     decoded_scores = []
     decoded_landmarks = []
+    conf_thresh = float(confidence) if confidence is not None else None
     for index, stride in enumerate(strides):
         scores = np.asarray(arrays[index])
         if scores.ndim > 1 and scores.shape[-1] > 1:
             scores = scores.reshape(-1, scores.shape[-1])[:, -1]
         else:
             scores = _scrfd_matrix(scores, 1, '分数').reshape(-1)
-        boxes = _scrfd_matrix(
+        raw_boxes = _scrfd_matrix(
             arrays[index + feature_map_count], 4, '边框',
-        ) * float(stride)
-        landmarks = _scrfd_matrix(
+        )
+        raw_landmarks = _scrfd_matrix(
             arrays[index + feature_map_count * 2], 10, '关键点',
-        ) * float(stride)
+        )
         height = input_height // stride
         width = input_width // stride
         expected = height * width * anchors
         if not (
             len(scores) == expected
-            and len(boxes) == expected
-            and len(landmarks) == expected
+            and len(raw_boxes) == expected
+            and len(raw_landmarks) == expected
         ):
             raise FaceInferenceError(
                 f'SCRFD stride={stride} 输出数量与 {input_width}x{input_height} 输入不匹配'
             )
-        centers = np.stack(
-            np.mgrid[:height, :width][::-1], axis=-1,
-        ).astype(np.float32)
-        centers = (centers * float(stride)).reshape(-1, 2)
-        if anchors > 1:
-            centers = np.repeat(centers, anchors, axis=0)
+
+        if conf_thresh is not None:
+            sel = np.flatnonzero(np.isfinite(scores) & (scores >= conf_thresh))
+            if sel.size == 0:
+                continue
+            centers = _scrfd_anchor_centers(height, width, stride, anchors)[sel]
+            boxes = raw_boxes[sel] * float(stride)
+            landmarks = raw_landmarks[sel] * float(stride)
+            sel_scores = scores[sel].astype(np.float32, copy=False)
+        else:
+            centers = _scrfd_anchor_centers(height, width, stride, anchors)
+            boxes = raw_boxes * float(stride)
+            landmarks = raw_landmarks * float(stride)
+            sel_scores = scores.astype(np.float32, copy=False)
+
         level_boxes = np.stack((
             centers[:, 0] - boxes[:, 0],
             centers[:, 1] - boxes[:, 1],
@@ -267,8 +293,14 @@ def _decode_scrfd_outputs(
         level_landmarks[:, 0::2] = centers[:, 0:1] + landmarks[:, 0::2]
         level_landmarks[:, 1::2] = centers[:, 1:2] + landmarks[:, 1::2]
         decoded_boxes.append(level_boxes)
-        decoded_scores.append(scores.astype(np.float32, copy=False))
+        decoded_scores.append(sel_scores)
         decoded_landmarks.append(level_landmarks)
+    if not decoded_boxes:
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0, 10), dtype=np.float32),
+        )
     return (
         np.concatenate(decoded_boxes, axis=0),
         np.concatenate(decoded_scores, axis=0),
@@ -937,7 +969,7 @@ class FaceDetector:
     def detect(self, frame_rgb: np.ndarray, confidence: float = 0.6, nms_iou: float = 0.4):
         tensor, scale, pad_x, pad_y = self._tensor(frame_rgb)
         outputs = self.runner.infer(tensor)
-        boxes, scores, landmarks = self._parse_outputs(outputs)
+        boxes, scores, landmarks = self._parse_outputs(outputs, confidence=confidence)
         scores = scores.reshape(-1)
         boxes = boxes.reshape(-1, 4)
         landmarks = landmarks.reshape(-1, 5, 2)
@@ -967,7 +999,7 @@ class FaceDetector:
             for index in keep
         ]
 
-    def _parse_outputs(self, outputs: Sequence[np.ndarray]):
+    def _parse_outputs(self, outputs: Sequence[np.ndarray], confidence: Optional[float] = None):
         output_format = str(self.metadata.get('output_format') or 'auto').lower()
         arrays = []
         for value in outputs:
@@ -989,7 +1021,7 @@ class FaceDetector:
         if output_format in {'scrfd', 'auto'}:
             try:
                 return _decode_scrfd_outputs(
-                    arrays, self.input_width, self.input_height,
+                    arrays, self.input_width, self.input_height, confidence=confidence,
                 )
             except FaceInferenceError:
                 if output_format == 'scrfd':

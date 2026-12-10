@@ -1,5 +1,6 @@
 """有状态的数值窗口变化检测。"""
 
+import math
 from collections import deque
 from dataclasses import dataclass, field
 from statistics import median
@@ -54,6 +55,8 @@ class NumericWindowDetector:
         relative_threshold = max(0.0, float(relative_threshold))
         absolute_threshold = max(0.0, float(absolute_threshold))
         value = float(value)
+        if not math.isfinite(value):
+            raise ValueError(f"NumericWindowDetector requires a finite value, got {value!r}")
         signature = (
             window_size,
             direction,

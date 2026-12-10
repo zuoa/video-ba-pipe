@@ -22,12 +22,14 @@ from app.user_scripts.common.tracker import (
     ParsedDetection,
     Track,
     append_history,
+    assign_cost_matrix,
     box_iou,
     box_normalized_distance,
     confirmed_tracks,
     mark_missed,
     new_track,
     normalize_label_filter,
+    pairwise_iou,
     parse_detections,
     resolve_timestamp,
 )
@@ -69,46 +71,17 @@ def _feature(det: ParsedDetection) -> Optional[np.ndarray]:
 
 
 def _assign_cost(cost: np.ndarray, invalid_cost: float = 1e5):
-    rows, cols = cost.shape
-    if rows == 0 or cols == 0:
-        return [], list(range(rows)), list(range(cols))
-    matches: List[Tuple[int, int]] = []
-    unmatched_rows, unmatched_cols = set(range(rows)), set(range(cols))
-    solver = tracker_common._linear_sum_assignment
-    if solver is not None:
-        assigned_rows, assigned_cols = solver(cost)
-        for row, col in zip(assigned_rows.tolist(), assigned_cols.tolist()):
-            if float(cost[row, col]) < invalid_cost:
-                matches.append((int(row), int(col)))
-                unmatched_rows.discard(int(row))
-                unmatched_cols.discard(int(col))
-    else:
-        candidates = sorted(
-            (float(cost[row, col]), row, col)
-            for row in range(rows) for col in range(cols)
-            if float(cost[row, col]) < invalid_cost
-        )
-        for _, row, col in candidates:
-            if row in unmatched_rows and col in unmatched_cols:
-                matches.append((row, col))
-                unmatched_rows.remove(row)
-                unmatched_cols.remove(col)
-    return matches, sorted(unmatched_rows), sorted(unmatched_cols)
+    return assign_cost_matrix(cost, invalid_cost=invalid_cost)
 
 
 def _peer_max_ious(detections: Sequence[ParsedDetection]) -> List[float]:
     count = len(detections)
     if count <= 1:
         return [0.0] * count
-    max_ious = [0.0] * count
-    for i in range(count):
-        for j in range(i + 1, count):
-            overlap = box_iou(detections[i].box, detections[j].box)
-            if overlap > max_ious[i]:
-                max_ious[i] = overlap
-            if overlap > max_ious[j]:
-                max_ious[j] = overlap
-    return max_ious
+    boxes = [det.box for det in detections]
+    iou_mat = pairwise_iou(boxes, boxes)
+    np.fill_diagonal(iou_mat, 0.0)
+    return iou_mat.max(axis=1).tolist()
 
 
 def _aspect_ratio_ok(box: Sequence[float]) -> bool:
@@ -334,11 +307,85 @@ class BoTSortReIdTracker(BaseTracker):
     ) -> Tuple[Optional[float], Optional[float]]:
         if appearance is None or feature is None or appearance.ema.shape != feature.shape:
             return None, None
-        ema_sim = float(np.dot(appearance.ema, feature))
-        gallery_max = max((float(np.dot(item, feature)) for item in appearance.gallery), default=ema_sim)
+        ema_sim = max(-1.0, min(1.0, float(np.dot(appearance.ema, feature))))
+        gallery_max = max(
+            (max(-1.0, min(1.0, float(np.dot(item, feature)))) for item in appearance.gallery),
+            default=ema_sim,
+        )
         if mode == 'lost':
             return 0.4 * ema_sim + 0.6 * gallery_max, ema_sim
         return max(ema_sim, gallery_max), ema_sim
+
+    @staticmethod
+    def _batch_appearance_similarity(
+        appearances: Sequence[Optional[TrackAppearance]],
+        det_features: Sequence[Optional[np.ndarray]],
+        *,
+        mode: str = 'active',
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Compute (sim_matrix, ema_matrix) of shape (R, C) via a single BLAS GEMM.
+
+        Entries where either appearance or detection feature is missing / mismatched are NaN.
+        """
+        num_rows = len(appearances)
+        num_cols = len(det_features)
+        sim_mat = np.full((num_rows, num_cols), np.nan, dtype=np.float64)
+        ema_mat = np.full((num_rows, num_cols), np.nan, dtype=np.float64)
+        if num_rows == 0 or num_cols == 0:
+            return sim_mat, ema_mat
+
+        # Group detection features by shape (typically a single embedding dim, e.g. (512,)).
+        det_by_shape: Dict[Tuple[int, ...], List[int]] = {}
+        for col, feat in enumerate(det_features):
+            if feat is not None:
+                det_by_shape.setdefault(feat.shape, []).append(col)
+        if not det_by_shape:
+            return sim_mat, ema_mat
+
+        for shape, cols in det_by_shape.items():
+            ema_rows: List[int] = []
+            ema_vecs: List[np.ndarray] = []
+            gal_row_idx: List[int] = []
+            gal_vecs: List[np.ndarray] = []
+            for row, app in enumerate(appearances):
+                if app is None or app.ema.shape != shape:
+                    continue
+                ema_rows.append(row)
+                ema_vecs.append(app.ema)
+                for item in app.gallery:
+                    if item.shape == shape:
+                        gal_row_idx.append(row)
+                        gal_vecs.append(item)
+            if not ema_rows:
+                continue
+
+            det_mat = np.stack([det_features[c] for c in cols], axis=0).astype(np.float32, copy=False)
+            ema_mat_f32 = np.stack(ema_vecs, axis=0).astype(np.float32, copy=False)
+            ema_sims = np.clip(ema_mat_f32 @ det_mat.T, -1.0, 1.0).astype(np.float64, copy=False)
+
+            row_arr = np.asarray(ema_rows, dtype=np.intp)
+            col_arr = np.asarray(cols, dtype=np.intp)
+            ema_mat[np.ix_(row_arr, col_arr)] = ema_sims
+
+            if gal_vecs:
+                gal_mat_f32 = np.stack(gal_vecs, axis=0).astype(np.float32, copy=False)
+                gal_sims = np.clip(gal_mat_f32 @ det_mat.T, -1.0, 1.0).astype(np.float64, copy=False)
+                row_to_local = {r: idx for idx, r in enumerate(ema_rows)}
+                local_gal_idx = np.asarray([row_to_local[r] for r in gal_row_idx], dtype=np.intp)
+                gal_max = np.full_like(ema_sims, -np.inf)
+                np.maximum.at(gal_max, local_gal_idx, gal_sims)
+                has_gal = np.isfinite(gal_max)
+                gal_effective = np.where(has_gal, gal_max, ema_sims)
+            else:
+                gal_effective = ema_sims
+
+            if mode == 'lost':
+                combined = 0.4 * ema_sims + 0.6 * gal_effective
+            else:
+                combined = np.maximum(ema_sims, gal_effective)
+            sim_mat[np.ix_(row_arr, col_arr)] = combined
+
+        return sim_mat, ema_mat
 
     @staticmethod
     def _annotate(track: Track, status: str, method: str, score: Optional[float] = None, **extra):
@@ -416,18 +463,29 @@ class BoTSortReIdTracker(BaseTracker):
         timestamp: float,
         metrics: Dict[str, Any],
     ):
+        if not tracks or not detections:
+            return list(range(len(tracks))), list(range(len(detections)))
         invalid = 1e5
-        cost = np.full((len(tracks), len(detections)), invalid, dtype=np.float64)
+        num_tracks = len(tracks)
+        num_dets = len(detections)
+        cost = np.full((num_tracks, num_dets), invalid, dtype=np.float64)
+        pred_boxes = [self._predicted_box(track) for track in tracks]
+        det_boxes = [det.box for det in detections]
+        iou_mat = pairwise_iou(pred_boxes, det_boxes)
+        appearances = [self._appearances.get(track.track_id) for track in tracks]
+        sim_mat, _ = self._batch_appearance_similarity(appearances, det_features, mode='active')
+
         sim_cache: Dict[Tuple[int, int], float] = {}
         min_iou = max(self.proximity_threshold, 1.0 - self.match_thresh)
         for row, track in enumerate(tracks):
-            appearance = self._appearances.get(track.track_id)
-            pred_box = self._predicted_box(track)
+            t_label = track.label
+            pred_box = pred_boxes[row]
             for col, det in enumerate(detections):
-                if track.label != det.label:
+                if t_label != det.label:
                     continue
-                iou = box_iou(pred_box, det.box)
-                similarity, _ = self._appearance_similarity(appearance, det_features[col], mode='active')
+                iou = float(iou_mat[row, col])
+                sim_val = sim_mat[row, col]
+                similarity = None if math.isnan(sim_val) else float(sim_val)
                 if similarity is not None:
                     sim_cache[(row, col)] = similarity
                 if iou >= min_iou:
@@ -438,7 +496,7 @@ class BoTSortReIdTracker(BaseTracker):
                     if similarity is None:
                         cost[row, col] = iou_dist
                     else:
-                        emb_dist = 1.0 - similarity
+                        emb_dist = max(0.0, 1.0 - similarity)
                         emb_dist_gated = 0.5 * emb_dist if similarity >= self.appearance_threshold else 1.0
                         cost[row, col] = min(iou_dist, emb_dist_gated)
                 elif self.max_center_dist_ratio > 0.0:
@@ -451,7 +509,7 @@ class BoTSortReIdTracker(BaseTracker):
                     if similarity is None:
                         cost[row, col] = 1.0 + dist_cost
                     else:
-                        cost[row, col] = 1.0 + 0.5 * dist_cost + 0.5 * (1.0 - similarity)
+                        cost[row, col] = 1.0 + 0.5 * dist_cost + 0.5 * max(0.0, 1.0 - similarity)
 
         matches, unmatched_tracks, unmatched_dets = _assign_cost(cost)
         for track_idx, det_idx in matches:
@@ -480,16 +538,18 @@ class BoTSortReIdTracker(BaseTracker):
         timestamp: float,
         metrics: Dict[str, Any],
     ):
+        if not tracks or not detections:
+            return list(range(len(tracks))), list(range(len(detections)))
         invalid = 1e5
+        pred_boxes = [self._predicted_box(track) for track in tracks]
+        det_boxes = [det.box for det in detections]
+        iou_mat = pairwise_iou(pred_boxes, det_boxes)
         cost = np.full((len(tracks), len(detections)), invalid, dtype=np.float64)
         for row, track in enumerate(tracks):
-            pred_box = self._predicted_box(track)
+            t_label = track.label
             for col, det in enumerate(detections):
-                if track.label != det.label:
-                    continue
-                iou = box_iou(pred_box, det.box)
-                if iou >= 0.5:
-                    cost[row, col] = 1.0 - iou
+                if t_label == det.label and iou_mat[row, col] >= 0.5:
+                    cost[row, col] = 1.0 - float(iou_mat[row, col])
         matches, unmatched_tracks, unmatched_dets = _assign_cost(cost)
         for track_idx, det_idx in matches:
             metrics['low_score_matches'] += 1
@@ -513,20 +573,28 @@ class BoTSortReIdTracker(BaseTracker):
         timestamp: float,
         metrics: Dict[str, Any],
     ):
+        if not tracks or not detections:
+            return list(range(len(tracks))), list(range(len(detections)))
         invalid = 1e5
+        pred_boxes = [self._predicted_box(track) for track in tracks]
+        det_boxes = [det.box for det in detections]
+        iou_mat = pairwise_iou(pred_boxes, det_boxes)
+        appearances = [self._appearances.get(track.track_id) for track in tracks]
+        sim_mat, _ = self._batch_appearance_similarity(appearances, det_features, mode='active')
+
         cost = np.full((len(tracks), len(detections)), invalid, dtype=np.float64)
         sim_cache: Dict[Tuple[int, int], float] = {}
         for row, track in enumerate(tracks):
-            appearance = self._appearances.get(track.track_id)
-            pred_box = self._predicted_box(track)
+            t_label = track.label
             for col, det in enumerate(detections):
-                if track.label != det.label:
+                if t_label != det.label:
                     continue
-                iou = box_iou(pred_box, det.box)
+                iou = float(iou_mat[row, col])
                 if iou < 0.3:
                     continue
-                similarity, _ = self._appearance_similarity(appearance, det_features[col], mode='active')
-                if similarity is not None:
+                sim_val = sim_mat[row, col]
+                if not math.isnan(sim_val):
+                    similarity = float(sim_val)
                     if similarity < self.appearance_reject_threshold:
                         metrics['rejected_overlaps'] += 1
                         continue
@@ -587,47 +655,114 @@ class BoTSortReIdTracker(BaseTracker):
         cost = np.full((num_rows, len(detections)), invalid, dtype=np.float64)
         match_kind: Dict[Tuple[int, int], Tuple[str, Optional[float]]] = {}
 
-        for row, track in enumerate(candidate_tracks):
-            appearance = self._appearances.get(track.track_id)
-            pred_box = self._predicted_box(track)
-            for col, det in enumerate(detections):
-                if track.label != det.label:
-                    continue
-                feat = det_features[col]
-                similarity, ema_sim = self._appearance_similarity(appearance, feat, mode='active')
-                if (
-                    similarity is not None
-                    and similarity >= self.appearance_threshold
-                    and (track.misses < 3 or (ema_sim is not None and ema_sim >= self.appearance_reject_threshold))
-                    and (track.misses > 0 or self._recovery_is_continuous(track, det.box))
-                ):
-                    # Slight tie-break preference over lost gallery when similarity is identical.
-                    cost[row, col] = max(0.0, (1.0 - similarity) - 1e-4)
-                    match_kind[(row, col)] = ('occlusion_recovery', similarity)
-                    continue
-                if track.misses > 0:
-                    iou = box_iou(pred_box, det.box)
-                    if iou >= min_iou:
-                        if similarity is not None and similarity < self.appearance_reject_threshold:
-                            metrics['rejected_overlaps'] += 1
-                            continue
-                        cost[row, col] = 1.0 + (1.0 - iou)
-                        match_kind[(row, col)] = ('motion_recovery', similarity)
+        if num_live > 0:
+            live_apps = [self._appearances.get(track.track_id) for track in candidate_tracks]
+            live_sim, live_ema = self._batch_appearance_similarity(live_apps, det_features, mode='active')
+            live_pred_boxes = [self._predicted_box(track) for track in candidate_tracks]
+            det_boxes = [det.box for det in detections]
+            live_iou = pairwise_iou(live_pred_boxes, det_boxes)
 
-        for offset, lost in enumerate(lost_items):
-            row = num_live + offset
-            for col, det in enumerate(detections):
-                feat = det_features[col]
-                if lost.track.label != det.label or feat is None:
+            for row, track in enumerate(candidate_tracks):
+                t_label = track.label
+                for col, det in enumerate(detections):
+                    if t_label != det.label:
+                        continue
+                    sim_val = live_sim[row, col]
+                    ema_val = live_ema[row, col]
+                    similarity = None if math.isnan(sim_val) else float(sim_val)
+                    ema_sim = None if math.isnan(ema_val) else float(ema_val)
+                    if (
+                        similarity is not None
+                        and similarity >= self.appearance_threshold
+                        and (track.misses < 3 or (ema_sim is not None and ema_sim >= self.appearance_reject_threshold))
+                        and (track.misses > 0 or self._recovery_is_continuous(track, det.box))
+                    ):
+                        # Slight tie-break preference over lost gallery when similarity is identical.
+                        cost[row, col] = max(0.0, (1.0 - similarity) - 1e-4)
+                        match_kind[(row, col)] = ('occlusion_recovery', similarity)
+                        continue
+                    if track.misses > 0:
+                        iou = float(live_iou[row, col])
+                        if iou >= min_iou:
+                            if similarity is not None and similarity < self.appearance_reject_threshold:
+                                metrics['rejected_overlaps'] += 1
+                                continue
+                            cost[row, col] = 1.0 + (1.0 - iou)
+                            match_kind[(row, col)] = ('motion_recovery', similarity)
+
+        if lost_items:
+            lost_sig = tuple(
+                (item.track.track_id, id(item.appearance.ema), len(item.appearance.gallery))
+                for item in lost_items
+            )
+            cached_lost = getattr(self, '_lost_gemm_cache', None)
+            if cached_lost is None or cached_lost[0] != lost_sig:
+                by_shape: Dict[Tuple[int, ...], Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], Optional[np.ndarray]]] = {}
+                shape_groups: Dict[Tuple[int, ...], List[int]] = {}
+                for offset, item in enumerate(lost_items):
+                    shape_groups.setdefault(item.appearance.ema.shape, []).append(offset)
+                for shape, offsets in shape_groups.items():
+                    ema_mat_f32 = np.stack(
+                        [lost_items[o].appearance.ema for o in offsets], axis=0
+                    ).astype(np.float32, copy=False)
+                    gal_local: List[int] = []
+                    gal_vecs: List[np.ndarray] = []
+                    for local_i, o in enumerate(offsets):
+                        for gv in lost_items[o].appearance.gallery:
+                            if gv.shape == shape:
+                                gal_local.append(local_i)
+                                gal_vecs.append(gv)
+                    if gal_vecs:
+                        gal_mat_f32 = np.stack(gal_vecs, axis=0).astype(np.float32, copy=False)
+                        gal_idx_arr = np.asarray(gal_local, dtype=np.intp)
+                    else:
+                        gal_mat_f32 = None
+                        gal_idx_arr = None
+                    by_shape[shape] = (
+                        np.asarray(offsets, dtype=np.intp),
+                        ema_mat_f32,
+                        gal_mat_f32,
+                        gal_idx_arr,
+                    )
+                cached_lost = (lost_sig, by_shape)
+                self._lost_gemm_cache = cached_lost
+
+            _, lost_by_shape = cached_lost
+            det_by_shape: Dict[Tuple[int, ...], List[int]] = {}
+            for col, feat in enumerate(det_features):
+                if feat is not None:
+                    det_by_shape.setdefault(feat.shape, []).append(col)
+
+            for shape, cols in det_by_shape.items():
+                entry_pack = lost_by_shape.get(shape)
+                if entry_pack is None:
                     continue
-                similarity, ema_sim = self._appearance_similarity(lost.appearance, feat, mode='lost')
-                if (
-                    similarity is not None
-                    and similarity >= self.appearance_threshold
-                    and ema_sim is not None
-                    and ema_sim >= self.appearance_reject_threshold
-                ):
-                    cost[row, col] = 1.0 - similarity
+                offset_arr, ema_mat_f32, gal_mat_f32, gal_idx_arr = entry_pack
+                det_mat = np.stack([det_features[c] for c in cols], axis=0).astype(np.float32, copy=False)
+                ema_sims = np.clip(ema_mat_f32 @ det_mat.T, -1.0, 1.0)
+                if gal_mat_f32 is not None and gal_idx_arr is not None:
+                    gal_sims = np.clip(gal_mat_f32 @ det_mat.T, -1.0, 1.0)
+                    gal_max = np.full_like(ema_sims, -np.inf)
+                    np.maximum.at(gal_max, gal_idx_arr, gal_sims)
+                    gal_eff = np.where(np.isfinite(gal_max), gal_max, ema_sims)
+                else:
+                    gal_eff = ema_sims
+                combined = 0.4 * ema_sims + 0.6 * gal_eff
+                qualifying = (
+                    (combined >= self.appearance_threshold)
+                    & (ema_sims >= self.appearance_reject_threshold)
+                )
+                q_rows, q_cols = np.nonzero(qualifying)
+                for idx in range(q_rows.size):
+                    local_r = int(q_rows[idx])
+                    local_c = int(q_cols[idx])
+                    offset = int(offset_arr[local_r])
+                    col = cols[local_c]
+                    if lost_items[offset].track.label != detections[col].label:
+                        continue
+                    similarity = float(combined[local_r, local_c])
+                    row = num_live + offset
+                    cost[row, col] = max(0.0, 1.0 - similarity)
                     match_kind[(row, col)] = ('reactivation', similarity)
 
         matches, _, unmatched_dets = _assign_cost(cost)

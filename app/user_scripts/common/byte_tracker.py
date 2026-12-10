@@ -30,6 +30,8 @@ from app.user_scripts.common.tracker import (
 class KalmanFilterXYAH:
     """Constant-velocity Kalman filter on (center x, center y, aspect, height)."""
 
+    _UPDATE_MAT = np.eye(4, 8, dtype=np.float64)
+
     def __init__(self) -> None:
         self._std_weight_position = 1.0 / 20.0
         self._std_weight_velocity = 1.0 / 160.0
@@ -37,23 +39,20 @@ class KalmanFilterXYAH:
     @staticmethod
     def _motion_mat(dt: float) -> np.ndarray:
         mat = np.eye(8, dtype=np.float64)
-        for idx in range(4):
-            mat[idx, idx + 4] = dt
+        mat[0, 4] = dt
+        mat[1, 5] = dt
+        mat[2, 6] = dt
+        mat[3, 7] = dt
         return mat
 
     def initiate(self, measurement: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        mean = np.r_[measurement, np.zeros_like(measurement)]
-        std = [
-            2 * self._std_weight_position * measurement[3],
-            2 * self._std_weight_position * measurement[3],
-            1e-2,
-            2 * self._std_weight_position * measurement[3],
-            10 * self._std_weight_velocity * measurement[3],
-            10 * self._std_weight_velocity * measurement[3],
-            1e-5,
-            10 * self._std_weight_velocity * measurement[3],
-        ]
-        covariance = np.diag(np.square(std))
+        mean = np.empty(8, dtype=np.float64)
+        mean[:4] = measurement
+        mean[4:] = 0.0
+        h = max(1e-3, float(measurement[3]))
+        p = 2.0 * self._std_weight_position * h
+        v = 10.0 * self._std_weight_velocity * h
+        covariance = np.diag([p * p, p * p, 1e-4, p * p, v * v, v * v, 1e-10, v * v])
         return mean, covariance
 
     def predict(
@@ -63,24 +62,32 @@ class KalmanFilterXYAH:
         dt: float = 1.0,
     ) -> Tuple[np.ndarray, np.ndarray]:
         step = max(1e-3, float(dt)) if math.isfinite(dt) else 1.0
-        motion_mat = self._motion_mat(step)
-        scale = math.sqrt(step)
-        std_pos = [
-            self._std_weight_position * mean[3] * scale,
-            self._std_weight_position * mean[3] * scale,
-            1e-2 * scale,
-            self._std_weight_position * mean[3] * scale,
-        ]
-        std_vel = [
-            self._std_weight_velocity * mean[3] * scale,
-            self._std_weight_velocity * mean[3] * scale,
-            1e-5 * scale,
-            self._std_weight_velocity * mean[3] * scale,
-        ]
-        motion_cov = np.diag(np.square(np.r_[std_pos, std_vel]))
-        mean = motion_mat @ mean
-        covariance = motion_mat @ covariance @ motion_mat.T + motion_cov
-        return mean, covariance
+        h = max(1e-3, float(mean[3]))
+        new_mean = mean.copy()
+        new_mean[:4] += step * mean[4:]
+
+        # Exploits F = [[I, dt*I], [0, I]] block structure directly without 8x8 matmuls.
+        p00 = covariance[:4, :4]
+        p01 = covariance[:4, 4:]
+        p10 = covariance[4:, :4]
+        p11 = covariance[4:, 4:]
+        new_cov = np.empty((8, 8), dtype=np.float64)
+        new_cov[:4, :4] = p00 + step * (p01 + p10) + (step * step) * p11
+        new_cov[:4, 4:] = p01 + step * p11
+        new_cov[4:, :4] = p10 + step * p11
+        new_cov[4:, 4:] = p11
+
+        p_var = (self._std_weight_position * h) ** 2 * step
+        v_var = (self._std_weight_velocity * h) ** 2 * step
+        new_cov[0, 0] += p_var
+        new_cov[1, 1] += p_var
+        new_cov[2, 2] += 1e-4 * step
+        new_cov[3, 3] += p_var
+        new_cov[4, 4] += v_var
+        new_cov[5, 5] += v_var
+        new_cov[6, 6] += 1e-10 * step
+        new_cov[7, 7] += v_var
+        return new_mean, new_cov
 
     def update(
         self,
@@ -89,26 +96,26 @@ class KalmanFilterXYAH:
         measurement: np.ndarray,
     ) -> Tuple[np.ndarray, np.ndarray]:
         projected_mean, projected_cov = self.project(mean, covariance)
-        kalman_gain = np.linalg.solve(projected_cov.T, (covariance @ self._update_mat.T).T).T
+        # H = [I_4 | 0_4] => covariance @ H.T == covariance[:, :4]
+        kalman_gain = np.linalg.solve(projected_cov.T, covariance[:, :4].T).T
         innovation = measurement - projected_mean
-        mean = mean + kalman_gain @ innovation
-        covariance = covariance - kalman_gain @ projected_cov @ kalman_gain.T
-        return mean, covariance
+        new_mean = mean + kalman_gain @ innovation
+        new_cov = covariance - kalman_gain @ projected_cov @ kalman_gain.T
+        return new_mean, new_cov
 
     @property
     def _update_mat(self) -> np.ndarray:
-        return np.eye(4, 8, dtype=np.float64)
+        return self._UPDATE_MAT
 
     def project(self, mean: np.ndarray, covariance: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        std = [
-            self._std_weight_position * mean[3],
-            self._std_weight_position * mean[3],
-            1e-1,
-            self._std_weight_position * mean[3],
-        ]
-        innovation_cov = np.diag(np.square(std))
-        projected_mean = self._update_mat @ mean
-        projected_cov = self._update_mat @ covariance @ self._update_mat.T + innovation_cov
+        h = max(1e-3, float(mean[3]))
+        p_var = (self._std_weight_position * h) ** 2
+        projected_mean = mean[:4].copy()
+        projected_cov = covariance[:4, :4].copy()
+        projected_cov[0, 0] += p_var
+        projected_cov[1, 1] += p_var
+        projected_cov[2, 2] += 1e-2
+        projected_cov[3, 3] += p_var
         return projected_mean, projected_cov
 
 
@@ -173,10 +180,10 @@ class ByteTracker(BaseTracker):
         match_thresh: float = 0.8,
         max_center_dist_ratio: float = 0.0,
     ) -> None:
-        self.max_misses = int(max_misses)
-        self.min_hits = int(min_hits)
-        self.max_tracks = int(max_tracks)
-        self.history_size = int(history_size)
+        self.max_misses = max(1, int(max_misses))
+        self.min_hits = max(1, int(min_hits))
+        self.max_tracks = max(1, int(max_tracks))
+        self.history_size = max(0, int(history_size))
         self.label_filter = normalize_label_filter(label_filter)
         self.track_high_thresh = float(track_high_thresh)
         self.track_low_thresh = float(track_low_thresh)

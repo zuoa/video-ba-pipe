@@ -37,10 +37,10 @@ class IoUTracker(BaseTracker):
         max_center_dist_ratio: float = 0.0,
     ) -> None:
         self.match_iou = float(match_iou)
-        self.max_misses = int(max_misses)
-        self.min_hits = int(min_hits)
-        self.max_tracks = int(max_tracks)
-        self.history_size = int(history_size)
+        self.max_misses = max(1, int(max_misses))
+        self.min_hits = max(1, int(min_hits))
+        self.max_tracks = max(1, int(max_tracks))
+        self.history_size = max(0, int(history_size))
         self.label_filter = normalize_label_filter(label_filter)
         self.max_center_dist_ratio = max(0.0, float(max_center_dist_ratio or 0.0))
         self.tracks: List[Track] = []

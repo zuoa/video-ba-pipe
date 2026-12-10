@@ -1,3 +1,5 @@
+import logging
+import math
 import os
 from abc import ABC, abstractmethod
 from functools import lru_cache
@@ -8,6 +10,26 @@ from PIL import Image, ImageDraw, ImageFont
 from app import logger
 from app.core.cv2_compat import cv2, require_cv2
 from app.core.detection_event import get_detection_event_label
+
+_TEXT_MEASURE_DRAW = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+
+
+_ROI_TINT_LUT = np.stack(
+    [
+        np.clip(np.rint(np.arange(256, dtype=np.float32) * 0.85 + c * 0.15), 0, 255).astype(np.uint8)
+        for c in (144, 238, 144)
+    ],
+    axis=-1,
+).reshape(1, 256, 3)
+
+
+def _is_axis_aligned_rect(pts: np.ndarray, bx1: int, by1: int, bx2: int, by2: int) -> bool:
+    if pts.shape[0] != 4:
+        return False
+    coords = pts.reshape(4, 2)
+    xs = set(coords[:, 0].tolist())
+    ys = set(coords[:, 1].tolist())
+    return xs == {bx1, bx2 - 1} and ys == {by1, by2 - 1}
 
 
 class BaseAlgorithm(ABC):
@@ -119,6 +141,42 @@ class BaseAlgorithm(ABC):
         mask = np.full((height, width), 255, dtype=np.uint8)
         mask.setflags(write=False)
         return mask
+
+    @staticmethod
+    def _compute_binary_integral(mask: np.ndarray) -> np.ndarray:
+        binary = (mask > 0).astype(np.uint8)
+        try:
+            cv2_impl = require_cv2()
+        except ImportError:
+            cv2_impl = None
+        if cv2_impl is not None and hasattr(cv2_impl, "integral"):
+            integral = cv2_impl.integral(binary)
+        else:
+            h, w = binary.shape[:2]
+            integral = np.zeros((h + 1, w + 1), dtype=np.int32)
+            np.cumsum(binary, axis=0, dtype=np.int32, out=integral[1:, 1:])
+            np.cumsum(integral[1:, 1:], axis=1, dtype=np.int32, out=integral[1:, 1:])
+        integral.setflags(write=False)
+        return integral
+
+    @staticmethod
+    @lru_cache(maxsize=64)
+    def _build_cached_roi_integral(height: int, width: int, regions_key: tuple) -> np.ndarray:
+        mask = BaseAlgorithm._build_cached_roi_mask(height, width, regions_key)
+        return BaseAlgorithm._compute_binary_integral(mask)
+
+    @staticmethod
+    def create_roi_integral(frame_shape: tuple, roi_regions: list) -> np.ndarray:
+        """Return a cached (H+1, W+1) integral image of (mask > 0) for O(1) IOA queries."""
+        height, width = int(frame_shape[0]), int(frame_shape[1])
+        if not roi_regions:
+            mask = BaseAlgorithm._build_cached_full_mask(height, width)
+            return BaseAlgorithm._compute_binary_integral(mask)
+        regions_key = BaseAlgorithm._roi_regions_cache_key(roi_regions)
+        if regions_key is not None:
+            return BaseAlgorithm._build_cached_roi_integral(height, width, regions_key)
+        mask = BaseAlgorithm.create_roi_mask(frame_shape, roi_regions)
+        return BaseAlgorithm._compute_binary_integral(mask)
 
     @staticmethod
     def create_roi_mask(frame_shape: tuple, roi_regions: list) -> np.ndarray:
@@ -550,18 +608,33 @@ class BaseAlgorithm(ABC):
     @staticmethod
     def _draw_dashed_polygon(img: np.ndarray, pts: np.ndarray, color, thickness: int = 2,
                              dash_length: int = 10, gap_length: int = 6):
-        """Draw a closed dashed polygon with OpenCV."""
-        for start, end in BaseAlgorithm._iter_dashed_polygon_segments(
-            pts, dash_length=dash_length, gap_length=gap_length
-        ):
-            cv2.line(
-                img,
-                tuple(np.rint(start).astype(int)),
-                tuple(np.rint(end).astype(int)),
-                color,
-                thickness,
-                cv2.LINE_AA,
-            )
+        """Draw a closed dashed polygon with OpenCV using a single batched polylines call."""
+        points = np.asarray(pts, dtype=np.float32).reshape((-1, 2))
+        if len(points) < 2:
+            return
+        dash_length = max(1, int(dash_length))
+        gap_length = max(0, int(gap_length))
+        period = float(dash_length + gap_length)
+
+        seg_chunks = []
+        n = len(points)
+        for index in range(n):
+            start = points[index]
+            end = points[(index + 1) % n]
+            edge = end - start
+            edge_length = float(math.hypot(float(edge[0]), float(edge[1])))
+            if edge_length <= 0.0:
+                continue
+            direction = edge / edge_length
+            offsets = np.arange(0.0, edge_length, period, dtype=np.float32)
+            ends = np.minimum(offsets + float(dash_length), edge_length)
+            p0 = start[None, :] + offsets[:, None] * direction[None, :]
+            p1 = start[None, :] + ends[:, None] * direction[None, :]
+            seg_chunks.append(np.rint(np.stack((p0, p1), axis=1)).astype(np.int32))
+
+        if seg_chunks:
+            all_segs = np.concatenate(seg_chunks, axis=0)
+            cv2.polylines(img, list(all_segs), False, color, thickness, cv2.LINE_AA)
 
     @staticmethod
     def _draw_dashed_polygon_numpy(img: np.ndarray, pts: np.ndarray, color, thickness: int = 2,
@@ -618,31 +691,89 @@ class BaseAlgorithm(ABC):
         return None
 
     @staticmethod
-    def _draw_unicode_text(img: np.ndarray, text: str, origin, color, font_scale: float, thickness: int):
-        """Draw Unicode text on a BGR OpenCV image via Pillow."""
-        font_size = max(12, int(round(font_scale * 30)))
+    @lru_cache(maxsize=512)
+    def _render_unicode_text_mask(text: str, font_size: int, stroke_width: int):
+        """Rasterize Unicode text once into a tight 8-bit alpha mask for fast NumPy compositing."""
         font = BaseAlgorithm._load_unicode_font(font_size)
         if font is None:
-            return False
-
-        rgb_image = Image.fromarray(np.ascontiguousarray(img[:, :, ::-1]))
-        drawer = ImageDraw.Draw(rgb_image)
-        x, baseline_y = origin
-        stroke_width = max(0, thickness - 1)
-        text_box = drawer.textbbox((0, 0), text, font=font, stroke_width=stroke_width)
+            return None
+        text_box = _TEXT_MEASURE_DRAW.textbbox((0, 0), text, font=font, stroke_width=stroke_width)
         text_height = text_box[3] - text_box[1]
-        top_y = max(0, int(baseline_y - text_height - 2))
-        b, g, r = color
-        rgb_color = (int(r), int(g), int(b))
+        pad = stroke_width + 2
+        off_x = int(math.floor(text_box[0])) - pad
+        off_y = int(math.floor(text_box[1])) - pad
+        mask_w = max(1, int(math.ceil(text_box[2])) + pad - off_x)
+        mask_h = max(1, int(math.ceil(text_box[3])) + pad - off_y)
+
+        mask_img = Image.new("L", (mask_w, mask_h), 0)
+        drawer = ImageDraw.Draw(mask_img)
         drawer.text(
-            (int(x), top_y),
+            (-off_x, -off_y),
             text,
             font=font,
-            fill=rgb_color,
+            fill=255,
             stroke_width=stroke_width,
-            stroke_fill=rgb_color,
+            stroke_fill=255,
         )
-        img[:] = np.asarray(rgb_image)[:, :, ::-1]
+        alpha = np.asarray(mask_img, dtype=np.uint8)
+        # Map [0..255] -> [0..256] so (bg*(256-a) + fg*a + 128) >> 8 is exact at 0 and 255 with no division.
+        a256 = alpha.astype(np.uint16)
+        a256 = (a256 + (a256 >> 7))[:, :, None]
+        inv256 = (256 - a256).astype(np.uint16)
+        alpha.setflags(write=False)
+        a256.setflags(write=False)
+        inv256.setflags(write=False)
+        return alpha, a256, inv256, off_x, off_y, text_height
+
+    @staticmethod
+    @lru_cache(maxsize=512)
+    def _render_colored_unicode_text(text: str, font_size: int, stroke_width: int, b: int, g: int, r: int):
+        base = BaseAlgorithm._render_unicode_text_mask(text, font_size, stroke_width)
+        if base is None:
+            return None
+        alpha, a256, inv256, off_x, off_y, text_height = base
+        fg_term = (np.array((b, g, r), dtype=np.uint16) * a256 + 128).astype(np.uint16)
+        fg_term.setflags(write=False)
+        return alpha.shape, inv256, fg_term, off_x, off_y, text_height
+
+    @staticmethod
+    def _draw_unicode_text(img: np.ndarray, text: str, origin, color, font_scale: float, thickness: int):
+        """Draw Unicode text on a BGR OpenCV image using a cached 8-bit alpha mask."""
+        font_size = max(12, int(round(font_scale * 30)))
+        stroke_width = max(0, thickness - 1)
+        b, g, r = int(color[0]), int(color[1]), int(color[2])
+        rendered = BaseAlgorithm._render_colored_unicode_text(text, font_size, stroke_width, b, g, r)
+        if rendered is None:
+            return False
+
+        img_h, img_w = img.shape[:2]
+        if img_h <= 0 or img_w <= 0:
+            return True
+
+        (mask_h, mask_w), inv256_full, fg_full, off_x, off_y, text_height = rendered
+        x, baseline_y = origin
+        draw_x = int(x)
+        top_y = max(0, int(baseline_y - text_height - 2))
+
+        dst_x1 = draw_x + off_x
+        dst_y1 = top_y + off_y
+        dst_x2 = dst_x1 + mask_w
+        dst_y2 = dst_y1 + mask_h
+
+        cx1 = max(0, dst_x1)
+        cy1 = max(0, dst_y1)
+        cx2 = min(img_w, dst_x2)
+        cy2 = min(img_h, dst_y2)
+        if cx2 <= cx1 or cy2 <= cy1:
+            return True
+
+        sy1, sy2 = cy1 - dst_y1, cy2 - dst_y1
+        sx1, sx2 = cx1 - dst_x1, cx2 - dst_x1
+        roi = img[cy1:cy2, cx1:cx2]
+        buf = np.multiply(roi, inv256_full[sy1:sy2, sx1:sx2], dtype=np.uint16)
+        buf += fg_full[sy1:sy2, sx1:sx2]
+        buf >>= 8
+        roi[:] = buf
         return True
 
     @staticmethod
@@ -737,9 +868,10 @@ class BaseAlgorithm(ABC):
 
         # 如果有roi_regions配置，优先使用roi_regions绘制热区（支持多边形）
         if roi_regions and len(roi_regions) > 0:
-            # 创建半透明层用于绘制ROI热区
-            roi_overlay = img_vis.copy()
             height, width = img_vis.shape[:2]
+            parsed_polygons = []
+            min_x, min_y = width, height
+            max_x, max_y = 0, 0
 
             for region in roi_regions:
                 # 支持两种字段名：'polygon'（新格式）和 'points'（旧格式）
@@ -747,39 +879,41 @@ class BaseAlgorithm(ABC):
                 if len(polygon) < 3:
                     continue
 
-                # 检查坐标格式
-                # 如果是相对坐标格式 [{"x": 0.1, "y": 0.2}, ...]，转换为绝对坐标
-                if isinstance(polygon[0], dict):
-                    # 相对坐标格式，需要转换为绝对坐标
-                    pts_list = [[int(p['x'] * width), int(p['y'] * height)] for p in polygon]
-                else:
-                    # 已经是绝对坐标格式 [[x1, y1], [x2, y2], ...]
-                    pts_list = polygon
-
-                # 转换为numpy数组并reshape为 (N, 1, 2)
-                pts = np.array(pts_list, dtype=np.int32).reshape((-1, 1, 2))
-
-                # 在overlay上填充淡绿色半透明区域
-                # 使用很淡的绿色：(144, 238, 144) - BGR格式
-                cv2.fillPoly(roi_overlay, [pts], (144, 238, 144))
-
-            # 将overlay以很淡的透明度叠加到原图上（0.15表示15%不透明度，非常淡）
-            cv2.addWeighted(img_vis, 0.85, roi_overlay, 0.15, 0, img_vis)
-
-            # 叠加后再绘制边界线（完全不透明，更清晰）
-            for region in roi_regions:
-                polygon = region.get('polygon', region.get('points', []))
-                if len(polygon) < 3:
-                    continue
-
                 if isinstance(polygon[0], dict):
                     pts_list = [[int(p['x'] * width), int(p['y'] * height)] for p in polygon]
                 else:
                     pts_list = polygon
 
                 pts = np.array(pts_list, dtype=np.int32).reshape((-1, 1, 2))
-                # 绘制热区虚线边界（完全不透明，使用深绿色）
-                BaseAlgorithm._draw_dashed_polygon(img_vis, pts, (50, 180, 50), 2)
+                parsed_polygons.append(pts)
+                xs = pts[:, 0, 0]
+                ys = pts[:, 0, 1]
+                min_x = min(min_x, int(xs.min()))
+                min_y = min(min_y, int(ys.min()))
+                max_x = max(max_x, int(xs.max()) + 1)
+                max_y = max(max_y, int(ys.max()) + 1)
+
+            if parsed_polygons:
+                bx1 = max(0, min_x)
+                by1 = max(0, min_y)
+                bx2 = min(width, max_x)
+                by2 = min(height, max_y)
+                if bx2 > bx1 and by2 > by1:
+                    roi_sub = img_vis[by1:by2, bx1:bx2]
+                    if (
+                        len(parsed_polygons) == 1
+                        and _is_axis_aligned_rect(parsed_polygons[0], bx1, by1, bx2, by2)
+                    ):
+                        cv2.LUT(roi_sub, _ROI_TINT_LUT, dst=roi_sub)
+                    else:
+                        roi_overlay = roi_sub.copy()
+                        offset = np.array([[[bx1, by1]]], dtype=np.int32)
+                        shifted_polys = [pts - offset for pts in parsed_polygons]
+                        cv2.fillPoly(roi_overlay, shifted_polys, (144, 238, 144))
+                        cv2.addWeighted(roi_sub, 0.85, roi_overlay, 0.15, 0, roi_sub)
+
+                for pts in parsed_polygons:
+                    BaseAlgorithm._draw_dashed_polygon(img_vis, pts, (50, 180, 50), 2)
 
         # 如果有ROI掩码（兼容旧代码），在图像上绘制ROI区域轮廓
         elif roi_mask is not None:
@@ -795,17 +929,15 @@ class BaseAlgorithm(ABC):
 
         # 转换主标签颜色
         main_color = BaseAlgorithm.hex_to_bgr(label_color)
-        
+
         # 绘制检测结果
         for result in results:
             box = BaseAlgorithm._get_detection_box(result)
             canvas_box = BaseAlgorithm._normalize_box_for_canvas(box, img_vis.shape[1], img_vis.shape[0])
             if canvas_box is None:
-                logger.debug(f"Skip visualization for invalid detection payload: {result}")
                 continue
 
             x1, y1, x2, y2 = canvas_box
-            logger.debug(f"Main detection box: {x1, y1, x2, y2}")
 
             stages = result.get('stages', [])
             history_points = BaseAlgorithm._get_track_history_points(

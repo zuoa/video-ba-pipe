@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from app import logger
 from app.core.database_models import SystemSetting
+from app.core.setting_store import coerce_int as _bounded_int
 
 
 MQTT_SETTING_KEY = "mqtt_config"
@@ -38,14 +39,6 @@ class MqttConfig:
             result["password_configured"] = bool(self.password)
             result["password"] = ""
         return result
-
-
-def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        parsed = default
-    return min(maximum, max(minimum, parsed))
 
 
 def normalize_mqtt_config(

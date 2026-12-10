@@ -137,31 +137,33 @@ def _bgr_to_yuv_i420(frame_bgr: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2YUV_I420)
 
 
+def _i420_to_nv12(yuv_i420: np.ndarray, height: int, width: int) -> np.ndarray:
+    flat = yuv_i420.reshape(-1)
+    y_size = width * height
+    uv_plane_size = y_size // 4
+    nv12 = np.empty((height * 3 // 2, width), dtype=np.uint8)
+    nv12[:height, :] = flat[:y_size].reshape((height, width))
+    uv_view = nv12[height:, :]
+    uv_view[:, 0::2] = flat[y_size:y_size + uv_plane_size].reshape((height // 2, width // 2))
+    uv_view[:, 1::2] = flat[y_size + uv_plane_size:].reshape((height // 2, width // 2))
+    return nv12
+
+
 def bgr_to_nv12(frame_bgr: np.ndarray) -> np.ndarray:
     require_cv2()
     height, width = frame_bgr.shape[:2]
     if height % 2 != 0 or width % 2 != 0:
         raise ValueError(f"NV12 requires even dimensions, got {width}x{height}")
-
-    yuv_i420 = _bgr_to_yuv_i420(frame_bgr)
-    flat = yuv_i420.reshape(-1)
-    y_size = width * height
-    uv_plane_size = y_size // 4
-
-    y_plane = flat[:y_size].reshape((height, width))
-    u_plane = flat[y_size:y_size + uv_plane_size].reshape((height // 2, width // 2))
-    v_plane = flat[y_size + uv_plane_size:].reshape((height // 2, width // 2))
-
-    uv_plane = np.empty((height // 2, width), dtype=np.uint8)
-    uv_plane[:, 0::2] = u_plane
-    uv_plane[:, 1::2] = v_plane
-    return np.vstack([y_plane, uv_plane])
+    return _i420_to_nv12(_bgr_to_yuv_i420(frame_bgr), height, width)
 
 
 def rgb_to_nv12(frame_rgb: np.ndarray) -> np.ndarray:
     require_cv2()
-    frame_bgr = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2BGR)
-    return bgr_to_nv12(frame_bgr)
+    height, width = frame_rgb.shape[:2]
+    if height % 2 != 0 or width % 2 != 0:
+        raise ValueError(f"NV12 requires even dimensions, got {width}x{height}")
+    yuv_i420 = cv2.cvtColor(frame_rgb, cv2.COLOR_RGB2YUV_I420)
+    return _i420_to_nv12(yuv_i420, height, width)
 
 
 def bgr_to_yuv420p(frame_bgr: np.ndarray) -> np.ndarray:

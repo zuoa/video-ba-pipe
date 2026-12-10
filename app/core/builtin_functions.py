@@ -3,6 +3,8 @@ from dataclasses import dataclass
 from itertools import product
 from typing import Dict, List, Optional, Tuple
 
+import numpy as np
+
 from app.core.algorithm import BaseAlgorithm
 
 
@@ -25,6 +27,16 @@ class FunctionMeasurements:
         self.count += 1
         self.minimum = value if self.minimum is None else min(self.minimum, value)
         self.maximum = value if self.maximum is None else max(self.maximum, value)
+
+    def record_array(self, values: np.ndarray) -> None:
+        finite = values[np.isfinite(values)]
+        if finite.size == 0:
+            return
+        self.count += int(finite.size)
+        arr_min = float(finite.min())
+        arr_max = float(finite.max())
+        self.minimum = arr_min if self.minimum is None else min(self.minimum, arr_min)
+        self.maximum = arr_max if self.maximum is None else max(self.maximum, arr_max)
 
 
 def get_box_area(box: Tuple[float, float, float, float]) -> float:
@@ -220,36 +232,47 @@ class BuiltinFunction:
         *,
         measurements: Optional[FunctionMeasurements] = None,
     ) -> List[Dict]:
+        if not detections_a or not detections_b:
+            return []
         threshold = config.get('threshold', 0.5)
         operator = config.get('operator', 'greater_than')
-        
-        results = []
-        for det_a in detections_a:
-            for det_b in detections_b:
-                iou = calculate_iou(det_a['box'], det_b['box'])
-                if measurements is not None:
-                    measurements.record(iou)
-                
-                matched = False
-                if operator == 'less_than':
-                    matched = iou < threshold
-                elif operator == 'greater_than':
-                    matched = iou > threshold
-                elif operator == 'equal':
-                    matched = abs(iou - threshold) < 0.01
-                
-                if matched:
-                    results.append({
-                        'object_a': det_a,
-                        'object_b': det_b,
-                        'iou': iou,
-                        'threshold': threshold,
-                        'matched': True,
-                        'function': 'iou_check'
-                    })
-        
-        return results
-    
+
+        ba = np.asarray([det['box'][:4] for det in detections_a], dtype=np.float64)
+        bb = np.asarray([det['box'][:4] for det in detections_b], dtype=np.float64)
+        inter_w = np.minimum(ba[:, None, 2], bb[None, :, 2]) - np.maximum(ba[:, None, 0], bb[None, :, 0])
+        inter_h = np.minimum(ba[:, None, 3], bb[None, :, 3]) - np.maximum(ba[:, None, 1], bb[None, :, 1])
+        inter = np.where((inter_w > 0.0) & (inter_h > 0.0), inter_w * inter_h, 0.0)
+        area_a = (ba[:, 2] - ba[:, 0]) * (ba[:, 3] - ba[:, 1])
+        area_b = (bb[:, 2] - bb[:, 0]) * (bb[:, 3] - bb[:, 1])
+        union = area_a[:, None] + area_b[None, :] - inter
+        iou_mat = np.zeros((len(detections_a), len(detections_b)), dtype=np.float64)
+        np.divide(inter, union, out=iou_mat, where=(inter > 0.0) & (union > 0.0))
+
+        if measurements is not None:
+            measurements.record_array(iou_mat)
+
+        if operator == 'less_than':
+            matched = iou_mat < threshold
+        elif operator == 'greater_than':
+            matched = iou_mat > threshold
+        elif operator == 'equal':
+            matched = np.abs(iou_mat - threshold) < 0.01
+        else:
+            return []
+
+        rows, cols = np.nonzero(matched)
+        return [
+            {
+                'object_a': detections_a[i],
+                'object_b': detections_b[j],
+                'iou': float(iou_mat[i, j]),
+                'threshold': threshold,
+                'matched': True,
+                'function': 'iou_check',
+            }
+            for i, j in zip(rows.tolist(), cols.tolist())
+        ]
+
     @staticmethod
     def distance_check(
         detections_a: List[Dict],
@@ -258,35 +281,43 @@ class BuiltinFunction:
         *,
         measurements: Optional[FunctionMeasurements] = None,
     ) -> List[Dict]:
+        if not detections_a or not detections_b:
+            return []
         threshold = config.get('threshold', 100.0)
         operator = config.get('operator', 'less_than')
-        
-        results = []
-        for det_a in detections_a:
-            for det_b in detections_b:
-                distance = calculate_distance(det_a['box'], det_b['box'])
-                if measurements is not None:
-                    measurements.record(distance)
-                
-                matched = False
-                if operator == 'less_than':
-                    matched = distance < threshold
-                elif operator == 'greater_than':
-                    matched = distance > threshold
-                elif operator == 'equal':
-                    matched = abs(distance - threshold) < 1.0
-                
-                if matched:
-                    results.append({
-                        'object_a': det_a,
-                        'object_b': det_b,
-                        'distance': distance,
-                        'threshold': threshold,
-                        'matched': True,
-                        'function': 'distance_check'
-                    })
-        
-        return results
+
+        ba = np.asarray([det['box'][:4] for det in detections_a], dtype=np.float64)
+        bb = np.asarray([det['box'][:4] for det in detections_b], dtype=np.float64)
+        cax = 0.5 * (ba[:, 0] + ba[:, 2])
+        cay = 0.5 * (ba[:, 1] + ba[:, 3])
+        cbx = 0.5 * (bb[:, 0] + bb[:, 2])
+        cby = 0.5 * (bb[:, 1] + bb[:, 3])
+        dist_mat = np.hypot(cax[:, None] - cbx[None, :], cay[:, None] - cby[None, :])
+
+        if measurements is not None:
+            measurements.record_array(dist_mat)
+
+        if operator == 'less_than':
+            matched = dist_mat < threshold
+        elif operator == 'greater_than':
+            matched = dist_mat > threshold
+        elif operator == 'equal':
+            matched = np.abs(dist_mat - threshold) < 1.0
+        else:
+            return []
+
+        rows, cols = np.nonzero(matched)
+        return [
+            {
+                'object_a': detections_a[i],
+                'object_b': detections_b[j],
+                'distance': float(dist_mat[i, j]),
+                'threshold': threshold,
+                'matched': True,
+                'function': 'distance_check',
+            }
+            for i, j in zip(rows.tolist(), cols.tolist())
+        ]
 
 
     @staticmethod

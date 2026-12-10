@@ -180,11 +180,55 @@ def box_iou(box_a: Sequence[float], box_b: Sequence[float]) -> float:
 
 
 def pairwise_iou(track_boxes: Sequence[Sequence[float]], det_boxes: Sequence[Sequence[float]]) -> np.ndarray:
-    iou = np.zeros((len(track_boxes), len(det_boxes)), dtype=np.float64)
-    for i, track_box in enumerate(track_boxes):
-        for j, det_box in enumerate(det_boxes):
-            iou[i, j] = box_iou(track_box, det_box)
+    n_tracks = len(track_boxes)
+    n_dets = len(det_boxes)
+    if n_tracks == 0 or n_dets == 0:
+        return np.zeros((n_tracks, n_dets), dtype=np.float64)
+    tb = np.asarray([[float(v) for v in b[:4]] for b in track_boxes], dtype=np.float64)
+    db = np.asarray([[float(v) for v in b[:4]] for b in det_boxes], dtype=np.float64)
+    ix1 = np.maximum(tb[:, None, 0], db[None, :, 0])
+    iy1 = np.maximum(tb[:, None, 1], db[None, :, 1])
+    ix2 = np.minimum(tb[:, None, 2], db[None, :, 2])
+    iy2 = np.minimum(tb[:, None, 3], db[None, :, 3])
+    inter = np.maximum(0.0, ix2 - ix1) * np.maximum(0.0, iy2 - iy1)
+    area_a = np.maximum(0.0, tb[:, 2] - tb[:, 0]) * np.maximum(0.0, tb[:, 3] - tb[:, 1])
+    area_b = np.maximum(0.0, db[:, 2] - db[:, 0]) * np.maximum(0.0, db[:, 3] - db[:, 1])
+    union = area_a[:, None] + area_b[None, :] - inter
+    iou = np.zeros((n_tracks, n_dets), dtype=np.float64)
+    valid = (inter > 0.0) & (union > 0.0)
+    np.divide(inter, union, out=iou, where=valid)
     return iou
+
+
+def assign_cost_matrix(cost: np.ndarray, invalid_cost: float = 1e5):
+    """Solve linear assignment (Hungarian with greedy fallback) ignoring invalid_cost edges."""
+    rows, cols = cost.shape
+    if rows == 0 or cols == 0:
+        return [], list(range(rows)), list(range(cols))
+    if not np.any(cost < invalid_cost):
+        return [], list(range(rows)), list(range(cols))
+    matches: List[Tuple[int, int]] = []
+    unmatched_rows = set(range(rows))
+    unmatched_cols = set(range(cols))
+    if _linear_sum_assignment is not None:
+        assigned_rows, assigned_cols = _linear_sum_assignment(cost)
+        for row, col in zip(assigned_rows.tolist(), assigned_cols.tolist()):
+            if float(cost[row, col]) < invalid_cost:
+                matches.append((int(row), int(col)))
+                unmatched_rows.discard(int(row))
+                unmatched_cols.discard(int(col))
+    else:
+        valid_r, valid_c = np.nonzero(cost < invalid_cost)
+        if valid_r.size:
+            order = np.argsort(cost[valid_r, valid_c])
+            for idx in order.tolist():
+                r = int(valid_r[idx])
+                c = int(valid_c[idx])
+                if r in unmatched_rows and c in unmatched_cols:
+                    matches.append((r, c))
+                    unmatched_rows.remove(r)
+                    unmatched_cols.remove(c)
+    return matches, sorted(unmatched_rows), sorted(unmatched_cols)
 
 
 def box_normalized_distance(
@@ -220,45 +264,52 @@ def associate_by_iou(
     if n_tracks == 0 or n_dets == 0:
         return [], list(range(n_tracks)), list(range(n_dets))
 
-    iou = pairwise_iou(track_boxes, det_boxes)
+    tb = np.asarray([[float(v) for v in b[:4]] for b in track_boxes], dtype=np.float64)
+    db = np.asarray([[float(v) for v in b[:4]] for b in det_boxes], dtype=np.float64)
+    ix1 = np.maximum(tb[:, None, 0], db[None, :, 0])
+    iy1 = np.maximum(tb[:, None, 1], db[None, :, 1])
+    ix2 = np.minimum(tb[:, None, 2], db[None, :, 2])
+    iy2 = np.minimum(tb[:, None, 3], db[None, :, 3])
+    inter = np.maximum(0.0, ix2 - ix1) * np.maximum(0.0, iy2 - iy1)
+    area_a = np.maximum(0.0, tb[:, 2] - tb[:, 0]) * np.maximum(0.0, tb[:, 3] - tb[:, 1])
+    area_b = np.maximum(0.0, db[:, 2] - db[:, 0]) * np.maximum(0.0, db[:, 3] - db[:, 1])
+    union = area_a[:, None] + area_b[None, :] - inter
+    iou = np.zeros((n_tracks, n_dets), dtype=np.float64)
+    np.divide(inter, union, out=iou, where=(inter > 0.0) & (union > 0.0))
+
     threshold = float(iou_threshold)
     dist_limit = max(0.0, float(max_center_dist_ratio or 0.0))
     invalid = 1e5
     cost = np.full((n_tracks, n_dets), invalid, dtype=np.float64)
-    for i in range(n_tracks):
-        for j in range(n_dets):
-            if iou[i, j] >= threshold:
-                cost[i, j] = 1.0 - iou[i, j]
-            elif dist_limit > 0.0:
-                norm_dist = box_normalized_distance(track_boxes[i], det_boxes[j])
-                if norm_dist is not None and norm_dist <= dist_limit:
-                    cost[i, j] = 1.0 + norm_dist / dist_limit
 
-    matches: List[Tuple[int, int]] = []
-    unmatched_tracks = set(range(n_tracks))
-    unmatched_dets = set(range(n_dets))
+    iou_ok = iou >= threshold
+    cost[iou_ok] = 1.0 - iou[iou_ok]
 
-    if _linear_sum_assignment is not None:
-        rows, cols = _linear_sum_assignment(cost)
-        for row, col in zip(rows.tolist(), cols.tolist()):
-            if float(cost[row, col]) < invalid:
-                matches.append((int(row), int(col)))
-                unmatched_tracks.discard(int(row))
-                unmatched_dets.discard(int(col))
-    else:
-        pairs = []
-        for i in range(n_tracks):
-            for j in range(n_dets):
-                if float(cost[i, j]) < invalid:
-                    pairs.append((float(cost[i, j]), i, j))
-        pairs.sort()
-        for _, i, j in pairs:
-            if i in unmatched_tracks and j in unmatched_dets:
-                matches.append((i, j))
-                unmatched_tracks.discard(i)
-                unmatched_dets.discard(j)
+    if dist_limit > 0.0:
+        fallback_mask = ~iou_ok
+        if np.any(fallback_mask):
+            ha = np.maximum(0.0, tb[:, 3] - tb[:, 1])[:, None]
+            hb = np.maximum(0.0, db[:, 3] - db[:, 1])[None, :]
+            valid_h = fallback_mask & (ha > 1e-6) & (hb > 1e-6)
+            if np.any(valid_h):
+                ratio = np.divide(ha, hb, out=np.zeros_like(cost), where=valid_h)
+                valid_scale = valid_h & (ratio >= 0.4) & (ratio <= 2.5)
+                if np.any(valid_scale):
+                    acx = 0.5 * (tb[:, 0] + tb[:, 2])[:, None]
+                    acy = 0.5 * (tb[:, 1] + tb[:, 3])[:, None]
+                    bcx = 0.5 * (db[:, 0] + db[:, 2])[None, :]
+                    bcy = 0.5 * (db[:, 1] + db[:, 3])[None, :]
+                    avg_h = 0.5 * (ha + hb)
+                    norm_dist = np.divide(
+                        np.hypot(acx - bcx, acy - bcy),
+                        avg_h,
+                        out=np.full_like(cost, invalid),
+                        where=valid_scale,
+                    )
+                    dist_ok = valid_scale & (norm_dist <= dist_limit)
+                    cost[dist_ok] = 1.0 + norm_dist[dist_ok] / dist_limit
 
-    return matches, sorted(unmatched_tracks), sorted(unmatched_dets)
+    return assign_cost_matrix(cost, invalid)
 
 
 def detection_label(det: Dict[str, Any]) -> str:
@@ -280,7 +331,12 @@ def detection_box(det: Dict[str, Any]) -> Optional[List[float]]:
     box = det.get("box") or det.get("bbox")
     if not isinstance(box, (list, tuple)) or len(box) < 4:
         return None
-    x1, y1, x2, y2 = [float(v) for v in box[:4]]
+    try:
+        x1, y1, x2, y2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(x1) and math.isfinite(y1) and math.isfinite(x2) and math.isfinite(y2)):
+        return None
     if x2 <= x1 or y2 <= y1:
         return None
     return [x1, y1, x2, y2]
@@ -468,7 +524,7 @@ class IdAllocator:
         live = {int(item) for item in (live_ids or [])}
         if preferred is not None:
             preferred_id = int(preferred)
-            if preferred_id not in live:
+            if preferred_id > 0 and preferred_id not in live:
                 self.next_id = max(self.next_id, preferred_id + 1)
                 return preferred_id
         while self.next_id in live:

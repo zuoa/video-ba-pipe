@@ -234,9 +234,13 @@ class CountingLine:
         return cls(gate["gate_id"], gate["name"], x * width, y * height, dx, dy, math.hypot(dx, dy))
 
     def distance(self, point):
+        if self.length <= 1e-9:
+            return 0.0
         return (self.dx * (point[1] - self.y) - self.dy * (point[0] - self.x)) / self.length
 
     def contains_projection(self, point):
+        if self.length <= 1e-9:
+            return False
         projection = (point[0] - self.x) * self.dx + (point[1] - self.y) * self.dy
         return 0 <= projection <= self.length ** 2
 
@@ -290,7 +294,6 @@ class LineObservation:
         if abs(distance) < buffer or side == 0:
             return None
         crossed = self.stable_side == -side and self.pending_side == side
-        self.stable_side = side
         self.pending_side = 0
         if crossed:
             if (
@@ -299,10 +302,13 @@ class LineObservation:
                 and self.last_crossed_ts is not None
                 and (clock_ts - self.last_crossed_ts) < cooldown_seconds
             ):
+                # Do not flip stable_side while suppressed by cooldown so jitter cannot double-count.
                 return None
+            self.stable_side = side
             if clock_ts is not None:
                 self.last_crossed_ts = clock_ts
             return "in" if side > 0 else "out"
+        self.stable_side = side
         return None
 
     def _intersects(self, line, point, distance):

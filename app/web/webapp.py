@@ -13,7 +13,13 @@ from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
 
 from app.core.alert_query import apply_alert_filters, parse_alert_filters
-from app.core.alert_stats import build_alert_trend, get_alert_period_spec
+from app.core.alert_stats import (
+    build_alert_trend,
+    get_alert_period_spec,
+    query_alert_channel_stats,
+    query_alert_daily_trend,
+    query_alert_trend,
+)
 from app.core.database_models import Algorithm, VideoSource, Alert, AlertReview, MLModel, SourceHealthLog, Workflow
 from app.core.database_models import db
 from app.config import (
@@ -1982,48 +1988,17 @@ def get_alert_trend():
 
     if period is not None:
         now = datetime.now()
-        spec = get_alert_period_spec(period, now=now)
-        alerts = apply_owner_scope(Alert.select(), Alert).where(
-            (Alert.alert_time >= spec.start) &
-            (Alert.alert_time < spec.end)
-        )
-        return jsonify(build_alert_trend(
-            spec.period,
-            (alert.alert_time for alert in alerts),
-            now=now,
-        ))
+        scoped = apply_owner_scope(Alert.select(), Alert)
+        return jsonify(query_alert_trend(scoped, period, now=now))
 
     # 兼容旧版按最近若干自然日查询的接口参数。
     days = request.args.get('days', 7, type=int)
     days = max(1, min(days, 30))
 
-    # 计算日期范围
     end_date = datetime.now().replace(hour=23, minute=59, second=59)
-    start_date = (end_date - timedelta(days=days-1)).replace(hour=0, minute=0, second=0)
-
-    # 查询所有告警
-    alerts = apply_owner_scope(Alert.select(), Alert).where(
-        (Alert.alert_time >= start_date) &
-        (Alert.alert_time <= end_date)
-    )
-
-    # 按日期统计
-    result_dict = {}
-    for alert in alerts:
-        alert_date = alert.alert_time.date()
-        result_dict[alert_date] = result_dict.get(alert_date, 0) + 1
-
-    # 填充缺失的日期
-    trend = []
-    current_date = start_date.date()
-    while current_date <= end_date.date():
-        trend.append({
-            'date': current_date.strftime('%Y-%m-%d'),
-            'count': result_dict.get(current_date, 0)
-        })
-        current_date += timedelta(days=1)
-
-    return jsonify({'trend': trend})
+    start_date = (end_date - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0)
+    scoped = apply_owner_scope(Alert.select(), Alert)
+    return jsonify({'trend': query_alert_daily_trend(scoped, start_date, end_date)})
 
 @app.route('/api/alerts/channel-stats', methods=['GET'])
 @require_auth
@@ -2033,17 +2008,9 @@ def get_alert_channel_stats():
     now = datetime.now()
     spec = get_alert_period_spec(period, now=now)
 
-    # 统计时间范围内各通道的告警数量
-    counts = {}
-    alerts = apply_owner_scope(
-        Alert.select(Alert.video_source).where(
-            (Alert.alert_time >= spec.start) &
-            (Alert.alert_time < spec.end)
-        ),
-        Alert,
-    )
-    for alert in alerts:
-        counts[alert.video_source_id] = counts.get(alert.video_source_id, 0) + 1
+    # 在数据库侧按通道聚合告警数量，避免加载全部 ORM 行
+    scoped = apply_owner_scope(Alert.select(), Alert)
+    counts = query_alert_channel_stats(scoped, period=spec.period, now=now)
 
     # 返回所有视频源（无告警的通道 count 为 0），按告警数降序
     channels = []

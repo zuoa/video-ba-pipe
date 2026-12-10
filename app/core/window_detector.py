@@ -6,11 +6,115 @@
 1. simple: 简单时间抑制（X秒内只触发1次）
 2. window: 时间窗口检测（窗口内检测比例/连续次数达到阈值）
 """
+import math
+import threading
 import time
 from collections import deque
 from typing import Dict, Tuple, Optional
 
 from app import logger
+
+
+class _IncrementalWindowState:
+    """O(1)-amortized sliding window tracker for monotonic timestamp streams."""
+
+    __slots__ = (
+        'window_size',
+        'entries',
+        'runs',
+        'seq',
+        'last_ts',
+        'last_query_ts',
+        'total_count',
+        'detection_count',
+        'max_consecutive',
+        'valid',
+    )
+
+    def __init__(self, window_size: float = 0.0):
+        self.window_size = float(window_size)
+        self.entries: deque = deque()  # (ts, detected, seq)
+        self.runs: deque = deque()  # [start_seq, end_seq]
+        self.seq = 0
+        self.last_ts = float('-inf')
+        self.last_query_ts = float('-inf')
+        self.total_count = 0
+        self.detection_count = 0
+        self.max_consecutive = 0
+        self.valid = True
+
+    def invalidate(self):
+        self.valid = False
+        self.entries.clear()
+        self.runs.clear()
+        self.total_count = 0
+        self.detection_count = 0
+        self.max_consecutive = 0
+
+    def _pop_oldest(self):
+        _, old_det, old_seq = self.entries.popleft()
+        self.total_count -= 1
+        if old_det:
+            self.detection_count -= 1
+            if self.runs and self.runs[0][0] == old_seq:
+                old_len = self.runs[0][1] - self.runs[0][0] + 1
+                if self.runs[0][0] == self.runs[0][1]:
+                    self.runs.popleft()
+                else:
+                    self.runs[0][0] += 1
+                if self.max_consecutive == old_len:
+                    self.max_consecutive = -1
+
+    def append(self, ts: float, detected: bool, evicted_count: int = 0):
+        if not self.valid:
+            return
+        if ts < self.last_ts:
+            self.invalidate()
+            return
+        while evicted_count > 0 and self.entries:
+            self._pop_oldest()
+            evicted_count -= 1
+        seq = self.seq
+        self.seq = seq + 1
+        self.last_ts = ts
+        self.entries.append((ts, detected, seq))
+        self.total_count += 1
+        if detected:
+            self.detection_count += 1
+            if self.runs and self.runs[-1][1] == seq - 1:
+                self.runs[-1][1] = seq
+                run_len = self.runs[-1][1] - self.runs[-1][0] + 1
+            else:
+                self.runs.append([seq, seq])
+                run_len = 1
+            if self.max_consecutive >= 0 and run_len > self.max_consecutive:
+                self.max_consecutive = run_len
+
+    def query(self, current_time: float, window_size: float) -> Optional[dict]:
+        if not self.valid or window_size != self.window_size:
+            return None
+        if current_time < self.last_query_ts or current_time < self.last_ts:
+            return None
+        self.last_query_ts = current_time
+        window_start = current_time - window_size
+        while self.entries and self.entries[0][0] < window_start:
+            self._pop_oldest()
+        if self.total_count == 0:
+            return None
+        if self.max_consecutive < 0:
+            self.max_consecutive = max(
+                (r[1] - r[0] + 1 for r in self.runs),
+                default=0,
+            )
+        return {
+            'total_count': self.total_count,
+            'detection_count': self.detection_count,
+            'detection_ratio': self.detection_count / self.total_count,
+            'max_consecutive': self.max_consecutive,
+            'window_start': window_start,
+            'window_end': current_time,
+            'window_size': window_size,
+        }
 
 
 class WindowDetector:
@@ -19,8 +123,10 @@ class WindowDetector:
     SUPPRESSION_LOG_INTERVAL_SECONDS = 10.0
 
     def __init__(self):
+        self._lock = threading.RLock()
         # 检测记录缓冲区: {(source_id, node_id): deque([(timestamp, has_detection, image_path), ...])}
         self.buffers: Dict[Tuple[int, str], deque] = {}
+        self._inc_states: Dict[Tuple[int, str], _IncrementalWindowState] = {}
 
         # 触发条件配置: {(source_id, node_id): trigger_config_dict}
         self.configs: Dict[Tuple[int, str], dict] = {}
@@ -84,9 +190,12 @@ class WindowDetector:
                 f"Node={node_id}: {normalized_config}"
             )
 
-        if self.configs.get(key) == normalized_config:
-            return
-        self.configs[key] = normalized_config
+        with self._lock:
+            if self.configs.get(key) == normalized_config:
+                return
+            self.configs[key] = normalized_config
+            self._inc_states.pop(key, None)
+            self.stats_cache.pop(key, None)
         logger.info(log_message)
 
     def load_suppression(self, source_id: int, node_id: str, suppression_config: dict):
@@ -135,20 +244,28 @@ class WindowDetector:
         """
         key = (source_id, node_id)
 
-        # 初始化缓冲区
-        if key not in self.buffers:
-            self.buffers[key] = deque(maxlen=self.max_records_per_buffer)
+        with self._lock:
+            # 初始化缓冲区
+            buf = self.buffers.get(key)
+            if buf is None:
+                buf = deque(maxlen=self.max_records_per_buffer)
+                self.buffers[key] = buf
 
-        # 添加记录（包含图片路径）
-        record = (timestamp, has_detection, image_path)
-        self.buffers[key].append(record)
+            was_full = buf.maxlen is not None and len(buf) >= buf.maxlen
+            # 添加记录（包含图片路径）
+            record = (timestamp, bool(has_detection), image_path)
+            buf.append(record)
 
-        # 清除该节点的缓存
-        if key in self.stats_cache:
-            del self.stats_cache[key]
+            inc = self._inc_states.get(key)
+            if inc is not None:
+                evicted = 1 if (was_full and len(inc.entries) >= buf.maxlen) else 0
+                inc.append(timestamp, bool(has_detection), evicted_count=evicted)
 
-        # 定期清理
-        self._periodic_cleanup()
+            # 清除该节点的缓存
+            self.stats_cache.pop(key, None)
+
+            # 定期清理
+            self._periodic_cleanup()
 
     def check_condition(self, source_id: int, node_id: str, current_time: float) -> Tuple[bool, Optional[dict]]:
         """
@@ -218,13 +335,13 @@ class WindowDetector:
         if not suppression.get('enable', False):
             return True, None
 
-        # 检查是否在抑制期内
+        # 检查是否在抑制期内（对 NTP 时钟回拨免疫：仅 0 <= elapsed < cooldown 时抑制）
         last_trigger = self.last_trigger_times.get(key, 0)
         cooldown_seconds = suppression['seconds']
+        time_since_trigger = current_time - last_trigger
 
-        if current_time - last_trigger < cooldown_seconds:
+        if 0.0 <= time_since_trigger < cooldown_seconds:
             # 在抑制期内
-            time_since_trigger = current_time - last_trigger
             last_log_time = self.last_suppression_log_times.get(key, float('-inf'))
             if current_time - last_log_time >= self.SUPPRESSION_LOG_INTERVAL_SECONDS:
                 self.last_suppression_log_times[key] = current_time
@@ -263,57 +380,107 @@ class WindowDetector:
             logger.info(f"[WindowDetector] 记录告警触发 Source={source_id}, Node={node_id}，未配置抑制")
 
     def _get_window_stats(self, key: Tuple[int, str], current_time: float, config: dict) -> dict:
-        """获取窗口统计（带缓存）"""
-        
-        # 检查缓存
-        if key in self.stats_cache:
-            cache_time, cached_stats = self.stats_cache[key]
-            if current_time - cache_time < self.cache_ttl:
-                return cached_stats
-        
-        # 计算统计
-        stats = self._calculate_stats(key, current_time, config)
-        
-        # 更新缓存
-        self.stats_cache[key] = (current_time, stats)
-        
-        return stats
-    
-    def _calculate_stats(self, key: Tuple[int, str], current_time: float, config: dict) -> dict:
-        """计算窗口统计"""
-        if key not in self.buffers:
-            return self._empty_stats()
-        
-        window_size = config['window_size']
+        """获取窗口统计（带缓存，支持时钟回拨安全检查）"""
+        with self._lock:
+            if key in self.stats_cache:
+                cache_time, cached_stats = self.stats_cache[key]
+                elapsed = current_time - cache_time
+                if 0.0 <= elapsed < self.cache_ttl:
+                    return cached_stats
+
+            stats = self._calculate_stats(key, current_time, config)
+            self.stats_cache[key] = (current_time, stats)
+            return stats
+
+    def _rebuild_incremental_state(self, key: Tuple[int, str], current_time: float, window_size: float) -> _IncrementalWindowState:
+        records = self.buffers.get(key)
+        state = _IncrementalWindowState(window_size)
+        if not records:
+            state.last_query_ts = current_time
+            return state
         window_start = current_time - window_size
-        
-        records = self.buffers[key]
-        
-        # 过滤窗口内的记录
-        window_records = [
-            (ts, detected, img_path) for ts, detected, img_path in records
-            if ts >= window_start
-        ]
-        
-        if not window_records:
+        prev_ts = float('-inf')
+        for ts, detected, _ in records:
+            if ts < prev_ts:
+                state.invalidate()
+                return state
+            prev_ts = ts
+            if ts > current_time:
+                state.invalidate()
+                return state
+            if ts >= window_start:
+                state.append(ts, bool(detected))
+            else:
+                state.last_ts = ts
+        state.last_query_ts = current_time
+        return state
+
+    def _calculate_stats(self, key: Tuple[int, str], current_time: float, config: dict) -> dict:
+        """计算窗口统计（单调流 O(1) 均摊，乱序/回溯查询自动回退全量精确扫描）"""
+        records = self.buffers.get(key)
+        if not records:
             return self._empty_stats()
-        
-        # 统计
-        total_count = len(window_records)
-        detection_count = sum(1 for _, detected, _ in window_records if detected)
-        detection_ratio = detection_count / total_count if total_count > 0 else 0
-        
-        # 计算最大连续检测数
-        max_consecutive = self._calc_max_consecutive(window_records)
-        
+
+        window_size = float(config['window_size'])
+        if not math.isfinite(window_size) or window_size <= 0:
+            return self._empty_stats()
+
+        inc = self._inc_states.get(key)
+        if inc is not None and inc.valid and inc.window_size == window_size:
+            fast = inc.query(current_time, window_size)
+            if fast is not None:
+                return fast
+            if inc.total_count == 0 and current_time >= inc.last_ts and current_time >= inc.last_query_ts:
+                return self._empty_stats()
+
+        # First query or window_size changed: try seeding incremental state for subsequent O(1) calls.
+        if inc is None or inc.window_size != window_size:
+            rebuilt = self._rebuild_incremental_state(key, current_time, window_size)
+            if rebuilt.valid:
+                self._inc_states[key] = rebuilt
+                if rebuilt.total_count == 0:
+                    return self._empty_stats()
+                if rebuilt.max_consecutive < 0:
+                    rebuilt.max_consecutive = max((r[1] - r[0] + 1 for r in rebuilt.runs), default=0)
+                return {
+                    'total_count': rebuilt.total_count,
+                    'detection_count': rebuilt.detection_count,
+                    'detection_ratio': rebuilt.detection_count / rebuilt.total_count,
+                    'max_consecutive': rebuilt.max_consecutive,
+                    'window_start': current_time - window_size,
+                    'window_end': current_time,
+                    'window_size': window_size,
+                }
+
+        # Exact single-pass fallback for out-of-order timestamps or historical queries.
+        window_start = current_time - window_size
+        total_count = 0
+        detection_count = 0
+        max_consecutive = 0
+        current_consecutive = 0
+
+        for ts, detected, _ in records:
+            if window_start <= ts <= current_time:
+                total_count += 1
+                if detected:
+                    detection_count += 1
+                    current_consecutive += 1
+                    if current_consecutive > max_consecutive:
+                        max_consecutive = current_consecutive
+                else:
+                    current_consecutive = 0
+
+        if total_count == 0:
+            return self._empty_stats()
+
         return {
             'total_count': total_count,
             'detection_count': detection_count,
-            'detection_ratio': detection_ratio,
+            'detection_ratio': detection_count / total_count,
             'max_consecutive': max_consecutive,
             'window_start': window_start,
             'window_end': current_time,
-            'window_size': window_size
+            'window_size': window_size,
         }
     
     def _calc_max_consecutive(self, records: list) -> int:
@@ -373,28 +540,30 @@ class WindowDetector:
         config = self.configs[key]
         stats = self._get_window_stats(key, current_time, config)
 
-        # 添加配置信息
-        stats['config'] = config
-
-        return stats
+        # 返回新副本，避免原地修改 stats_cache 中的缓存对象
+        result = dict(stats)
+        result['config'] = config
+        return result
 
     def clear_buffer(self, source_id: int, node_id: str):
         """清空指定的缓冲区"""
         key = (source_id, node_id)
-        if key in self.buffers:
-            self.buffers[key].clear()
-            logger.info(f"[WindowDetector] 清空缓冲区 Source={source_id}, Node={node_id}")
-        if key in self.stats_cache:
-            del self.stats_cache[key]
-        if key in self.configs:
-            del self.configs[key]
-        if key in self.suppression_configs:
-            del self.suppression_configs[key]
-            logger.info(f"[WindowDetector] 清空抑制配置 Source={source_id}, Node={node_id}")
-        if key in self.last_trigger_times:
-            del self.last_trigger_times[key]
-            logger.info(f"[WindowDetector] 清空触发时间记录 Source={source_id}, Node={node_id}")
-        self.last_suppression_log_times.pop(key, None)
+        with self._lock:
+            if key in self.buffers:
+                self.buffers[key].clear()
+                logger.info(f"[WindowDetector] 清空缓冲区 Source={source_id}, Node={node_id}")
+            self._inc_states.pop(key, None)
+            if key in self.stats_cache:
+                del self.stats_cache[key]
+            if key in self.configs:
+                del self.configs[key]
+            if key in self.suppression_configs:
+                del self.suppression_configs[key]
+                logger.info(f"[WindowDetector] 清空抑制配置 Source={source_id}, Node={node_id}")
+            if key in self.last_trigger_times:
+                del self.last_trigger_times[key]
+                logger.info(f"[WindowDetector] 清空触发时间记录 Source={source_id}, Node={node_id}")
+            self.last_suppression_log_times.pop(key, None)
     
     def get_memory_usage(self) -> dict:
         """获取内存使用情况"""
@@ -439,10 +608,10 @@ class WindowDetector:
 
         records = self.buffers[key]
 
-        # 过滤窗口内的记录
+        # 过滤窗口内的记录（包含上下界 [window_start, current_time]）
         window_records = [
             (ts, detected, img_path) for ts, detected, img_path in records
-            if ts >= window_start
+            if window_start <= ts <= current_time
         ]
 
         return window_records

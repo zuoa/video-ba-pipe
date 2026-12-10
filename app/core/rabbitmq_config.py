@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional, Tuple
 
 from app import logger
 from app.core.database_models import SystemSetting
+from app.core.setting_store import coerce_bool as _safe_bool, coerce_int as _bounded_int
 
 
 RABBITMQ_SETTING_KEY = "rabbitmq_config"
@@ -45,26 +46,6 @@ class RabbitMqConfig:
             result["password_configured"] = bool(self.password)
             result["password"] = ""
         return result
-
-
-def _safe_bool(value: Any, default: bool) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes", "on"}:
-            return True
-        if normalized in {"false", "0", "no", "off", ""}:
-            return False
-    return default if value is None else bool(value)
-
-
-def _bounded_int(value: Any, default: int, minimum: int, maximum: int) -> int:
-    try:
-        parsed = int(value)
-    except (TypeError, ValueError):
-        parsed = default
-    return min(maximum, max(minimum, parsed))
 
 
 def normalize_rabbitmq_config(

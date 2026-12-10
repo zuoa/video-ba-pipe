@@ -1137,23 +1137,6 @@ class WorkflowExecutor:
         # 加载算法
         self._load_algorithms()
         self._load_external_apis()
-    
-    def _get_parallel_branch_nodes(self):
-        branch_nodes = []
-        for next_info in self.execution_graph.get(self.source_node.node_id, []):
-            next_id = next_info['target']
-            if next_id in self.nodes:
-                branch_nodes.append(next_id)
-        return branch_nodes
-
-    def _calculate_node_indegrees(self):
-        """计算每个节点的入度（前驱节点数量）"""
-        indegrees = {node_id: 0 for node_id in self.nodes.keys()}
-        for conn in self.connections:
-            to_id = conn['to']
-            if to_id in indegrees:
-                indegrees[to_id] += 1
-        return indegrees
 
     def _calculate_node_indegrees_for_subset(self, node_subset):
         """计算节点子集中每个节点的入度（只计算子集内的前驱节点）"""
@@ -3123,10 +3106,12 @@ class WorkflowExecutor:
             return None
 
         upstream_node_id, upstream_payload = next(iter(upstream_results.items()))
-        frame = context.get('frame')
-        frame_height = frame_width = None
-        if frame is not None and getattr(frame, 'ndim', 0) >= 2:
-            frame_height, frame_width = frame.shape[:2]
+        frame_width = context.get('frame_width')
+        frame_height = context.get('frame_height')
+        if not frame_width or not frame_height:
+            frame = context.get('frame')
+            if frame is not None and getattr(frame, 'ndim', 0) >= 2:
+                frame_height, frame_width = frame.shape[:2]
 
         try:
             filtered, stats = filter_detections_by_size(
@@ -3246,8 +3231,7 @@ class WorkflowExecutor:
         return upstream_results
     
     def _handle_roi_draw_node(self, node_id, context):
-        frame = context.get('frame')
-        if frame is None:
+        if context.get('frame_nv12') is None and context.get('frame') is None:
             logger.warning(f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 输入帧为空")
             return None
 
@@ -3272,45 +3256,34 @@ class WorkflowExecutor:
         if warned_nodes is not None:
             warned_nodes.discard(node_id)
 
-        # 不再写入全局context，避免污染同一层级的其他节点
-        # ROI配置现在完全通过算法节点查找上游节点来获取
-        # context['roi_regions'] = roi_regions
-
-        # 打印详细的ROI配置信息
-        for idx, roi in enumerate(roi_regions):
-            polygon = roi.get('polygon', [])
-            points = roi.get('points', [])
-
-            # 优先使用polygon，其次points
-            vertex_data = polygon if polygon else points
-
-            if vertex_data:
-                # 检查坐标格式
-                if isinstance(vertex_data[0], dict):
-                    # 相对坐标格式 [{"x": 0.1, "y": 0.2}, ...]
-                    vertex_str = ", ".join([f"({p.get('x', 0):.3f}, {p.get('y', 0):.3f})" for p in vertex_data])
-                    logger.debug(
-                        f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 区域{idx + 1}: "
-                        f"名称={roi.get('name', '未命名')}, "
-                        f"模式={roi.get('mode', 'N/A')}, "
-                        f"顶点数={len(vertex_data)}, "
-                        f"顶点坐标(相对): [{vertex_str}]"
-                    )
+        if logger.isEnabledFor(logging.DEBUG):
+            for idx, roi in enumerate(roi_regions):
+                polygon = roi.get('polygon', [])
+                points = roi.get('points', [])
+                vertex_data = polygon if polygon else points
+                if vertex_data:
+                    if isinstance(vertex_data[0], dict):
+                        vertex_str = ", ".join([f"({p.get('x', 0):.3f}, {p.get('y', 0):.3f})" for p in vertex_data])
+                        logger.debug(
+                            f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 区域{idx + 1}: "
+                            f"名称={roi.get('name', '未命名')}, "
+                            f"模式={roi.get('mode', 'N/A')}, "
+                            f"顶点数={len(vertex_data)}, "
+                            f"顶点坐标(相对): [{vertex_str}]"
+                        )
+                    else:
+                        vertex_str = ", ".join([f"({p[0]}, {p[1]})" for p in vertex_data])
+                        logger.debug(
+                            f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 区域{idx + 1}: "
+                            f"名称={roi.get('name', '未命名')}, "
+                            f"模式={roi.get('mode', 'N/A')}, "
+                            f"顶点数={len(vertex_data)}, "
+                            f"顶点坐标(绝对): [{vertex_str}]"
+                        )
                 else:
-                    # 绝对坐标格式 [[x1, y1], [x2, y2], ...]
-                    vertex_str = ", ".join([f"({p[0]}, {p[1]})" for p in vertex_data])
-                    logger.debug(
-                        f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 区域{idx + 1}: "
-                        f"名称={roi.get('name', '未命名')}, "
-                        f"模式={roi.get('mode', 'N/A')}, "
-                        f"顶点数={len(vertex_data)}, "
-                        f"顶点坐标(绝对): [{vertex_str}]"
-                    )
-            else:
-                logger.warning(f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 区域{idx + 1}: 没有顶点数据")
-
-        logger.debug(f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 共配置了 {len(roi_regions)} 个ROI区域")
-        logger.debug(f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 完整ROI数据: {roi_regions}")
+                    logger.warning(f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 区域{idx + 1}: 没有顶点数据")
+            logger.debug(f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 共配置了 {len(roi_regions)} 个ROI区域")
+            logger.debug(f"[Workflow-{self.workflow_id}] 热区绘制节点 {node_id} 完整ROI数据: {roi_regions}")
 
         return context
 
@@ -3704,11 +3677,17 @@ class WorkflowExecutor:
         """执行单个节点（不处理后续节点）"""
         return self._execute_node(node_id, context)
 
-    def _execute_branch(self, node_id, context):
+    def _execute_branch(self, node_id, context, _visited=None):
         """
         执行节点分支：从该节点开始，按连接关系递归执行所有下游节点
         用于算法节点和函数节点的分支执行
         """
+        visited = set() if _visited is None else set(_visited)
+        if node_id in visited:
+            logger.warning(f"[Workflow-{self.workflow_id}] 分支执行检测到循环引用，中止节点 {node_id}")
+            return
+        visited.add(node_id)
+
         result = self._execute_node(node_id, context)
         if result is None:
             return
@@ -3757,7 +3736,7 @@ class WorkflowExecutor:
             # 继续执行下游节点（分支隔离 context，避免污染）
             branch_context = context.copy()
             branch_context['_routing_from_node_id'] = node_id
-            self._execute_branch(next_id, branch_context)
+            self._execute_branch(next_id, branch_context, _visited=visited)
 
     def _execute_level_nodes(self, level_nodes, context, executor=None):
         """
@@ -3839,6 +3818,15 @@ class WorkflowExecutor:
             # 其他节点（roi_draw, condition, output, alert）：直接执行单个节点
             self._execute_single_node(node_id, context)
 
+    def _get_cached_topology_levels(self):
+        signature = (tuple(self.nodes.keys()), len(self.connections))
+        cached = getattr(self, '_cached_topology_levels', None)
+        if cached is not None and cached[0] == signature:
+            return cached[1]
+        levels = self._build_topology_levels()
+        self._cached_topology_levels = (signature, levels)
+        return levels
+
     def _execute_by_topology_levels(self, executor, context):
         """
         按拓扑层级执行所有节点
@@ -3846,7 +3834,7 @@ class WorkflowExecutor:
         # 同一帧的浅拷贝共享已通过入边门控的延迟执行节点。
         context['_routed_topology_nodes'] = set()
         self._prepare_time_schedule_gates(context)
-        levels = self._build_topology_levels()
+        levels = self._get_cached_topology_levels()
         logger.debug(f"[Workflow-{self.workflow_id}] 共有 {len(levels)} 个拓扑层级，开始按层级执行...")
 
         for level_idx, level_nodes in enumerate(levels):
@@ -3896,32 +3884,6 @@ class WorkflowExecutor:
             return b, g, r
         except Exception:
             return 0, 0, 255
-
-    def _draw_test_detections(self, frame_rgb: np.ndarray, detections: List[dict], label_color: str) -> Optional[np.ndarray]:
-        """在测试帧上绘制检测框（兜底方案）"""
-        if frame_rgb is None:
-            return None
-
-        canvas = cv2.cvtColor(frame_rgb.copy(), cv2.COLOR_RGB2BGR)
-        box_color = self._parse_label_color_bgr(label_color)
-
-        for det in detections or []:
-            box = det.get('box') or det.get('bbox')
-            box_coords = BaseAlgorithm._normalize_box_for_canvas(box, canvas.shape[1], canvas.shape[0])
-            if box_coords is None:
-                continue
-
-            x1, y1, x2, y2 = box_coords
-
-            cv2.rectangle(canvas, (x1, y1), (x2, y2), box_color, 2)
-
-            label_name = det.get('label_name') or det.get('label') or 'object'
-            confidence = det.get('confidence')
-            text = f"{label_name} {confidence:.2f}" if isinstance(confidence, (int, float)) else str(label_name)
-            text_y = y1 - 8 if y1 > 20 else y1 + 18
-            cv2.putText(canvas, text, (x1, text_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, box_color, 2, cv2.LINE_AA)
-
-        return canvas
 
     def _resolve_visualizer_node_id(self, node_id: Optional[str]) -> Optional[str]:
         """递归向上查找最近的算法节点，用于告警图片可视化。"""
@@ -4696,12 +4658,6 @@ class WorkflowExecutor:
                     confirmation_seconds=int(review.get('confirmation_seconds', 60)),
                     publish_to_mq=bool(alert_node.publish_to_mq),
                 )
-        self._cache_output_result(
-            node_id=node_id,
-            alert_triggered=True,
-            detection_count=detection_count,
-            trigger_reason='满足触发条件并创建告警'
-        )
         logger.info(f"[Workflow-{self.workflow_id}] Alert 创建成功，ID: {alert.id}")
         logger.info(f"[Workflow-{self.workflow_id}] 数据库中的 alert_message: {alert.alert_message[:200] if alert.alert_message else 'None'}...")
         logger.info(f"[Workflow-{self.workflow_id}] 输出节点 {node_id} 创建告警，类型: {alert_type}, 级别: {alert_level}, 检测序列包含 {len(detection_images)} 张图片")

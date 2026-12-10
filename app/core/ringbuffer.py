@@ -72,8 +72,12 @@ class VideoRingBuffer:
                     resource_tracker.unregister(f"/{self.shm.name}", 'shared_memory')
                 self.shm.close()
                 raise ValueError(f"Invalid shared video buffer layout: {name}")
-        self.fps = fps
-        self.capacity = fps * duration_seconds
+        self.fps = int(fps)
+        self.capacity = self.fps * int(duration_seconds)
+        if self.capacity < 1:
+            raise ValueError(
+                f"VideoRingBuffer capacity must be >= 1, got fps={fps}, duration_seconds={duration_seconds}"
+            )
         self.timestamp_size = 8 * self.capacity
         self.slot_seq_size = 8 * self.capacity
         self.total_size = (

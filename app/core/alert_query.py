@@ -49,7 +49,7 @@ def parse_iso_datetime(value: Optional[str]) -> Optional[datetime]:
     text = str(value).strip()
     if not text:
         return None
-    if text.endswith('Z'):
+    if text.endswith(('Z', 'z')):
         text = text[:-1] + '+00:00'
     try:
         parsed = datetime.fromisoformat(text)

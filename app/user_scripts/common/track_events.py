@@ -178,18 +178,37 @@ def point_in_polygon(x: float, y: float, polygon: Sequence[Tuple[float, float]])
     return inside
 
 
+def _resolve_roi_polygons(
+    roi_regions: Optional[List[dict]],
+    width: int,
+    height: int,
+) -> List[Tuple[List[Tuple[float, float]], str]]:
+    resolved: List[Tuple[List[Tuple[float, float]], str]] = []
+    for index, region in enumerate(roi_regions or []):
+        polygon = _region_points(region, width, height)
+        if polygon:
+            name = region.get("name") or region.get("label") or f"roi-{index + 1}"
+            resolved.append((polygon, str(name)))
+    return resolved
+
+
 def _inside_any_roi(
     x: float,
     y: float,
     roi_regions: Optional[List[dict]],
     width: int,
     height: int,
+    *,
+    resolved_polygons: Optional[List[Tuple[List[Tuple[float, float]], str]]] = None,
 ) -> Tuple[bool, Optional[str]]:
-    for index, region in enumerate(roi_regions or []):
-        polygon = _region_points(region, width, height)
-        if polygon and point_in_polygon(x, y, polygon):
-            name = region.get("name") or region.get("label") or f"roi-{index + 1}"
-            return True, str(name)
+    polygons = (
+        resolved_polygons
+        if resolved_polygons is not None
+        else _resolve_roi_polygons(roi_regions, width, height)
+    )
+    for polygon, name in polygons:
+        if point_in_polygon(x, y, polygon):
+            return True, name
     return False, None
 
 
@@ -259,6 +278,12 @@ def apply_event(
             state["tracks"].clear()
         state["last_sample_ts"] = now
 
+    resolved_roi_polygons = (
+        _resolve_roi_polygons(roi_regions, width, height)
+        if (event == EVENT_REGION_CROSS and width > 0 and height > 0 and roi_regions)
+        else []
+    )
+
     for det in detections or []:
         if not isinstance(det, dict):
             continue
@@ -309,25 +334,16 @@ def apply_event(
         live_ids.add(track_id)
 
         dwell = max(0.0, now - float(record["first_seen_ts"]))
-        xy_points = _window_points(points, now, settings["min_dwell_seconds"])
-        if len(xy_points) < 2:
-            xy_points = [(cx, cy) for _, cx, cy in points]
-        displace = _max_radius(xy_points or [(center[0], center[1])])
-        history = [{"ts": float(ts), "cx": float(cx), "cy": float(cy)} for ts, cx, cy in points]
-
         matched = False
-        extra: Dict[str, Any] = {
-            "event": event,
-            "event_label": EVENT_LABELS[event],
-            "dwell_seconds": dwell,
-            "first_seen_ts": float(record["first_seen_ts"]),
-            "last_seen_ts": now,
-            "displace_px": displace,
-            "history": history,
-        }
+        displace: Optional[float] = None
+        cross_extra: Optional[Dict[str, Any]] = None
 
         if event in (EVENT_LOITER, EVENT_STAY):
             if dwell >= settings["min_dwell_seconds"]:
+                xy_points = _window_points(points, now, settings["min_dwell_seconds"])
+                if len(xy_points) < 2:
+                    xy_points = [(cx, cy) for _, cx, cy in points]
+                displace = _max_radius(xy_points or [(center[0], center[1])])
                 min_displace = settings["min_displace_px"]
                 max_displace = settings["max_displace_px"]
                 too_still = min_displace is not None and float(min_displace) > 0 and displace < float(min_displace)
@@ -338,7 +354,14 @@ def apply_event(
             if width <= 0 or height <= 0 or not roi_regions:
                 metadata["roi_missing"] = True
             else:
-                inside, roi_name = _inside_any_roi(center[0], center[1], roi_regions, width, height)
+                inside, roi_name = _inside_any_roi(
+                    center[0],
+                    center[1],
+                    roi_regions,
+                    width,
+                    height,
+                    resolved_polygons=resolved_roi_polygons,
+                )
                 prev_inside = record.get("inside")
                 prev_roi_name = record.get("roi_name")
                 prev_center = record.get("last_center")
@@ -359,13 +382,29 @@ def apply_event(
                 )
                 if edge and _direction_ok(dx, dy, settings["cross_direction"]):
                     matched = True
-                    extra.update({
+                    cross_extra = {
                         "cross_mode": "enter" if entered else "exit",
                         "cross_direction": settings["cross_direction"],
                         "roi_name": roi_name if entered else prev_roi_name,
-                    })
+                    }
 
         if matched:
+            if displace is None:
+                xy_points = _window_points(points, now, settings["min_dwell_seconds"])
+                if len(xy_points) < 2:
+                    xy_points = [(cx, cy) for _, cx, cy in points]
+                displace = _max_radius(xy_points or [(center[0], center[1])])
+            extra: Dict[str, Any] = {
+                "event": event,
+                "event_label": EVENT_LABELS[event],
+                "dwell_seconds": dwell,
+                "first_seen_ts": float(record["first_seen_ts"]),
+                "last_seen_ts": now,
+                "displace_px": displace,
+                "history": [{"ts": float(ts), "cx": float(cx), "cy": float(cy)} for ts, cx, cy in points],
+            }
+            if cross_extra:
+                extra.update(cross_extra)
             output = _annotate(det, **extra)
             output["track_id"] = track_id
             emitted.append(output)

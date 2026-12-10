@@ -203,6 +203,8 @@ def _apply_schema_changes():
         _ensure_workflow_columns()
     if db.table_exists(AlertReview._meta.table_name):
         _ensure_alert_review_columns()
+    if db.table_exists(Alert._meta.table_name):
+        _ensure_text_column(Alert._meta.table_name, 'created_by', 'admin')
     _ensure_portability_columns(create_indexes=False)
     _ensure_people_crossing_event_columns()
     # 创建所有数据库表，按依赖顺序
@@ -215,6 +217,7 @@ def _apply_schema_changes():
     _ensure_portability_columns()
     _normalize_existing_records()
     _ensure_workflow_indexes()
+    _ensure_alert_indexes()
     _ensure_people_counting_schema()
 
     ensure_default_admin_user()
@@ -529,9 +532,8 @@ def _ensure_alert_review_columns():
             f'ALTER TABLE {table_name} ADD COLUMN publish_to_mq BOOLEAN NOT NULL DEFAULT TRUE'
         )
     if not _column_exists(table_name, 'confirmation_started_at'):
-        db.execute_sql(
-            f'ALTER TABLE {table_name} ADD COLUMN confirmation_started_at DATETIME NULL'
-        )
+        migrator = SchemaMigrator.from_database(db)
+        migrate(migrator.add_column(table_name, 'confirmation_started_at', pw.DateTimeField(null=True)))
     if not _column_exists(table_name, 'detection_summary'):
         db.execute_sql(
             f'ALTER TABLE {table_name} ADD COLUMN detection_summary TEXT NULL'
@@ -572,6 +574,24 @@ def _ensure_people_crossing_event_columns():
     _ensure_nullable_text_column(event_table, 'dedup_model_contract', 128)
     _ensure_nullable_blob_column(event_table, 'pending_embedding')
     _ensure_nullable_text_column(event_table, 'pending_embedding_contract', 128)
+
+
+def _ensure_alert_indexes():
+    alert_table = Alert._meta.table_name
+    if not db.table_exists(alert_table):
+        return
+    if not _has_columns_index(alert_table, ('alert_time',)):
+        db.execute_sql(
+            f"CREATE INDEX IF NOT EXISTS {alert_table}_alert_time "
+            f"ON {alert_table} (alert_time)"
+        )
+    if _column_exists(alert_table, 'created_by') and not _has_columns_index(
+        alert_table, ('created_by', 'alert_time')
+    ):
+        db.execute_sql(
+            f"CREATE INDEX IF NOT EXISTS {alert_table}_created_by_alert_time "
+            f"ON {alert_table} (created_by, alert_time)"
+        )
 
 
 def _ensure_people_counting_schema():

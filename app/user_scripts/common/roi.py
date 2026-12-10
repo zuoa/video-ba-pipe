@@ -255,7 +255,13 @@ def remap_detections_to_full_frame(
     return remapped
 
 
-def _mask_keep(box: Sequence[float], mask: np.ndarray, metric: str, threshold: float) -> bool:
+def _mask_keep(
+    box: Sequence[float],
+    mask: np.ndarray,
+    metric: str,
+    threshold: float,
+    integral: Optional[np.ndarray] = None,
+) -> bool:
     height, width = mask.shape[:2]
     normalized_box = BaseAlgorithm._normalize_box_for_canvas(box, width, height)
     if normalized_box is None:
@@ -277,7 +283,15 @@ def _mask_keep(box: Sequence[float], mask: np.ndarray, metric: str, threshold: f
         area = float((x2_inclusive - x1) * (y2_inclusive - y1))
         if area <= 0:
             return False
-        roi_pixels = float(np.count_nonzero(mask[y1:y2_inclusive, x1:x2_inclusive]))
+        if integral is not None:
+            roi_pixels = float(
+                int(integral[y2_inclusive, x2_inclusive])
+                - int(integral[y1, x2_inclusive])
+                - int(integral[y2_inclusive, x1])
+                + int(integral[y1, x1])
+            )
+        else:
+            roi_pixels = float(np.count_nonzero(mask[y1:y2_inclusive, x1:x2_inclusive]))
         return roi_pixels / area >= float(threshold)
 
     point_x = int(round((x1 + x2) / 2.0))
@@ -315,8 +329,72 @@ def filter_items_by_regions(
         ))
 
     fallback_mask = None
+    fallback_integral = None
     if fallback_regions:
         fallback_mask = BaseAlgorithm.create_roi_mask(tuple(frame_shape), fallback_regions)
+        if metric_normalized == "ioa":
+            fallback_integral = BaseAlgorithm.create_roi_integral(tuple(frame_shape), fallback_regions)
+
+    # Vectorized fast path when evaluating IOA via cached integral image with no anchored regions.
+    if fallback_integral is not None and not anchored_masks:
+        height, width = fallback_mask.shape[:2]
+        boxed_indices = []
+        raw_boxes = []
+        unboxed_indices = []
+        for idx, item in enumerate(items):
+            box = BaseAlgorithm._get_detection_box(item)
+            if box is None:
+                if keep_unboxed:
+                    unboxed_indices.append(idx)
+                continue
+            boxed_indices.append(idx)
+            raw_boxes.append(box[:4])
+
+        keep_flags = [False] * len(items)
+        for idx in unboxed_indices:
+            keep_flags[idx] = True
+
+        if raw_boxes:
+            arr = np.asarray(raw_boxes, dtype=np.float64)
+            finite = np.isfinite(arr).all(axis=1)
+            # Support normalized [0, 1] coordinates matching box_to_frame_pixels
+            norm_mask = (
+                finite
+                & (arr[:, 0] >= 0.0) & (arr[:, 0] <= 1.0)
+                & (arr[:, 1] >= 0.0) & (arr[:, 1] <= 1.0)
+                & (arr[:, 2] >= 0.0) & (arr[:, 2] <= 1.0)
+                & (arr[:, 3] >= 0.0) & (arr[:, 3] <= 1.0)
+                & (arr[:, 2] > arr[:, 0]) & (arr[:, 3] > arr[:, 1])
+            )
+            if np.any(norm_mask):
+                arr = arr.copy()
+                arr[norm_mask, 0] *= width
+                arr[norm_mask, 2] *= width
+                arr[norm_mask, 1] *= height
+                arr[norm_mask, 3] *= height
+
+            x1 = np.clip(np.rint(np.minimum(arr[:, 0], arr[:, 2])).astype(np.intp), 0, width - 1)
+            x2 = np.clip(np.rint(np.maximum(arr[:, 0], arr[:, 2])).astype(np.intp), 0, width - 1)
+            y1 = np.clip(np.rint(np.minimum(arr[:, 1], arr[:, 3])).astype(np.intp), 0, height - 1)
+            y2 = np.clip(np.rint(np.maximum(arr[:, 1], arr[:, 3])).astype(np.intp), 0, height - 1)
+            x2_inc = np.minimum(x2 + 1, width)
+            y2_inc = np.minimum(y2 + 1, height)
+            valid = finite & (x2 > x1) & (y2 > y1) & (x2_inc > x1) & (y2_inc > y1)
+            if np.any(valid):
+                v_idx = np.flatnonzero(valid)
+                vx1, vy1, vx2i, vy2i = x1[v_idx], y1[v_idx], x2_inc[v_idx], y2_inc[v_idx]
+                roi_pixels = (
+                    fallback_integral[vy2i, vx2i]
+                    - fallback_integral[vy1, vx2i]
+                    - fallback_integral[vy2i, vx1]
+                    + fallback_integral[vy1, vx1]
+                ).astype(np.float64)
+                areas = ((vx2i - vx1) * (vy2i - vy1)).astype(np.float64)
+                passed = (roi_pixels / areas) >= float(threshold)
+                for local_i in v_idx[passed].tolist():
+                    keep_flags[boxed_indices[local_i]] = True
+
+        return [item for item, keep in zip(items, keep_flags) if keep]
 
     filtered = []
     for item in items:
@@ -325,7 +403,9 @@ def filter_items_by_regions(
             if keep_unboxed:
                 filtered.append(item)
             continue
-        if fallback_mask is not None and _mask_keep(box, fallback_mask, metric_normalized, threshold):
+        if fallback_mask is not None and _mask_keep(
+            box, fallback_mask, metric_normalized, threshold, integral=fallback_integral
+        ):
             filtered.append(item)
             continue
         if any(_mask_keep(box, mask, anchor, threshold) for anchor, mask in anchored_masks):

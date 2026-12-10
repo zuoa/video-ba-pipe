@@ -10,6 +10,7 @@ from typing import Any, Dict, Optional
 from app import logger
 from app.core.database_models import SystemSetting
 from app.core.rabbitmq_config import RABBITMQ_SETTING_KEY, get_rabbitmq_config
+from app.core.setting_store import coerce_bool as _safe_bool, upsert_json_setting
 
 
 MESSAGE_QUEUE_SETTING_KEY = "message_queue_config"
@@ -23,18 +24,6 @@ class MessageQueueConfig:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
-
-
-def _safe_bool(value: Any, default: bool) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        normalized = value.strip().lower()
-        if normalized in {"true", "1", "yes", "on"}:
-            return True
-        if normalized in {"false", "0", "no", "off", ""}:
-            return False
-    return default if value is None else bool(value)
 
 
 def normalize_message_queue_config(data: Optional[Dict[str, Any]]) -> MessageQueueConfig:
@@ -72,18 +61,10 @@ def save_message_queue_config(
     if not isinstance(data, dict):
         raise ValueError("消息队列配置必须是 JSON 对象")
     config = normalize_message_queue_config(data)
-    record, _ = SystemSetting.get_or_create(
-        key=MESSAGE_QUEUE_SETTING_KEY,
-        defaults={
-            "value": "",
-            "description": "消息投递通道配置",
-            "updated_at": datetime.now(),
-            "updated_by": updated_by,
-        },
+    upsert_json_setting(
+        MESSAGE_QUEUE_SETTING_KEY,
+        config.to_dict(),
+        description="消息投递通道配置",
+        updated_by=updated_by,
     )
-    record.value = json.dumps(config.to_dict(), ensure_ascii=False)
-    record.description = "消息投递通道配置"
-    record.updated_at = datetime.now()
-    record.updated_by = updated_by
-    record.save()
     return config

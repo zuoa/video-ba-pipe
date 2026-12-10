@@ -50,6 +50,20 @@ class GalleryIndex:
         self.gallery_version = int(gallery_version)
         self.matrix = matrix
         self.people = people
+        # Pre-index unique people into dense int32 indices for vectorized O(N + P) search.
+        unique_people: List[tuple] = []
+        person_to_idx: Dict[int, int] = {}
+        person_idx = np.empty(len(people), dtype=np.int32)
+        for row_i, person_tuple in enumerate(people):
+            person_id = int(person_tuple[0])
+            idx = person_to_idx.get(person_id)
+            if idx is None:
+                idx = len(unique_people)
+                person_to_idx[person_id] = idx
+                unique_people.append(person_tuple)
+            person_idx[row_i] = idx
+        self._unique_people = unique_people
+        self._person_idx = person_idx
 
     @property
     def template_count(self) -> int:
@@ -57,29 +71,32 @@ class GalleryIndex:
 
     def search(self, embedding, top_k: int = 3) -> List[FaceSearchMatch]:
         query = normalize_embedding(embedding)
-        if self.matrix.size == 0:
+        if self.matrix.size == 0 or not self._unique_people:
             return []
         if self.matrix.shape[1] != query.shape[0]:
             raise ValueError(
                 f'特征维度不匹配: gallery={self.matrix.shape[1]}, query={query.shape[0]}'
             )
-        scores = self.matrix @ query
-        best_by_person: Dict[int, float] = {}
-        person_info = {}
-        for index, score in enumerate(scores.tolist()):
-            person_id, code, name = self.people[index]
-            if person_id not in best_by_person or score > best_by_person[person_id]:
-                best_by_person[person_id] = float(score)
-                person_info[person_id] = (code, name)
-        ordered = sorted(best_by_person.items(), key=lambda item: item[1], reverse=True)
+        scores = np.asarray(self.matrix @ query, dtype=np.float32).reshape(-1)
+        num_people = len(self._unique_people)
+        person_scores = np.full(num_people, -np.inf, dtype=np.float32)
+        np.maximum.at(person_scores, self._person_idx, scores)
+
+        k = min(max(1, int(top_k)), num_people)
+        if k < num_people:
+            top_indices = np.argpartition(person_scores, -k)[-k:]
+        else:
+            top_indices = np.arange(num_people, dtype=np.intp)
+        top_indices = top_indices[np.argsort(person_scores[top_indices])[::-1]]
+
         return [
             FaceSearchMatch(
-                person_id=person_id,
-                person_code=person_info[person_id][0],
-                person_name=person_info[person_id][1],
-                similarity=score,
+                person_id=int(self._unique_people[idx][0]),
+                person_code=self._unique_people[idx][1],
+                person_name=self._unique_people[idx][2],
+                similarity=float(person_scores[idx]),
             )
-            for person_id, score in ordered[:max(1, int(top_k))]
+            for idx in top_indices.tolist()
         ]
 
 
@@ -97,6 +114,9 @@ class GalleryIndexCache:
 
     def get(self, gallery_id: int) -> GalleryIndex:
         gallery = FaceGallery.get_by_id(int(gallery_id))
+        return self.get_for_gallery(gallery)
+
+    def get_for_gallery(self, gallery: FaceGallery) -> GalleryIndex:
         with self._lock:
             cached = self._indexes.get(gallery.id)
             if cached is not None and cached.gallery_version == gallery.gallery_version:

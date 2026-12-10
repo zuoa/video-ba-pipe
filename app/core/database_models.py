@@ -429,6 +429,12 @@ class Alert(BaseModel):
     detection_images = pw.TextField(null=True)
     created_by = pw.CharField(default='admin')
 
+    class Meta:
+        indexes = (
+            (('alert_time',), False),
+            (('created_by', 'alert_time'), False),
+        )
+
 
 class AlertReview(BaseModel):
     """One durable, one-shot follow-up inspection for an alert."""

@@ -56,8 +56,12 @@ class CompressedVideoRingBuffer:
         self.pixel_format = normalize_pixel_format(pixel_format)
         self.width, self.height = self._resolve_dimensions(frame_shape, width, height, self.pixel_format)
         self.frame_shape = get_storage_shape(self.width, self.height, self.pixel_format)
-        self.fps = fps
-        self.capacity = fps * duration_seconds
+        self.fps = int(fps)
+        self.capacity = self.fps * int(duration_seconds)
+        if self.capacity < 1:
+            raise ValueError(
+                f"CompressedVideoRingBuffer capacity must be >= 1, got fps={fps}, duration_seconds={duration_seconds}"
+            )
         self.max_frame_bytes = max_frame_bytes
         self.jpeg_quality = jpeg_quality
 
@@ -273,24 +277,26 @@ class CompressedVideoRingBuffer:
             self._write_metadata(new_write_idx, read_idx, count + 1, locked, timestamp, 0)
             return True
 
-    def _read_frame_at(self, index: int) -> np.ndarray:
+    def _read_payload_at(self, index: int) -> bytes:
         length = self._read_length(index)
         if length <= 0:
             raise RuntimeError(f'Compressed frame slot {index} is empty')
         offset = self._get_frame_offset(index)
-        payload = bytes(self.shm.buf[offset:offset + length])
-        return self._decode_frame(payload)
+        return bytes(self.shm.buf[offset:offset + length])
+
+    def _read_frame_at(self, index: int) -> np.ndarray:
+        return self._decode_frame(self._read_payload_at(index))
 
     def peek_with_timestamp(self, index: int = 0) -> Optional[Tuple[np.ndarray, float]]:
         with self._guard():
             write_idx, read_idx, count, _, _, _ = self._read_metadata()
-            if count == 0 or abs(index) >= count:
+            if count == 0 or index >= count or index < -count:
                 return None
 
             actual_idx = (write_idx + index) % self.capacity if index < 0 else (read_idx + index) % self.capacity
             timestamp = self._read_timestamp(actual_idx)
-            frame = self._read_frame_at(actual_idx)
-            return frame, timestamp
+            payload = self._read_payload_at(actual_idx)
+        return self._decode_frame(payload), timestamp
 
     def peek(self, index: int = 0) -> Optional[np.ndarray]:
         result = self.peek_with_timestamp(index)
@@ -299,6 +305,7 @@ class CompressedVideoRingBuffer:
         return result[0]
 
     def get_recent_frames(self, seconds: float) -> List[Tuple[np.ndarray, float]]:
+        payloads: List[Tuple[bytes, float]] = []
         with self._guard():
             write_idx, read_idx, count, _, _, _ = self._read_metadata()
             if count == 0:
@@ -308,13 +315,12 @@ class CompressedVideoRingBuffer:
             latest_timestamp = self._read_timestamp(latest_idx)
             cutoff_time = latest_timestamp - seconds
 
-            frames: List[Tuple[np.ndarray, float]] = []
             for i in range(count):
                 actual_idx = (read_idx + i) % self.capacity
                 timestamp = self._read_timestamp(actual_idx)
-                if timestamp >= cutoff_time:
-                    frames.append((self._read_frame_at(actual_idx), timestamp))
-            return frames
+                if cutoff_time <= timestamp <= latest_timestamp:
+                    payloads.append((self._read_payload_at(actual_idx), timestamp))
+        return [(self._decode_frame(payload), timestamp) for payload, timestamp in payloads]
 
     def get_frames_in_time_range(self, start_time: float, end_time: float) -> List[Tuple[np.ndarray, float]]:
         return list(self.iter_frames_in_time_range(start_time, end_time))

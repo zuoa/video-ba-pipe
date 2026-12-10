@@ -99,96 +99,21 @@ SCRIPT_METADATA = {
 # ==================== ROI 辅助函数 ====================
 
 def create_roi_mask(frame_shape: tuple, roi_regions: list) -> np.ndarray:
-    """
-    创建ROI掩码
-
-    Args:
-        frame_shape: 图像尺寸 (height, width, channels)
-        roi_regions: ROI区域列表
-
-    Returns:
-        np.ndarray: 掩码图像，ROI内为255，外部为0
-    """
-    if not roi_regions:
-        # 没有ROI配置，返回全白掩码（全部区域有效）
-        return np.ones((frame_shape[0], frame_shape[1]), dtype=np.uint8) * 255
-
-    # 创建黑色掩码
-    mask = np.zeros((frame_shape[0], frame_shape[1]), dtype=np.uint8)
-
-    # 在ROI区域填充白色
-    for region in roi_regions:
-        # 支持两种数据格式：polygon 和 points
-        polygon = region.get('polygon', []) or region.get('points', [])
-
-        # 如果坐标是相对坐标（0-1），转换为绝对坐标
-        points = []
-        for point in polygon:
-            x = point.get('x', 0)
-            y = point.get('y', 0)
-            # 相对坐标转换为绝对坐标
-            if 0 <= x <= 1 and 0 <= y <= 1:
-                x = int(x * frame_shape[1])
-                y = int(y * frame_shape[0])
-            else:
-                x = int(x)
-                y = int(y)
-            points.append([x, y])
-
-        if len(points) >= 3:
-            pts = np.array(points, dtype=np.int32)
-            cv2.fillPoly(mask, [pts], 255)
-
-    return mask
+    """委托给 BaseAlgorithm.create_roi_mask（带 LRU 缓存）。"""
+    from app.core.algorithm import BaseAlgorithm
+    return BaseAlgorithm.create_roi_mask(frame_shape, roi_regions)
 
 
 def apply_roi_mask(frame: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """
-    应用ROI掩码到图像
-
-    将图像ROI外的区域置黑，用于前掩码模式。
-
-    Args:
-        frame: 原始图像
-        mask: ROI掩码
-
-    Returns:
-        np.ndarray: 掩码后的图像
-    """
-    return cv2.bitwise_and(frame, frame, mask=mask)
+    """将图像ROI外的区域置黑，用于前掩码模式。"""
+    from app.core.algorithm import BaseAlgorithm
+    return BaseAlgorithm.apply_roi_mask(frame, mask)
 
 
 def filter_detections_by_roi(detections: list, mask: np.ndarray) -> list:
-    """
-    根据ROI掩码过滤检测结果
-
-    只保留中心点在ROI内的检测框，用于后过滤模式。
-
-    Args:
-        detections: 检测结果列表
-        mask: ROI掩码
-
-    Returns:
-        list: 过滤后的检测结果
-    """
-    if mask is None:
-        return detections
-
-    filtered = []
-    for det in detections:
-        box = det.get('box', [])
-        if len(box) >= 4:
-            # 计算检测框中心点
-            center_x = int((box[0] + box[2]) / 2)
-            center_y = int((box[1] + box[3]) / 2)
-
-            # 检查中心点是否在ROI内
-            if (0 <= center_y < mask.shape[0] and
-                0 <= center_x < mask.shape[1] and
-                mask[center_y, center_x] > 0):
-                filtered.append(det)
-
-    return filtered
+    """根据ROI掩码过滤检测结果（中心点判定）。"""
+    from app.core.algorithm import BaseAlgorithm
+    return BaseAlgorithm.filter_detections_by_roi(detections, mask)
 
 
 # ==================== 生命周期函数 ====================
