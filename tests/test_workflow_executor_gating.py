@@ -1146,3 +1146,104 @@ def test_parallel_dual_path_process_runs_once():
     assert results[0] is not None and results[1] is not None
     assert results[0].get('has_detection') is True
     assert results[1].get('has_detection') is True
+
+
+def test_person_attributes_after_bytetrack_follows_upstream_samples_despite_node_interval(monkeypatch):
+    from app.plugins.script_algorithm import ScriptAlgorithm
+
+    class _MovingDetector:
+        script_metadata = {}
+
+        def __init__(self):
+            self.frame_index = 0
+
+        def process(self, frame, roi_regions, upstream_results=None):
+            cx = 260 + self.frame_index * 20
+            self.frame_index += 1
+            return {
+                'detections': [{
+                    'box': [cx - 40, 100, cx + 40, 300],
+                    'confidence': 0.9,
+                    'label': 'person',
+                    'label_name': 'person',
+                }],
+                'metadata': {},
+            }
+
+    roi = [{
+        'name': 'right-half',
+        'mode': 'post_filter',
+        'polygon': [{'x': 0.5, 'y': 0.0}, {'x': 1.0, 'y': 0.0}, {'x': 1.0, 'y': 1.0}, {'x': 0.5, 'y': 1.0}],
+    }]
+    detector = _MovingDetector()
+    tracker = ScriptAlgorithm({
+        'id': 2,
+        'name': 'bytetrack',
+        'script_path': 'templates/object_tracker.py',
+        'backend': 'bytetrack',
+        'event': 'region_cross',
+        'cross_mode': 'enter',
+        'source_id': 1,
+    })
+    person_attrs = ScriptAlgorithm({
+        'id': 3,
+        'name': 'person_attributes',
+        'script_path': 'templates/person_attributes.py',
+        'person_labels': 'person',
+        'source_id': 1,
+    })
+    monkeypatch.setattr(person_attrs.script_module, 'create_attribute_backend', lambda _spec: None)
+
+    nodes = {
+        'source': SourceNodeData(node_id='source'),
+        'yolo': _algo_node('yolo', interval_seconds=0.1),
+        'tracker': _algo_node('tracker', interval_seconds=0.1),
+        # Existing workflows saved person_attributes with the 1s default interval.
+        'person_attrs': _algo_node('person_attrs', interval_seconds=1.0),
+        'alert': AlertNodeData(node_id='alert'),
+    }
+    executor = _stub_executor(
+        nodes,
+        [
+            _conn('source', 'yolo'),
+            _conn('yolo', 'tracker'),
+            _conn('tracker', 'person_attrs'),
+            _conn('person_attrs', 'alert'),
+        ],
+        {'yolo': detector, 'tracker': tracker, 'person_attrs': person_attrs},
+    )
+    executor.algorithm_configs['tracker']['region_cross_rois'] = roi
+
+    frame_rgb = np.zeros((480, 640, 3), dtype=np.uint8)
+    try:
+        for step in range(8):
+            ts = 100.0 + step * 0.1
+            _run(executor, {
+                'frame_nv12': frame_rgb,
+                'frame': frame_rgb,
+                'frame_rgb': frame_rgb,
+                '_replay_timestamp': ts,
+                'frame_timestamp': ts,
+            })
+
+        triggered = [call for call in executor.alert_calls if call['has_detection']]
+        assert len(triggered) == 1
+        assert triggered[0]['detections'][0]['track_id'] == 1
+        assert 'person' in triggered[0]['detections'][0]['attributes']
+
+        # When upstream YOLO skips its interval, tracker & person_attrs still skip cleanly.
+        before_alerts = len(executor.alert_calls)
+        nodes['yolo'].interval_seconds = 10.0
+        _run(executor, {
+            'frame_nv12': frame_rgb,
+            'frame': frame_rgb,
+            'frame_rgb': frame_rgb,
+            '_replay_timestamp': 101.0,
+            'frame_timestamp': 101.0,
+        })
+        assert 'tracker' in executor.skipped_nodes
+        assert 'person_attrs' in executor.skipped_nodes
+        assert len(executor.alert_calls) == before_alerts
+    finally:
+        tracker.cleanup()
+        person_attrs.cleanup()

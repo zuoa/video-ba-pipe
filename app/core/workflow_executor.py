@@ -1395,7 +1395,10 @@ class WorkflowExecutor:
         return filtered_result
     
     def _should_execute_node(self, node_id, sample_time=None):
-        if node_id in getattr(self, 'counting_inputs', {}):
+        if (
+            node_id in getattr(self, 'counting_inputs', {})
+            or self._requires_fresh_upstream_detections(node_id)
+        ):
             return True
         current_time = time.time() if sample_time is None else sample_time
         interval = self._get_node_interval(node_id)

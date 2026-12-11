@@ -2111,6 +2111,7 @@ export const uiEnglish: Record<string, string> = {
   "目标追踪": "Object Tracking",
   "行人属性": "Person Attributes",
   "接在目标追踪后，使用内置 PP-Human RKNN 模型估计年龄段、性别外观、提袋和背包": "Use after object tracking to estimate age group, perceived gender, and the presence of a handbag or backpack with the built-in PP-Human RKNN model.",
+  "跟随上游追踪帧透传检测结果；节点内部已按每条轨迹每秒最多采样 1 次节流": "Passes detections through on every upstream tracking frame; attribute inference is already throttled internally to once per second per track.",
   "直接下载": "Direct download",
   "相似度 / 阈值": "Similarity/threshold",
   "相似度阈值": "similarity threshold",

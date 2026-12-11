@@ -105,7 +105,15 @@ const FREQUENT_FRAME_SCRIPTS = new Set([
   'templates/loiter_analyzer.py',
 ]);
 
+const FOLLOW_UPSTREAM_SCRIPTS = new Set([
+  'templates/person_attributes.py',
+]);
+
 const isFrequentFrameScript = (path?: string) => Boolean(path && FREQUENT_FRAME_SCRIPTS.has(path));
+const isFollowUpstreamScript = (path?: string) => Boolean(path && FOLLOW_UPSTREAM_SCRIPTS.has(path));
+const defaultIntervalForScript = (path?: string) => (
+  isFollowUpstreamScript(path) ? 0 : isFrequentFrameScript(path) ? 0.1 : 1
+);
 
 const isRknnOcrModel = (model: { framework?: string; filename?: string; file_path?: string }) => {
   const framework = String(model.framework || '').toLowerCase();
@@ -477,7 +485,9 @@ export default function AlgorithmWizard() {
         if (data.success) {
           setConfigSchema(data.config_schema || {});
         }
-        if (isFrequentFrameScript(detector.scriptPath)) {
+        if (isFollowUpstreamScript(detector.scriptPath)) {
+          form.setFieldsValue({ intervalSeconds: 0 });
+        } else if (isFrequentFrameScript(detector.scriptPath)) {
           form.setFieldsValue({ intervalSeconds: 0.1 });
         }
       } catch (error) {
@@ -1721,12 +1731,14 @@ export default function AlgorithmWizard() {
                 <Form.Item
                   label={tr("检测间隔（秒）")}
                   name="intervalSeconds"
-                  initialValue={isFrequentFrameScript(selectedDetector?.scriptPath) ? 0.1 : 1}
+                  initialValue={defaultIntervalForScript(selectedDetector?.scriptPath)}
                   tooltip={tr("0 表示检测每个分析帧，1 表示每秒最多检测一次")}
                   extra={
-                    isFrequentFrameScript(selectedDetector?.scriptPath)
-                      ? tr("追踪/事件建议间隔 0.1 秒；徘徊、停留、穿越都在本算法的「输出事件」里选，不必再串一个节点")
-                      : undefined
+                    isFollowUpstreamScript(selectedDetector?.scriptPath)
+                      ? tr("跟随上游追踪帧透传检测结果；节点内部已按每条轨迹每秒最多采样 1 次节流")
+                      : isFrequentFrameScript(selectedDetector?.scriptPath)
+                        ? tr("追踪/事件建议间隔 0.1 秒；徘徊、停留、穿越都在本算法的「输出事件」里选，不必再串一个节点")
+                        : undefined
                   }
                   rules={[{ required: true, message: tr("请输入检测间隔") }]}
                 >

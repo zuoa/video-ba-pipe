@@ -1114,3 +1114,12 @@ def test_shared_rknn_client_gating_covers_all_rknn_backends(monkeypatch):
     assert face_inference.create_face_backend(object(), "auto") == "shared_face"
     monkeypatch.setattr(reid_inference, "select_reid_artifact", lambda *a, **kw: ("rknn", None, {}))
     assert reid_inference.create_reid_backend(object(), "auto") == "shared_reid"
+
+    # Unset env vars fall back to app.config defaults without NameError
+    monkeypatch.delenv("SHARED_INFERENCE_ENABLED", raising=False)
+    monkeypatch.delenv("SHARED_RKNN_ENABLED", raising=False)
+    monkeypatch.setattr("app.core.shared_inference.SHARED_INFERENCE_ENABLED", False)
+    monkeypatch.setattr("app.core.shared_inference.SHARED_RKNN_ENABLED", True)
+    assert shared_rknn_client_enabled() is False
+    monkeypatch.setattr("app.core.shared_inference.SHARED_INFERENCE_ENABLED", True)
+    assert shared_rknn_client_enabled() is True
