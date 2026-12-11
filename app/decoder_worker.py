@@ -55,10 +55,22 @@ from app.core.database_models import VideoSource, close_database_connection, db
 from app.core.decoder import DecoderFactory
 from app.core.decoder.async_dec import AsyncFFmpegDecoder, SOFTWARE_DECODE_FALLBACK_EXIT_CODE
 from app.core.decoder.base import DecoderStatus
+from app.core.decoder.v4l2 import (
+    AutoV4L2CaptureDecoder,
+    FFmpegV4L2CaptureDecoder,
+    V4L2MmapCaptureDecoder,
+)
 from app.core.hw_decode_budget import NVDEC_DECODER_TYPES, RKMPP_DECODER_TYPES
 from app.core.ringbuffer import VideoRingBuffer
 from app.core.streamer import StreamerFactory  # 使用工厂模式
 from app.core.utils import save_frame
+from app.core.video_source_types import (
+    is_v4l2_device_path,
+    normalize_source_config,
+    parse_source_config_json,
+)
+
+V4L2_DECODER_TYPES = {'v4l2', 'v4l2_mmap', 'ffmpeg_v4l2'}
 
 
 class DecoderWorker:
@@ -109,6 +121,7 @@ class DecoderWorker:
             )
         )
         self.direct_rtsp_active = False
+        self.direct_v4l2_active = False
         self.direct_rtsp_fallback_used = False
         self._source = None
         self.software_full_frame_fallback_requested = False
@@ -259,7 +272,9 @@ class DecoderWorker:
     def _resolved_stream_type(self) -> str:
         stream_type = str(self.stream_config.get('type') or '').strip().lower()
         if stream_type:
-            return stream_type
+            return 'http-flv' if stream_type == 'http_flv' else stream_type
+        if is_v4l2_device_path(self.stream_url):
+            return 'v4l2'
         url_lower = self.stream_url.lower()
         if url_lower.startswith(('rtsp://', 'rtsps://')):
             return 'rtsp'
@@ -326,13 +341,14 @@ class DecoderWorker:
                 )
             ),
         }
-        ffmpeg_types = {
+        rate_controlled_types = {
             'ffmpeg_sw',
             'ffmpeg',
             *NVDEC_DECODER_TYPES,
             *RKMPP_DECODER_TYPES,
+            *V4L2_DECODER_TYPES,
         }
-        if decoder_type in ffmpeg_types:
+        if decoder_type in rate_controlled_types:
             configured_fps = self._configured_decode_output_fps(source)
             cap_output_fps = bool(
                 self.decoder_config.get('cap_output_fps', DECODER_CAP_OUTPUT_FPS)
@@ -341,7 +357,7 @@ class DecoderWorker:
                 output_fps = self._required_decode_output_fps(configured_fps)
                 self.expected_fps = output_fps
                 logger.info(
-                    "FFmpeg 解码输出帧率按消费需求封顶: "
+                    "解码输出帧率按消费需求封顶: "
                     f"source_fps={configured_fps} -> output_fps={output_fps} fps"
                 )
             else:
@@ -349,10 +365,27 @@ class DecoderWorker:
                 if output_fps > 0:
                     self.expected_fps = min(self.expected_fps, output_fps) if self.expected_fps > 0 else output_fps
                 logger.info(
-                    "FFmpeg 解码输出帧率使用视频源配置: "
+                    "解码输出帧率使用视频源配置: "
                     f"{output_fps or 'unlimited'} fps"
                 )
             kwargs['output_fps'] = output_fps
+        if decoder_type in V4L2_DECODER_TYPES:
+            raw_source_cfg = self.stream_config.get('source_config')
+            if not raw_source_cfg and source is not None:
+                raw_source_cfg = parse_source_config_json(
+                    getattr(source, 'source_config_json', None)
+                )
+            v4l2_cfg = normalize_source_config('v4l2', raw_source_cfg)
+            kwargs.update(
+                device_path=self.stream_url,
+                pixel_format=v4l2_cfg.get('pixel_format', 'auto'),
+                capture_backend=v4l2_cfg.get('capture_backend', 'auto'),
+                capture_width=v4l2_cfg.get('capture_width'),
+                capture_height=v4l2_cfg.get('capture_height'),
+                capture_fps=v4l2_cfg.get('capture_fps'),
+                sync_dv_timings=v4l2_cfg.get('sync_dv_timings', True),
+                buffer_count=v4l2_cfg.get('buffer_count', 4),
+            )
         if decoder_type in NVDEC_DECODER_TYPES:
             kwargs['device_id'] = int(
                 self.decoder_config.get('device_id', HW_DECODE_NV_GPU_INDEX)
@@ -379,14 +412,18 @@ class DecoderWorker:
         return kwargs
 
     def _create_decode_path(self, source, *, direct_rtsp: bool):
+        is_v4l2 = self._resolved_stream_type() == 'v4l2'
         decoder_type = str(
             self.decoder_config.get('type', VIDEO_DECODER_TYPE)
         ).lower()
-        kwargs = self._decoder_kwargs(source, direct_rtsp=direct_rtsp)
+        if is_v4l2 and decoder_type not in V4L2_DECODER_TYPES:
+            decoder_type = 'v4l2'
+            self.decoder_config['type'] = decoder_type
+        kwargs = self._decoder_kwargs(source, direct_rtsp=(direct_rtsp and not is_v4l2))
         width = kwargs['width']
         height = kwargs['height']
 
-        if not direct_rtsp:
+        if not direct_rtsp and not is_v4l2:
             self.streamer = StreamerFactory.create_streamer(
                 source=self.stream_url,
                 stream_type=self.stream_config.get('type'),
@@ -403,13 +440,26 @@ class DecoderWorker:
 
         output_fps = kwargs.get('output_fps', 0)
         self.analysis_rate_limited_by_decoder = (
-            isinstance(self.decoder, AsyncFFmpegDecoder)
+            isinstance(
+                self.decoder,
+                (
+                    AsyncFFmpegDecoder,
+                    V4L2MmapCaptureDecoder,
+                    FFmpegV4L2CaptureDecoder,
+                    AutoV4L2CaptureDecoder,
+                ),
+            )
             and 0 < output_fps <= self.analysis_target_fps
         )
-        self.direct_rtsp_active = direct_rtsp
+        self.direct_rtsp_active = direct_rtsp and not is_v4l2
+        self.direct_v4l2_active = is_v4l2
         if self.streamer is not None:
             self.streamer.add_packet_handler(self.decoder.send_packet)
-        mode = '单阶段 RTSP' if direct_rtsp else '两阶段'
+        mode = (
+            '单阶段 V4L2 直读'
+            if is_v4l2
+            else ('单阶段 RTSP' if direct_rtsp else '两阶段')
+        )
         logger.info(
             f"已创建解码路径: {decoder_type} ({width}x{height}, {mode})"
         )
@@ -419,6 +469,7 @@ class DecoderWorker:
         self.streamer = None
         self.decoder = None
         self.direct_rtsp_active = False
+        self.direct_v4l2_active = False
         self.analysis_rate_limited_by_decoder = False
         if streamer is not None:
             try:
@@ -614,9 +665,13 @@ class DecoderWorker:
             self.running = True
 
             stream_type = (
-                '单阶段FFmpegRTSP'
-                if self.direct_rtsp_active
-                else self.streamer.__class__.__name__
+                '单阶段V4L2直读'
+                if self.direct_v4l2_active
+                else (
+                    '单阶段FFmpegRTSP'
+                    if self.direct_rtsp_active
+                    else self.streamer.__class__.__name__
+                )
             )
             logger.info(
                 f"[PID:{os.getpid()}] 开始解码 {stream_type}: {self.stream_url} "
@@ -971,6 +1026,7 @@ def main(args):
         'type': args.stream_type,
         'transport': args.transport,  # RTSP transport
         'loop': args.loop,  # 文件流循环播放
+        'source_config': parse_source_config_json(args.source_config_json),
     }
 
     if args.software_decode_keyframes_only is not None:
@@ -1047,13 +1103,15 @@ if __name__ == '__main__':
     # 流类型配置
     stream_group = parser.add_argument_group('流类型配置')
     stream_group.add_argument('--stream-type', default=None,
-                              choices=['rtsp', 'file', 'http-flv', 'flv', 'hls', None],
+                              choices=['rtsp', 'v4l2', 'file', 'http-flv', 'http_flv', 'flv', 'hls', None],
                               help='显式指定流类型，留空则自动检测 (默认: 自动检测)')
     stream_group.add_argument('--transport', default='tcp',
                               choices=['tcp', 'udp'],
                               help='RTSP 传输协议 (默认: tcp)')
     stream_group.add_argument('--loop', action='store_true',
                               help='文件流是否循环播放')
+    stream_group.add_argument('--source-config-json', default='{}',
+                              help='视频源扩展 JSON 配置（例如 V4L2 像素格式/采集参数）')
 
     # 解码器配置参数
     decoder_group = parser.add_argument_group('解码器配置')
@@ -1064,9 +1122,10 @@ if __name__ == '__main__':
                                    'opencv', 'pynvcodec', 'gstreamer',
                                    'jetson_gst', 'jetson', 'nvv4l2',
                                    'ffmpeg_videotoolbox', 'vtdec',
-                                   'ffmpeg_rkmpp', 'rk_mpp', 'rkmpp'
+                                   'ffmpeg_rkmpp', 'rk_mpp', 'rkmpp',
+                                   'v4l2', 'v4l2_mmap', 'ffmpeg_v4l2',
                                ],
-                               help='解码器类型 (RK3588 可设 rk_mpp；Jetson 可设 jetson_gst)')
+                               help='解码器类型 (RK3588 可设 rk_mpp；Jetson 可设 jetson_gst；本地设备为 v4l2)')
     decoder_group.add_argument('--decoder-id', type=int, default=401,
                                help='解码器 ID (默认: 401)')
     decoder_group.add_argument('--width', type=int, default=DEFAULT_DECODE_WIDTH,
@@ -1074,8 +1133,8 @@ if __name__ == '__main__':
     decoder_group.add_argument('--height', type=int, default=DEFAULT_DECODE_HEIGHT,
                                help=f'视频高度 (默认: {DEFAULT_DECODE_HEIGHT})')
     decoder_group.add_argument('--input-format', default='h264',
-                               choices=['h264', 'h265', 'mjpeg'],
-                               help='输入格式 (默认: h264)')
+                               choices=['h264', 'h265', 'mjpeg', 'raw'],
+                               help='输入格式 (默认: h264；V4L2 裸帧为 raw)')
     decoder_group.add_argument('--output-format', default=VIDEO_FRAME_PIXEL_FORMAT,
                                choices=['nv12', 'rgb24', 'bgr24', 'yuv420p'],
                                help='输出格式 (默认读取 VIDEO_FRAME_PIXEL_FORMAT)')

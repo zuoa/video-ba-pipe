@@ -150,12 +150,24 @@ from app.core.workflow_runtime import (
 from app.core.algorithm_test_service import (
     fetch_accelerator_metrics,
     fetch_face_runtime_capabilities,
+    fetch_local_video_devices,
     fetch_source_health,
     fetch_worker_health,
+    probe_local_video_device,
     submit_algorithm_test,
 )
 from app.core.window_detector import get_window_detector
 from app.core.video_probe import normalize_video_codec
+from app.core.video_source_types import (
+    canonicalize_v4l2_device_path,
+    get_effective_source_type,
+    infer_video_source_type,
+    is_v4l2_source,
+    normalize_source_config,
+    serialize_source_config,
+    supports_webrtc_preview,
+    validate_v4l2_device_path,
+)
 from app.core.system_metrics import collect_system_metrics
 from app.setup_database import verify_database_schema
 from app.version import get_app_version
@@ -283,17 +295,29 @@ def _bump_active_workflows_for_algorithm(algorithm_id):
 
 
 def serialize_video_source(source, runtime_allowed=None):
+    source_type = get_effective_source_type(source)
+    source_config = (
+        normalize_source_config(
+            source_type,
+            getattr(source, 'source_config_json', None),
+        )
+        if source_type == 'v4l2'
+        else {}
+    )
     payload = {
         'id': source.id,
         'name': source.name,
         'enabled': source.enabled,
         'source_code': source.source_code,
+        'source_type': source_type,
         'source_url': source.source_url,
+        'source_config': source_config,
         'source_decode_width': source.source_decode_width,
         'source_decode_height': source.source_decode_height,
         'source_fps': source.source_fps,
         'source_codec': getattr(source, 'source_codec', 'unknown'),
         'decode_keyframes_only': getattr(source, 'decode_keyframes_only', None),
+        'webrtc_preview_supported': supports_webrtc_preview(source),
         'buffer_name': source.buffer_name,
         'status': source.status,
         'decoder_pid': source.decoder_pid,
@@ -302,6 +326,20 @@ def serialize_video_source(source, runtime_allowed=None):
     if runtime_allowed is not None:
         payload['license_runtime_allowed'] = bool(runtime_allowed)
     return payload
+
+
+def _find_conflicting_v4l2_source(device_path: str, exclude_source_id=None):
+    target_real = canonicalize_v4l2_device_path(device_path)
+    if not target_real:
+        return None
+    for existing in VideoSource.select().where(VideoSource.enabled == True):
+        if exclude_source_id is not None and existing.id == exclude_source_id:
+            continue
+        if not is_v4l2_source(existing):
+            continue
+        if canonicalize_v4l2_device_path(existing.source_url) == target_real:
+            return existing
+    return None
 
 # ========== API 端点 ==========
 
@@ -1367,26 +1405,91 @@ def start_video_source_now(id):
     except VideoSource.DoesNotExist:
         return jsonify({'error': '视频源不存在'}), 404
 
+@app.route('/api/video-sources/local-devices', methods=['GET'])
+@require_auth
+def list_local_video_devices():
+    """扫描宿主机/Worker 容器内可用的本地 V4L2 采集节点（HDMI-IN / MIPI / USB）。"""
+    payload, status_code = fetch_local_video_devices()
+    if status_code != 200 or not payload.get('success'):
+        return jsonify({
+            'success': False,
+            'devices': [],
+            'error': payload.get('error') or '扫描本地视频采集设备失败',
+        }), status_code
+
+    in_use_map = {}
+    for source in VideoSource.select().where(VideoSource.enabled == True):
+        if not is_v4l2_source(source):
+            continue
+        real_path = canonicalize_v4l2_device_path(source.source_url)
+        if real_path:
+            in_use_map[real_path] = {
+                'id': source.id,
+                'name': source.name,
+                'source_code': source.source_code,
+            }
+
+    devices = []
+    for item in payload.get('devices') or []:
+        device = dict(item)
+        real_path = device.get('real_path') or canonicalize_v4l2_device_path(device.get('path'))
+        if real_path in in_use_map:
+            device['in_use_by'] = in_use_map[real_path]
+        devices.append(device)
+
+    return jsonify({
+        'success': True,
+        'devices': devices,
+    })
+
+
 @app.route('/api/video-sources', methods=['POST'])
 @require_auth
 def create_video_source():
-    data = request.json
+    data = request.json or {}
     try:
         decode_keyframes_only = data.get('decode_keyframes_only')
         if decode_keyframes_only is not None and not isinstance(decode_keyframes_only, bool):
             return jsonify({'error': 'decode_keyframes_only 必须是布尔值或 null'}), 400
+        source_url = str(data.get('source_url') or '').strip()
+        if not source_url:
+            return jsonify({'error': '视频源地址不能为空'}), 400
+        source_type = infer_video_source_type(source_url, data.get('source_type'))
+        if source_type == 'v4l2':
+            source_url = validate_v4l2_device_path(source_url)
+            decode_keyframes_only = None
+        source_config_json = serialize_source_config(
+            source_type,
+            data.get('source_config'),
+        )
+        enabled = bool(data.get('enabled', True))
+        if enabled and source_type == 'v4l2':
+            conflict = _find_conflicting_v4l2_source(source_url)
+            if conflict is not None:
+                return jsonify({
+                    'error': (
+                        f"本地视频节点 {source_url} 已被已启用的视频源 "
+                        f"「{conflict.name}」({conflict.source_code}) 占用，请先停用冲突源或更换节点"
+                    )
+                }), 409
         with quota_capacity('video_sources'):
             source = VideoSource.create(
                 name=data['name'],
-                enabled=data.get('enabled', True),
+                enabled=enabled,
                 source_code=data['source_code'],
-                source_url=data['source_url'],
+                source_type=source_type,
+                source_url=source_url,
+                source_config_json=source_config_json,
                 source_decode_width=data.get('source_decode_width', DEFAULT_DECODE_WIDTH),
                 source_decode_height=data.get('source_decode_height', DEFAULT_DECODE_HEIGHT),
                 source_fps=data.get('source_fps', 5),
-                source_codec=normalize_video_codec(
-                    data.get('source_codec'),
-                    allow_unknown=True,
+                source_codec=(
+                    'unknown'
+                    if source_type == 'v4l2'
+                    else normalize_video_codec(
+                        data.get('source_codec'),
+                        allow_unknown=True,
+                    )
                 ),
                 decode_keyframes_only=decode_keyframes_only,
                 status='STOPPED',
@@ -1417,11 +1520,42 @@ def update_video_source(id):
             }), 400
         previous_source_url = source.source_url
         previous_source_codec = getattr(source, 'source_codec', 'unknown')
-        source_url = data.get('source_url', source.source_url)
+        source_url = str(data.get('source_url', source.source_url) or '').strip()
+        if not source_url:
+            return jsonify({'error': '视频源地址不能为空'}), 400
+        explicit_type = (
+            data.get('source_type')
+            if 'source_type' in data
+            else (None if source_url != previous_source_url else get_effective_source_type(source))
+        )
+        try:
+            source_type = infer_video_source_type(source_url, explicit_type)
+            if source_type == 'v4l2':
+                source_url = validate_v4l2_device_path(source_url)
+            raw_source_config = (
+                data.get('source_config')
+                if 'source_config' in data
+                else getattr(source, 'source_config_json', '{}')
+            )
+            source_config_json = serialize_source_config(source_type, raw_source_config)
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+
+        target_enabled = bool(data.get('enabled', source.enabled))
+        if target_enabled and source_type == 'v4l2':
+            conflict = _find_conflicting_v4l2_source(source_url, exclude_source_id=source.id)
+            if conflict is not None:
+                return jsonify({
+                    'error': (
+                        f"本地视频节点 {source_url} 已被已启用的视频源 "
+                        f"「{conflict.name}」({conflict.source_code}) 占用，请先停用冲突源或更换节点"
+                    )
+                }), 409
+
         stream_url_changed = source_url != previous_source_url
         running = (
             source.status in {'STARTING', 'RUNNING', 'DRAINING'}
-            and data.get('enabled', source.enabled)
+            and target_enabled
         )
 
         decode_keyframes_only = data.get(
@@ -1436,12 +1570,16 @@ def update_video_source(id):
             return jsonify({
                 'error': 'decode_keyframes_only 必须是布尔值或 null',
             }), 400
+        if source_type == 'v4l2':
+            decode_keyframes_only = None
 
         with db.atomic():
             source.name = data.get('name', source.name)
-            source.enabled = data.get('enabled', source.enabled)
+            source.enabled = target_enabled
             source.source_code = data.get('source_code', source.source_code)
+            source.source_type = source_type
             source.source_url = source_url
+            source.source_config_json = source_config_json
             source.source_decode_width = data.get(
                 'source_decode_width', source.source_decode_width
             )
@@ -1450,7 +1588,9 @@ def update_video_source(id):
             )
             source.source_fps = data.get('source_fps', source.source_fps)
             source.decode_keyframes_only = decode_keyframes_only
-            if 'source_codec' in data:
+            if source_type == 'v4l2':
+                source.source_codec = 'unknown'
+            elif 'source_codec' in data:
                 source.source_codec = normalize_video_codec(
                     data.get('source_codec'),
                     allow_unknown=True,
@@ -1459,10 +1599,12 @@ def update_video_source(id):
                 source.source_codec = 'unknown'
             source.save()
 
-            if not source.enabled:
+            if not source.enabled or source_type == 'v4l2':
                 clear_deferred_stream_switch(source.id)
                 stream_switch = (
-                    'next_start' if stream_url_changed else 'unchanged'
+                    'immediate'
+                    if (stream_url_changed and running and source_type == 'v4l2')
+                    else ('next_start' if stream_url_changed else 'unchanged')
                 )
             elif stream_url_changed and running and not switch_immediately:
                 defer_stream_switch(
@@ -2248,13 +2390,22 @@ def get_video(file_path):
 @app.route('/api/stream/detect', methods=['POST'])
 @require_auth
 def detect_stream_info():
-    """检测视频流的分辨率和帧率"""
+    """检测视频流或本地采集设备的分辨率和帧率"""
     try:
-        data = request.json
-        url = data.get('url')
+        data = request.get_json(silent=True) or {}
+        url = str(data.get('url') or '').strip()
+        source_type = data.get('source_type')
         
         if not url:
             return jsonify({'success': False, 'error': '缺少URL参数'}), 400
+
+        if is_v4l2_source(url, source_type):
+            try:
+                validated_path = validate_v4l2_device_path(url)
+            except ValueError as exc:
+                return jsonify({'success': False, 'error': str(exc)}), 400
+            probe_body, probe_status = probe_local_video_device(validated_path)
+            return jsonify(probe_body), probe_status
         
         # 使用ffprobe检测流信息
         try:

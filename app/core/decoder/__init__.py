@@ -3,6 +3,11 @@ from app.core.decoder.base import FFmpegSoftwareDecoder, OpenCVDecoder, PyNvCode
 from app.core.decoder.nv import FFmpegNVDECDecoder
 from app.core.decoder.jetson import JetsonGStreamerDecoder
 from app.core.decoder.rk import FFmpegRKMPPDecoder
+from app.core.decoder.v4l2 import (
+    AutoV4L2CaptureDecoder,
+    FFmpegV4L2CaptureDecoder,
+    V4L2MmapCaptureDecoder,
+)
 from app.core.decoder.vt import FFmpegVTDecoder
 
 # 解码器类型注册表（模块级,便于外部做一致性校验,如硬解预算的 NVDEC 别名集）
@@ -22,6 +27,9 @@ DECODER_REGISTRY = {
     'ffmpeg_rkmpp': FFmpegRKMPPDecoder,
     'rk_mpp': FFmpegRKMPPDecoder,
     'rkmpp': FFmpegRKMPPDecoder,
+    'v4l2': AutoV4L2CaptureDecoder,
+    'v4l2_mmap': V4L2MmapCaptureDecoder,
+    'ffmpeg_v4l2': FFmpegV4L2CaptureDecoder,
 }
 
 

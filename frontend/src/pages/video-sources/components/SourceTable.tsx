@@ -27,6 +27,14 @@ export interface SourceTableProps {
   startingId: number | null;
 }
 
+const SOURCE_TYPE_META: Record<string, { label: string; color: string }> = {
+  rtsp: { label: 'RTSP', color: 'blue' },
+  v4l2: { label: '本地设备', color: 'purple' },
+  http_flv: { label: 'HTTP-FLV', color: 'geekblue' },
+  hls: { label: 'HLS', color: 'cyan' },
+  file: { label: '本地文件', color: 'default' },
+};
+
 const SourceTable: React.FC<SourceTableProps> = ({
   sources,
   loading,
@@ -115,41 +123,58 @@ const SourceTable: React.FC<SourceTableProps> = ({
       title: tr("源信息"),
       key: 'sourceInfo',
       width: 300,
-      render: (_: any, record: any) => (
-        <div className="source-info-cell">
-          <div className="source-info-content">
-            <div className="source-name">{record.name || tr("未命名")}</div>
-            <div className="source-code">
-              <span className="code-icon">⚡</span>
-              {record.source_code}
+      render: (_: any, record: any) => {
+        const typeKey = String(record.source_type || 'rtsp').toLowerCase();
+        const typeMeta = SOURCE_TYPE_META[typeKey] || { label: typeKey.toUpperCase(), color: 'default' };
+        const isV4l2 = typeKey === 'v4l2' || record.webrtc_preview_supported === false;
+        const canLivePreview = webrtcEnabled && !isV4l2;
+        return (
+          <div className="source-info-cell">
+            <div className="source-info-content">
+              <div className="source-name">
+                {record.name || tr("未命名")}
+                <Tag color={typeMeta.color} style={{ marginLeft: 8 }}>
+                  {tr(typeMeta.label)}
+                </Tag>
+              </div>
+              <div className="source-code">
+                <span className="code-icon">⚡</span>
+                {record.source_code}
+              </div>
             </div>
-          </div>
-          <div className="source-preview-actions">
-            <Tooltip title={tr("WebRTC 实时画面（按需拉流）")}>
+            <div className="source-preview-actions">
+              <Tooltip
+                title={
+                  isV4l2
+                    ? tr("本地直连设备不支持 WebRTC 实时预览，请使用「最新检测帧」")
+                    : tr("WebRTC 实时画面（按需拉流）")
+                }
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<VideoCameraOutlined />}
+                  onClick={() => onLivePreview(record)}
+                  className="live-preview-btn"
+                  disabled={!canLivePreview}
+                >
+                  <span className="live-label">{tr("实时预览")}</span>
+                  {canLivePreview && <span className="live-dot" />}
+                </Button>
+              </Tooltip>
               <Button
                 type="text"
                 size="small"
-                icon={<VideoCameraOutlined />}
-                onClick={() => onLivePreview(record)}
-                className="live-preview-btn"
-                disabled={!webrtcEnabled}
+                icon={<CameraOutlined />}
+                onClick={() => onPreview(record)}
+                className="detection-frame-btn"
               >
-                <span className="live-label">{tr("实时预览")}</span>
-                {webrtcEnabled && <span className="live-dot" />}
+                {tr("最新检测帧")}
               </Button>
-            </Tooltip>
-            <Button
-              type="text"
-              size="small"
-              icon={<CameraOutlined />}
-              onClick={() => onPreview(record)}
-              className="detection-frame-btn"
-            >
-              {tr("最新检测帧")}
-            </Button>
+            </div>
           </div>
-        </div>
-      ),
+        );
+      },
     },
     {
       title: tr("操作"),

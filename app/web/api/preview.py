@@ -6,6 +6,7 @@ from app.core.database_models import VideoSource, db
 from app.web.api.auth import require_auth
 from app.core.mediamtx_client import mediamtx_client
 from app.core.license_service import LicenseError, ensure_resource_entitled
+from app.core.video_source_types import is_v4l2_source
 from app.config import (
     MEDIAMTX_ENABLED,
     MEDIAMTX_WEBRTC_PORT,
@@ -52,6 +53,12 @@ def register_preview_api(app):
             ensure_resource_entitled('video_sources', source.id)
         except LicenseError as exc:
             return jsonify({'success': False, **exc.to_dict()}), 403
+
+        if is_v4l2_source(source):
+            return jsonify({
+                'success': False,
+                'message': '本地直连设备源暂不支持 WebRTC 实时预览，请使用「最新检测帧」预览',
+            }), 400
 
         if not MEDIAMTX_ENABLED:
             return jsonify({

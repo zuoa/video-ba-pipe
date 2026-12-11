@@ -25,6 +25,15 @@ from app.core.license_service import LicenseError, quota_capacity
 from app.core.time_schedule import validate_workflow_time_schedule_nodes
 from app.core.detection_filter import validate_workflow_detection_filter_nodes
 from app.core.video_probe import normalize_video_codec
+from app.core.video_source_types import (
+    get_effective_source_type,
+    infer_video_source_type,
+    is_v4l2_source,
+    normalize_source_config,
+    serialize_source_config,
+    supports_webrtc_preview,
+    validate_v4l2_device_path,
+)
 from app.core.webhook_workflow_config import mask_workflow_webhook_secrets
 from app.core.http_request_workflow import mask_workflow_http_request_secrets
 from app.core.workflow_runtime import (
@@ -135,17 +144,25 @@ def _serialize_api_key(item: ApiKey):
 
 
 def _serialize_source(source: VideoSource):
+    source_type = get_effective_source_type(source)
     return {
         'id': source.id,
         'name': source.name,
         'enabled': source.enabled,
         'source_code': source.source_code,
+        'source_type': source_type,
         'source_url': source.source_url,
+        'source_config': (
+            normalize_source_config('v4l2', getattr(source, 'source_config_json', None))
+            if source_type == 'v4l2'
+            else {}
+        ),
         'source_decode_width': source.source_decode_width,
         'source_decode_height': source.source_decode_height,
         'source_fps': source.source_fps,
         'source_codec': getattr(source, 'source_codec', 'unknown'),
         'decode_keyframes_only': getattr(source, 'decode_keyframes_only', None),
+        'webrtc_preview_supported': supports_webrtc_preview(source),
         'status': source.status,
     }
 
@@ -177,10 +194,13 @@ def _get_source_by_code(source_code: str):
 
 
 def _sync_mediamtx_path(app, source: VideoSource, source_url: str | None = None):
+    effective_url = source_url or source.source_url
+    if is_v4l2_source(effective_url, getattr(source, 'source_type', None)):
+        return
     try:
         mediamtx_client.register_path(
             source.source_code,
-            source_url or source.source_url,
+            effective_url,
         )
     except Exception as exc:
         app.logger.warning(
@@ -349,12 +369,20 @@ def register_public_api(app):
             return _error('invalid_field', 'decode_keyframes_only 必须是布尔值或 null', 400)
 
         try:
+            source_type = infer_video_source_type(source_url, data.get('source_type'))
+            if source_type == 'v4l2':
+                source_url = validate_v4l2_device_path(source_url)
+            source_config_json = serialize_source_config(
+                source_type, data.get('source_config')
+            )
             with quota_capacity('video_sources'):
                 source = VideoSource.create(
                     name=name,
                     enabled=data.get('enabled', True),
                     source_code=source_code,
+                    source_type=source_type,
                     source_url=source_url,
+                    source_config_json=source_config_json,
                     source_decode_width=_validate_positive_integer(
                         data, 'source_decode_width', DEFAULT_DECODE_WIDTH
                     ),
@@ -362,10 +390,16 @@ def register_public_api(app):
                         data, 'source_decode_height', DEFAULT_DECODE_HEIGHT
                     ),
                     source_fps=_validate_positive_integer(data, 'source_fps', 5),
-                    source_codec=normalize_video_codec(
-                        data.get('source_codec'), allow_unknown=True
+                    source_codec=(
+                        'unknown'
+                        if source_type == 'v4l2'
+                        else normalize_video_codec(
+                            data.get('source_codec'), allow_unknown=True
+                        )
                     ),
-                    decode_keyframes_only=data.get('decode_keyframes_only'),
+                    decode_keyframes_only=(
+                        None if source_type == 'v4l2' else data.get('decode_keyframes_only')
+                    ),
                     status='STOPPED',
                     decoder_pid=None,
                     created_by=API_INTEGRATION_OWNER,
@@ -406,6 +440,7 @@ def register_public_api(app):
             'source_fps',
             'source_codec',
             'decode_keyframes_only',
+            'source_config',
         }
         unknown = sorted(set(data) - allowed_fields)
         if unknown:
@@ -445,6 +480,11 @@ def register_public_api(app):
                 if value is not None and not isinstance(value, bool):
                     raise ValueError('decode_keyframes_only 必须是布尔值或 null')
                 source.decode_keyframes_only = value
+            if 'source_config' in data:
+                source.source_config_json = serialize_source_config(
+                    get_effective_source_type(source),
+                    data.get('source_config'),
+                )
             source.save()
         except ValueError as exc:
             return _error('invalid_field', str(exc), 400)

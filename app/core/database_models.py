@@ -120,7 +120,9 @@ class VideoSource(BaseModel):
     name = pw.CharField()
     enabled = pw.BooleanField(default=True)
     source_code = pw.CharField(max_length=255, unique=True)
+    source_type = pw.CharField(max_length=32, default='rtsp')
     source_url = pw.TextField()
+    source_config_json = pw.TextField(default='{}')
     source_decode_width = pw.IntegerField(default=DEFAULT_DECODE_WIDTH)
     source_decode_height = pw.IntegerField(default=DEFAULT_DECODE_HEIGHT)
     source_fps = pw.IntegerField(default=5)
@@ -130,6 +132,18 @@ class VideoSource(BaseModel):
     status = pw.CharField(default='STOPPED')
     decoder_pid = pw.IntegerField(null=True)
     created_by = pw.CharField(default='admin')
+
+    @property
+    def source_config(self):
+        from app.core.video_source_types import parse_source_config_json
+
+        return parse_source_config_json(getattr(self, 'source_config_json', None))
+
+    @property
+    def effective_source_type(self):
+        from app.core.video_source_types import get_effective_source_type
+
+        return get_effective_source_type(self)
 
     @property
     def buffer_name(self):

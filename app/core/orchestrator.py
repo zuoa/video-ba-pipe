@@ -126,6 +126,11 @@ from app.core.video_probe import (
     normalize_video_codec,
     probe_video_codec,
 )
+from app.core.video_source_types import (
+    canonicalize_v4l2_device_path,
+    get_effective_source_type,
+    is_v4l2_source,
+)
 
 
 # 解码器失败分类模式表（匹配前统一转小写）
@@ -1895,83 +1900,124 @@ class Orchestrator:
         input_source_url, cached_codec, persist_detected_codec = (
             self._effective_source_input(source)
         )
-        self._sync_source_relay_path(source, input_source_url)
-        stream_url = self._analysis_stream_url(source, input_source_url)
-        try:
-            input_format = self._resolve_source_codec(
-                source,
-                stream_url=stream_url,
-                cached_codec=cached_codec,
-                persist_detected_codec=persist_detected_codec,
+        is_v4l2 = is_v4l2_source(
+            input_source_url,
+            getattr(source, 'source_type', None),
+        )
+        v4l2_device_real_path = None
+        if is_v4l2:
+            v4l2_device_real_path = canonicalize_v4l2_device_path(input_source_url)
+            conflicting_id = next(
+                (
+                    other_id
+                    for other_id, info in self.running_processes.items()
+                    if other_id != source.id
+                    and info.get('v4l2_device_real_path') == v4l2_device_real_path
+                ),
+                None,
             )
-            if (
-                VIDEO_DECODER_TYPE in {'jetson_gst', 'jetson', 'nvv4l2'}
-                and input_format not in {'h264', 'h265'}
-            ):
-                raise VideoCodecProbeError(
-                    f"Jetson hardware decoding does not support {input_format}"
+            if conflicting_id is not None:
+                error_detail = (
+                    f"本地采集设备 {input_source_url} 已被视频源 {conflicting_id} 占用"
                 )
-        except (VideoCodecProbeError, ValueError) as exc:
-            # 编码探测失败属于上游流问题，走 stream 类指数退避
-            error_detail = self._redact_decoder_failure_text(source, exc)
-            logger.error(f"视频源 {source.id} 编码探测失败: {error_detail}")
-            self._log_decoder_failure(
-                source,
-                'codec_probe',
-                error=error_detail,
-                decoder_type=VIDEO_DECODER_TYPE,
-            )
-            if not persist_detected_codec:
-                self._activate_deferred_stream_switch(
-                    source,
-                    '当前地址编码探测失败',
-                )
-            self._schedule_source_retry(source, 'stream', detail=error_detail)
-            return False
-
-        # 硬解资源准入:拿不到槽位时自动软解兜底或进入 resource 等待
-        decoder_type = VIDEO_DECODER_TYPE
-        decoder_mode = 'native'
-        if VIDEO_DECODER_TYPE in HW_DECODER_TYPES and self.hw_budget.enabled:
-            if self.hw_budget.try_acquire(source.id):
-                decoder_mode = 'hw'
-            elif self.hw_budget.should_fallback_sw() and self.hw_budget.mark_sw_fallback(source.id):
-                decoder_type = SW_FALLBACK_DECODER_TYPE
-                decoder_mode = 'sw'
-                logger.warning(
-                    f"视频源 {source.id} 硬解槽位不足，回退软解 "
-                    f"({self.hw_budget.get_stats()})"
-                )
-                self._log_health_event(
-                    source=source,
-                    event_type='sw_fallback',
-                    details=self.hw_budget.get_stats(),
-                    severity='warning',
-                )
-            else:
-                logger.warning(f"视频源 {source.id} 硬解槽位不足且软解兜底不可用，等待资源")
+                logger.warning("视频源 %s 启动失败: %s", source.id, error_detail)
                 self._log_decoder_failure(
                     source,
-                    'decoder_admission',
-                    error='硬解槽位不足且软解兜底不可用',
-                    decoder_type=VIDEO_DECODER_TYPE,
-                    budget=self.hw_budget.get_stats(),
+                    'v4l2_busy',
+                    error=error_detail,
+                    decoder_type='v4l2',
                 )
                 self._schedule_source_retry(
-                    source, 'resource', detail='硬解槽位不足',
+                    source,
+                    'resource',
+                    detail=error_detail,
                     record_hw_failure=False,
                 )
                 return False
-        self.source_decoder_mode[source.id] = decoder_mode
-
-        decode_keyframes_only = self._configured_decode_keyframes_only(source)
-        full_frame_fallback = self._use_software_full_frame_fallback(
-            source,
-            decoder_type,
-        )
-        if full_frame_fallback:
+            stream_url = input_source_url
+            input_format = 'raw'
+            decoder_type = 'v4l2'
+            decoder_mode = 'v4l2'
+            self.source_decoder_mode[source.id] = decoder_mode
             decode_keyframes_only = False
-            logger.warning(f"视频源 {source.id} 使用单源全帧软解降级模式")
+        else:
+            self._sync_source_relay_path(source, input_source_url)
+            stream_url = self._analysis_stream_url(source, input_source_url)
+            try:
+                input_format = self._resolve_source_codec(
+                    source,
+                    stream_url=stream_url,
+                    cached_codec=cached_codec,
+                    persist_detected_codec=persist_detected_codec,
+                )
+                if (
+                    VIDEO_DECODER_TYPE in {'jetson_gst', 'jetson', 'nvv4l2'}
+                    and input_format not in {'h264', 'h265'}
+                ):
+                    raise VideoCodecProbeError(
+                        f"Jetson hardware decoding does not support {input_format}"
+                    )
+            except (VideoCodecProbeError, ValueError) as exc:
+                # 编码探测失败属于上游流问题，走 stream 类指数退避
+                error_detail = self._redact_decoder_failure_text(source, exc)
+                logger.error(f"视频源 {source.id} 编码探测失败: {error_detail}")
+                self._log_decoder_failure(
+                    source,
+                    'codec_probe',
+                    error=error_detail,
+                    decoder_type=VIDEO_DECODER_TYPE,
+                )
+                if not persist_detected_codec:
+                    self._activate_deferred_stream_switch(
+                        source,
+                        '当前地址编码探测失败',
+                    )
+                self._schedule_source_retry(source, 'stream', detail=error_detail)
+                return False
+
+            # 硬解资源准入:拿不到槽位时自动软解兜底或进入 resource 等待
+            decoder_type = VIDEO_DECODER_TYPE
+            decoder_mode = 'native'
+            if VIDEO_DECODER_TYPE in HW_DECODER_TYPES and self.hw_budget.enabled:
+                if self.hw_budget.try_acquire(source.id):
+                    decoder_mode = 'hw'
+                elif self.hw_budget.should_fallback_sw() and self.hw_budget.mark_sw_fallback(source.id):
+                    decoder_type = SW_FALLBACK_DECODER_TYPE
+                    decoder_mode = 'sw'
+                    logger.warning(
+                        f"视频源 {source.id} 硬解槽位不足，回退软解 "
+                        f"({self.hw_budget.get_stats()})"
+                    )
+                    self._log_health_event(
+                        source=source,
+                        event_type='sw_fallback',
+                        details=self.hw_budget.get_stats(),
+                        severity='warning',
+                    )
+                else:
+                    logger.warning(f"视频源 {source.id} 硬解槽位不足且软解兜底不可用，等待资源")
+                    self._log_decoder_failure(
+                        source,
+                        'decoder_admission',
+                        error='硬解槽位不足且软解兜底不可用',
+                        decoder_type=VIDEO_DECODER_TYPE,
+                        budget=self.hw_budget.get_stats(),
+                    )
+                    self._schedule_source_retry(
+                        source, 'resource', detail='硬解槽位不足',
+                        record_hw_failure=False,
+                    )
+                    return False
+            self.source_decoder_mode[source.id] = decoder_mode
+
+            decode_keyframes_only = self._configured_decode_keyframes_only(source)
+            full_frame_fallback = self._use_software_full_frame_fallback(
+                source,
+                decoder_type,
+            )
+            if full_frame_fallback:
+                decode_keyframes_only = False
+                logger.warning(f"视频源 {source.id} 使用单源全帧软解降级模式")
 
         analysis_fps = self._analysis_fps_for_source(source)
         analysis_buffer = VideoRingBuffer(
@@ -2065,6 +2111,7 @@ class Orchestrator:
             'process': decoder_p,
             'decoder': decoder_p,
             'decoder_type': decoder_type,
+            'v4l2_device_real_path': v4l2_device_real_path,
             'stdout_reader': stdout_reader,
             'stderr_reader': stderr_reader,
             'source_config_signature': self._runtime_source_config_signature(
@@ -2195,17 +2242,22 @@ class Orchestrator:
     @staticmethod
     def _source_config_signature(source: VideoSource):
         """Return the decoder-affecting source configuration snapshot."""
+        effective_type = get_effective_source_type(source)
         return (
             source.source_code,
             source.source_url,
             int(source.source_decode_width),
             int(source.source_decode_height),
             int(source.source_fps),
-            normalize_video_codec(
+            'raw'
+            if effective_type == 'v4l2'
+            else normalize_video_codec(
                 getattr(source, 'source_codec', 'unknown'),
                 allow_unknown=True,
             ),
             getattr(source, 'decode_keyframes_only', None),
+            effective_type,
+            str(getattr(source, 'source_config_json', None) or '{}'),
         )
 
     def _source_config_requires_reload(self, source: VideoSource) -> bool:
@@ -2245,9 +2297,13 @@ class Orchestrator:
         if source_url is not None:
             signature[1] = source_url
         if source_codec is not None:
-            signature[5] = normalize_video_codec(
-                source_codec,
-                allow_unknown=True,
+            signature[5] = (
+                'raw'
+                if str(source_codec).strip().lower() == 'raw'
+                else normalize_video_codec(
+                    source_codec,
+                    allow_unknown=True,
+                )
             )
         return tuple(signature)
 
@@ -2286,11 +2342,13 @@ class Orchestrator:
         if decode_keyframes_only is None:
             decode_keyframes_only = DECODE_KEYFRAMES_ONLY
         decoder_entry = os.path.join(APP_DIR, 'decoder_worker.py')
-        return [
+        effective_url = stream_url or source.source_url
+        effective_type = get_effective_source_type(source)
+        args = [
             sys.executable, '-u', decoder_entry,
-            '--url', stream_url or source.source_url,
+            '--url', effective_url,
             '--source-id', str(source.id),
-            '--decoder-type', decoder_type or VIDEO_DECODER_TYPE,
+            '--decoder-type', decoder_type or ('v4l2' if effective_type == 'v4l2' else VIDEO_DECODER_TYPE),
             '--input-format', input_format,
             '--decoder-threads', str(FFMPEG_SW_DECODER_THREADS),
             '--decoder-output-queue-size', str(DECODER_OUTPUT_QUEUE_SIZE),
@@ -2303,6 +2361,12 @@ class Orchestrator:
             '--height', str(source.source_decode_height),
             '--output-format', VIDEO_FRAME_PIXEL_FORMAT,
         ]
+        if effective_type == 'v4l2':
+            args.extend([
+                '--stream-type', 'v4l2',
+                '--source-config-json', str(getattr(source, 'source_config_json', None) or '{}'),
+            ])
+        return args
 
     def _release_source_runtime(self, source_id: int):
         if source_id in self.running_processes:
@@ -2386,6 +2450,8 @@ class Orchestrator:
                 if not source.source_code:
                     continue
                 source_url, _, _ = self._effective_source_input(source)
+                if is_v4l2_source(source_url, getattr(source, 'source_type', None)):
+                    continue
                 desired[source.source_code] = source_url
         except Exception as exc:
             logger.warning(f"[Orchestrator] 读取视频源列表用于 MediaMTX 同步失败: {exc}")

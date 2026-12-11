@@ -1191,18 +1191,58 @@ export interface WorkflowFormValues {
   is_template: boolean;
 }
 
+export type VideoSourceType = 'rtsp' | 'v4l2' | 'http_flv' | 'hls' | 'file';
+
+export interface VideoSourceConfig {
+  pixel_format?: string;
+  capture_backend?: 'auto' | 'v4l2_mmap' | 'ffmpeg_v4l2';
+  capture_width?: number;
+  capture_height?: number;
+  capture_fps?: number;
+  sync_dv_timings?: boolean;
+  buffer_count?: number;
+}
+
+export interface LocalVideoDevice {
+  path: string;
+  real_path: string;
+  by_path?: string | null;
+  by_id?: string | null;
+  driver: string;
+  card: string;
+  bus_info?: string;
+  interface_type: 'HDMI-IN' | 'MIPI-CSI' | 'USB' | 'V4L2' | string;
+  is_mplane: boolean;
+  width: number;
+  height: number;
+  fps: number;
+  current_format?: string;
+  supported_pixel_formats: string[];
+  dv_timings_supported?: boolean;
+  signal_locked?: boolean | null;
+  warning?: string;
+  in_use_by?: {
+    id: number;
+    name: string;
+    source_code: string;
+  };
+}
+
 export interface VideoSource {
   id: number;
   name: string;
   source_code: string;
+  source_type?: VideoSourceType;
   status: string;
   enabled?: boolean;
   source_codec?: string;
   source_url?: string;
+  source_config?: VideoSourceConfig;
   source_decode_width?: number;
   source_decode_height?: number;
   source_fps?: number;
   decode_keyframes_only?: boolean | null;
+  webrtc_preview_supported?: boolean;
 }
 
 export interface BatchCopyWorkflowResponse {
@@ -1755,11 +1795,19 @@ export async function importOnvifSources(data: any) {
   });
 }
 
-export async function detectStreamInfo(url: string) {
+export async function detectStreamInfo(url: string, sourceType?: string) {
   return request('/api/stream/detect', {
     method: 'POST',
-    data: { url },
+    data: sourceType ? { url, source_type: sourceType } : { url },
   });
+}
+
+export async function getLocalVideoDevices() {
+  return request<{
+    success: boolean;
+    devices: LocalVideoDevice[];
+    error?: string;
+  }>('/api/video-sources/local-devices');
 }
 
 // 视频文件管理

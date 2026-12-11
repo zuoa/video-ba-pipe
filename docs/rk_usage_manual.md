@@ -80,6 +80,20 @@ RK 上的 OCR 由一对 PP-OCRv4 模型组成，不能把 PaddleOCR 3.x 推理�
 
 模型上传完成后，在算法管理中创建 OCR 算法并选择同为 RKNN 的 det/rec。工作流推荐连接为 `YOLO --检测到--> OCR`，再把 OCR 节点输入模式设为「上游裁剪」。这会显著减少逐行 rec 推理次数以及对全局 RKNN native lock 的占用。
 
+### 本地直连视频输入（HDMI-IN / MIPI-CSI / USB UVC）
+
+除 RTSP/HTTP-FLV/HLS 网络流之外，视频源管理支持直接选择 `本地设备（HDMI-IN / MIPI / USB）`（`source_type=v4l2`），由 `worker` 通过原生 Linux V4L2 mmap 引擎零拷贝直读（同时兼容单平面 USB UVC 与 RK3588/RK3576 多平面 `MPLANE` 节点如 `rk_hdmirx`、`rkisp_mainpath`、`rkcif`）：
+
+- 在「视频源管理 → 手工添加」中选择源类型为「本地设备」，点击「刷新节点」即可自动列出 `worker` 可见的全部视频采集节点（自动过滤 `video-dec0`/`video-enc0` 等硬件编解码节点），也支持直接手动输入 `/dev/videoX` 或 `/dev/v4l/by-path/...`。
+- **HDMI-IN 注意项**：RK3588 原生支持 1 路 HDMI-RX（常见驱动 `rk_hdmirx`），RK3576 需通过桥接芯片转 MIPI 或 USB 采集卡；请保持「HDMI 时序自动同步」开启，并确保信号源未开启 HDCP 加密。热插拔或信号源切换分辨率时，采集器会自动监听 `V4L2_EVENT_SOURCE_CHANGE` 并重协商恢复。
+- **MIPI-CSI 注意项**：宿主机需已加载对应 Sensor 驱动及设备树（Raw Sensor 需同步运行 `rkaiq_3A_server`）。
+- **实时预览说明**：本地直连设备源由分析进程独占打开，不走 MediaMTX WebRTC 实时流预览，请使用「最新检测帧」查看画面。
+- **板端排障命令**（镜像已内置 `v4l-utils`）：
+  ```bash
+  docker exec -it video-ba-pipe-worker v4l2-ctl --list-devices
+  docker exec -it video-ba-pipe-worker v4l2-ctl -d /dev/video0 --all
+  ```
+
 ## 5. 连通性验证
 
 ```bash

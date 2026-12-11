@@ -397,6 +397,17 @@ class _AlgorithmTestRequestHandler(BaseHTTPRequestHandler):
                 },
             )
             return
+        if self.path == "/v1/video-sources/local-devices":
+            from app.core.v4l2_device import discover_v4l2_devices
+
+            self._write_json(
+                200,
+                {
+                    "success": True,
+                    "devices": discover_v4l2_devices(),
+                },
+            )
+            return
         if self.path != "/health":
             self._write_json(404, {"success": False, "error": "接口不存在"})
             return
@@ -414,6 +425,31 @@ class _AlgorithmTestRequestHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802 - stdlib handler API
         if not self._authorized():
             self._write_json(401, {"success": False, "error": "内部鉴权失败"})
+            return
+        if self.path == "/v1/video-sources/local-devices/probe":
+            try:
+                content_length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                content_length = 0
+            if content_length <= 0 or content_length > 65536:
+                self._write_json(400, {"success": False, "error": "请求内容无效"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(content_length))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                self._write_json(400, {"success": False, "error": "请求格式不正确"})
+                return
+            if not isinstance(payload, dict) or not payload.get("path"):
+                self._write_json(400, {"success": False, "error": "缺少设备路径 path"})
+                return
+            from app.core.v4l2_device import probe_v4l2_device
+
+            try:
+                result = probe_v4l2_device(str(payload["path"]))
+            except ValueError as exc:
+                self._write_json(400, {"success": False, "error": str(exc)})
+                return
+            self._write_json(200 if result.get("success") else 400, result)
             return
         if self.path != "/v1/tests":
             self._write_json(404, {"success": False, "error": "接口不存在"})
@@ -580,6 +616,51 @@ def fetch_ocr_runtime_capabilities() -> Tuple[Dict[str, Any], int]:
 
 def fetch_accelerator_metrics() -> Tuple[Dict[str, Any], int]:
     return _fetch_worker_json("/v1/metrics/accelerators", 5)
+
+
+def fetch_local_video_devices() -> Tuple[Dict[str, Any], int]:
+    """Discover local V4L2 video capture nodes via the privileged worker container."""
+    body, status = _fetch_worker_json("/v1/video-sources/local-devices", 10)
+    if status == 200:
+        return body, status
+    # Fallback for non-split local Linux deployments when worker HTTP service is absent.
+    if status == 503 and sys.platform == "linux":
+        from app.core.v4l2_device import discover_v4l2_devices
+
+        return {"success": True, "devices": discover_v4l2_devices()}, 200
+    return body, status
+
+
+def probe_local_video_device(device_path: str) -> Tuple[Dict[str, Any], int]:
+    """Probe one local V4L2 device node via the worker container."""
+    url = f"{ALGORITHM_TEST_WORKER_URL}/v1/video-sources/local-devices/probe"
+    try:
+        response = requests.post(
+            url,
+            json={"path": device_path},
+            headers={"X-Algorithm-Test-Token": ALGORITHM_TEST_WORKER_TOKEN},
+            timeout=10,
+            proxies=_worker_proxies(url),
+        )
+        try:
+            body = response.json()
+        except ValueError:
+            return {"success": False, "error": "推理 Worker 返回了无效响应"}, 502
+        if not isinstance(body, dict):
+            return {"success": False, "error": "推理 Worker 返回了无效响应"}, 502
+        return body, response.status_code
+    except requests.Timeout:
+        return {"success": False, "error": "本地设备探测超时"}, 504
+    except requests.RequestException:
+        if sys.platform == "linux":
+            from app.core.v4l2_device import probe_v4l2_device
+
+            try:
+                result = probe_v4l2_device(device_path)
+            except ValueError as exc:
+                return {"success": False, "error": str(exc)}, 400
+            return result, (200 if result.get("success") else 400)
+        return {"success": False, "error": "推理 Worker 不可用，无法探测本地采集设备"}, 503
 
 
 class AlgorithmTestServiceController:

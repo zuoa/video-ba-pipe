@@ -137,12 +137,13 @@ export default function VideoSources() {
   const handleSubmit = async (values: any) => {
     try {
       if (editingSource) {
+        const isV4l2 = values.source_type === 'v4l2';
         const streamUrlChanged = String(values.source_url || '') !== String(
           editingSource.source_url || '',
         );
-        const switchImmediately = streamUrlChanged
+        const switchImmediately = streamUrlChanged && !isV4l2
           ? await requestStreamSwitchDecision()
-          : undefined;
+          : (streamUrlChanged && isV4l2 ? true : undefined);
         const result: any = await updateVideoSource(editingSource.id, {
           ...values,
           ...(streamUrlChanged
@@ -156,11 +157,12 @@ export default function VideoSources() {
       }
       setModalVisible(false);
       loadSources();
-    } catch (error) {
+    } catch (error: any) {
       if (error === streamSwitchCancelled.current) {
         throw error;
       }
-      message.error(editingSource ? tr("更新失败") : tr("创建失败"));
+      const errMsg = error?.response?.data?.error;
+      message.error(errMsg || (editingSource ? tr("更新失败") : tr("创建失败")));
       throw error;
     }
   };
@@ -171,6 +173,10 @@ export default function VideoSources() {
   };
 
   const handleLivePreview = async (source: any) => {
+    if (source?.source_type === 'v4l2' || source?.webrtc_preview_supported === false) {
+      message.info(tr("本地直连设备源不支持 WebRTC 实时预览，请使用「最新检测帧」预览"));
+      return;
+    }
     if (!previewConfig?.webrtc_enabled) {
       message.warning(tr("未启用 WebRTC 实时预览，请在系统配置中开启 MediaMTX"));
       return;

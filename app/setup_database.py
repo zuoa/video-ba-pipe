@@ -648,16 +648,44 @@ def _ensure_ownership_columns():
 
 
 def _ensure_video_source_columns():
+    table_name = VideoSource._meta.table_name
     _ensure_text_column(
-        VideoSource._meta.table_name,
+        table_name,
         'source_codec',
         'unknown',
     )
-    if not _column_exists(VideoSource._meta.table_name, 'decode_keyframes_only'):
+    if not _column_exists(table_name, 'decode_keyframes_only'):
         db.execute_sql(
-            f"ALTER TABLE {VideoSource._meta.table_name} "
+            f"ALTER TABLE {table_name} "
             "ADD COLUMN decode_keyframes_only BOOLEAN NULL"
         )
+    added_source_type = not _column_exists(table_name, 'source_type')
+    if added_source_type:
+        db.execute_sql(
+            f"ALTER TABLE {table_name} "
+            "ADD COLUMN source_type VARCHAR(32) DEFAULT 'rtsp'"
+        )
+    if not _column_exists(table_name, 'source_config_json'):
+        db.execute_sql(
+            f"ALTER TABLE {table_name} "
+            "ADD COLUMN source_config_json TEXT DEFAULT '{}'"
+        )
+
+    if added_source_type:
+        from app.core.video_source_types import infer_video_source_type
+
+        rows = db.execute_sql(
+            f"SELECT id, source_url FROM {table_name}"
+        ).fetchall()
+        for source_id, source_url in rows:
+            inferred = infer_video_source_type(source_url)
+            if inferred != 'rtsp':
+                db.execute_sql(
+                    f"UPDATE {table_name} SET source_type = ? WHERE id = ?"
+                    if isinstance(db, pw.SqliteDatabase)
+                    else f"UPDATE {table_name} SET source_type = %s WHERE id = %s",
+                    (inferred, source_id),
+                )
 
 
 def _ensure_model_columns():
