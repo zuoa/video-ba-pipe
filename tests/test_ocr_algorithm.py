@@ -358,6 +358,43 @@ def test_ocr_algorithm_loads_rknn_backend_when_shared_disabled(monkeypatch):
     assert captured["cleaned"] is True
 
 
+def test_ocr_algorithm_rknn_stays_local_when_only_general_shared_enabled(monkeypatch):
+    captured = {}
+
+    class FakeRknn:
+        def __init__(self, detection_path, recognition_path, ocr_config, **kwargs):
+            captured["local"] = True
+            self.pipeline = None
+
+        def infer(self, _frame):
+            return [{"text": "本地RK", "confidence": 0.9}], [], {"device": "auto", "backend": "rknn_ocr"}
+
+        def cleanup(self):
+            return None
+
+    def unexpected_shared(*_args, **_kwargs):
+        raise AssertionError("RKNN OCR must not use shared service when SHARED_RKNN_ENABLED is false")
+
+    monkeypatch.setattr("app.plugins.ocr_algorithm.shared_ocr_client_enabled", lambda: True)
+    monkeypatch.setattr("app.plugins.ocr_algorithm.shared_rknn_client_enabled", lambda: False)
+    monkeypatch.setattr("app.plugins.ocr_algorithm.get_model_resolver", lambda: _RknnResolver())
+    monkeypatch.setattr("app.plugins.ocr_algorithm.RKNNOcrBackend", FakeRknn)
+    monkeypatch.setattr("app.plugins.ocr_algorithm.SharedOCRBackend", unexpected_shared)
+
+    algorithm = OCRAlgorithm({
+        "ocr_config": {
+            "detection_model_id": 1,
+            "recognition_model_id": 2,
+            "device": "auto",
+        },
+        "pixel_format": "rgb24",
+    })
+    result = algorithm.process(np.zeros((32, 32, 3), dtype=np.uint8))
+
+    assert captured["local"] is True
+    assert result["detections"][0]["text"] == "本地RK"
+
+
 def test_ocr_algorithm_reports_overload_as_unchecked(monkeypatch):
     class FakeShared:
         def __init__(self, spec, ocr_config):

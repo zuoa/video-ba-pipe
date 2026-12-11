@@ -22,6 +22,7 @@ from app.core.ocr_backend import (
     shared_ocr_client_enabled,
 )
 from app.core.ocr_runtime import OCR_BACKEND_RKNN
+from app.core.shared_inference import shared_rknn_client_enabled
 from app.user_scripts.common.roi import (
     crop_frame,
     expand_and_clip_box,
@@ -104,7 +105,10 @@ class OCRAlgorithm(BaseAlgorithm):
             detection_info=detection_model,
             recognition_info=recognition_model,
         )
-        if shared_ocr_client_enabled():
+        use_shared = shared_ocr_client_enabled()
+        if use_shared and spec.get("backend") == OCR_BACKEND_RKNN:
+            use_shared = shared_rknn_client_enabled()
+        if use_shared:
             self.backend = SharedOCRBackend(spec, self.ocr_config)
             logger.info(
                 "[OCR] 使用共享推理: detection=%s recognition=%s device=%s backend=%s key=%s",

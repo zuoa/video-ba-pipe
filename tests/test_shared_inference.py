@@ -1076,3 +1076,41 @@ def test_runtime_cuda_oom_moves_future_requests_to_another_gpu(tmp_path):
         assert registry.slots[acquired["model_key"]].gpu_assignment.gpu_index == 1
     finally:
         registry.close()
+
+
+def test_shared_rknn_client_gating_covers_all_rknn_backends(monkeypatch):
+    from app.core import face_inference, person_attribute_inference, reid_inference
+    from app.core.shared_inference import shared_rknn_client_enabled
+
+    monkeypatch.setenv("SHARED_INFERENCE_ENABLED", "true")
+    monkeypatch.setenv("SHARED_RKNN_ENABLED", "false")
+    monkeypatch.delenv("SHARED_INFERENCE_WORKER", raising=False)
+    assert shared_rknn_client_enabled() is False
+
+    # Person attributes (always RKNN) stays local when SHARED_RKNN_ENABLED=false
+    monkeypatch.setattr(person_attribute_inference, "LocalAttributeBackend", lambda spec: ("local", spec))
+    assert person_attribute_inference.create_attribute_backend({"backend": "person_attributes"})[0] == "local"
+
+    # Face (RKNN vs ONNX) gates only RKNN on SHARED_RKNN_ENABLED
+    monkeypatch.setattr(face_inference, "FaceWorkerBackend", lambda *a, **kw: "local_face")
+    monkeypatch.setattr(face_inference, "SharedFaceBackend", lambda *a, **kw: "shared_face")
+    monkeypatch.setattr(face_inference, "select_bundle_artifacts", lambda _b, _be: ("rknn", {}, {}))
+    assert face_inference.create_face_backend(object(), "auto") == "local_face"
+    monkeypatch.setattr(face_inference, "select_bundle_artifacts", lambda _b, _be: ("onnxruntime", {}, {}))
+    assert face_inference.create_face_backend(object(), "auto") == "shared_face"
+
+    # ReID (RKNN vs ONNX) gates only RKNN on SHARED_RKNN_ENABLED
+    monkeypatch.setattr(reid_inference, "LocalReIdBackend", lambda *a, **kw: "local_reid")
+    monkeypatch.setattr(reid_inference, "SharedReIdBackend", lambda *a, **kw: "shared_reid")
+    monkeypatch.setattr(reid_inference, "select_reid_artifact", lambda *a, **kw: ("rknn", None, {}))
+    assert reid_inference.create_reid_backend(object(), "auto") == "local_reid"
+    monkeypatch.setattr(reid_inference, "select_reid_artifact", lambda *a, **kw: ("onnxruntime", None, {}))
+    assert reid_inference.create_reid_backend(object(), "auto") == "shared_reid"
+
+    # Enabling SHARED_RKNN_ENABLED routes all RKNN backends to shared clients
+    monkeypatch.setenv("SHARED_RKNN_ENABLED", "true")
+    assert shared_rknn_client_enabled() is True
+    monkeypatch.setattr(face_inference, "select_bundle_artifacts", lambda _b, _be: ("rknn", {}, {}))
+    assert face_inference.create_face_backend(object(), "auto") == "shared_face"
+    monkeypatch.setattr(reid_inference, "select_reid_artifact", lambda *a, **kw: ("rknn", None, {}))
+    assert reid_inference.create_reid_backend(object(), "auto") == "shared_reid"

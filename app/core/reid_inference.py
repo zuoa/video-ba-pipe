@@ -485,5 +485,14 @@ def create_reid_backend(bundle, backend: str = 'auto', config: Optional[Dict[str
                         *, require_validated: bool = False):
     shared = os.getenv('SHARED_INFERENCE_ENABLED', 'false').lower() in {'true', '1', 'yes', 'on'}
     in_worker = os.getenv('SHARED_INFERENCE_WORKER', 'false').lower() in {'true', '1', 'yes', 'on'}
-    backend_type = SharedReIdBackend if shared and not in_worker else LocalReIdBackend
-    return backend_type(bundle, backend, dict(config or {}), require_validated=require_validated)
+    if shared and not in_worker:
+        selected_backend, _artifact, _caps = select_reid_artifact(
+            bundle, backend, require_validated=require_validated,
+        )
+        if selected_backend == 'rknn':
+            from app.core.shared_inference import shared_rknn_client_enabled
+
+            if not shared_rknn_client_enabled():
+                return LocalReIdBackend(bundle, backend, dict(config or {}), require_validated=require_validated)
+        return SharedReIdBackend(bundle, backend, dict(config or {}), require_validated=require_validated)
+    return LocalReIdBackend(bundle, backend, dict(config or {}), require_validated=require_validated)

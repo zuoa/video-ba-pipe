@@ -48,9 +48,15 @@ class _CapabilityGpuProvider:
 def test_normalize_inference_resource_config_validates_ranges():
     with pytest.raises(ValueError, match="queue_size"):
         normalize_inference_resource_config({"queue_size": 0}, strict=True)
+    with pytest.raises(ValueError, match="rknn_parallel_cores"):
+        normalize_inference_resource_config({"rknn_parallel_cores": 4}, strict=True)
+    with pytest.raises(ValueError, match="rknn_shared_enabled 必须是布尔值"):
+        normalize_inference_resource_config({"rknn_shared_enabled": "tru"}, strict=True)
 
     config = normalize_inference_resource_config({
         "shared_inference_enabled": "true",
+        "rknn_shared_enabled": "true",
+        "rknn_parallel_cores": 3,
         "gpu_scheduling_enabled": "true",
         "gpu_allowed_devices": ["GPU-a", "1"],
         "gpu_memory_reserve_mb": 1536,
@@ -60,6 +66,8 @@ def test_normalize_inference_resource_config_validates_ranges():
         "batch_wait_ms": 2.5,
     })
     assert config.shared_inference_enabled is True
+    assert config.rknn_shared_enabled is True
+    assert config.rknn_parallel_cores == 3
     assert config.inference_admission_enabled is False
     assert config.gpu_scheduling_enabled is True
     assert config.gpu_allowed_devices == ("GPU-a", "1")
@@ -237,7 +245,6 @@ def test_capabilities_detect_rk3588_from_device_tree_compatible(monkeypatch):
         "_device_tree_compatible",
         lambda: "friendlyarm,nanopc-t6,rockchip,rk3588",
     )
-    monkeypatch.setattr(resource_config, "SHARED_RKNN_ENABLED", True)
 
     capabilities = resource_config.detect_inference_capabilities()
 
@@ -246,7 +253,7 @@ def test_capabilities_detect_rk3588_from_device_tree_compatible(monkeypatch):
     assert capabilities["device_compatible"].endswith("rockchip,rk3588")
 
 
-def test_rknn_shared_capability_is_disabled_without_explicit_opt_in(monkeypatch):
+def test_rknn_shared_capability_is_hardware_based_independent_of_env_default(monkeypatch):
     monkeypatch.setattr(resource_config.platform, "system", lambda: "Linux")
     monkeypatch.setattr(resource_config.platform, "machine", lambda: "aarch64")
     monkeypatch.setattr(resource_config, "_device_model", lambda: "RK3588")
@@ -256,7 +263,58 @@ def test_rknn_shared_capability_is_disabled_without_explicit_opt_in(monkeypatch)
     capabilities = resource_config.detect_inference_capabilities()
 
     assert capabilities["platform"] == "rk3588"
-    assert capabilities["rknn_shared"] is False
+    assert capabilities["rknn_shared"] is True
+
+
+def test_effective_rknn_shared_implicitly_enables_shared_service_on_rk3588():
+    requested = InferenceResourceConfig(
+        shared_inference_enabled=False,
+        rknn_shared_enabled=True,
+        rknn_parallel_cores=3,
+    )
+
+    effective = effective_inference_resource_config(requested, {
+        "shared_ultralytics": True,
+        "shared_ocr": True,
+        "rknn_shared": True,
+        "gpu_scheduling": False,
+        "memory_admission": True,
+        "oom_detection": True,
+    })
+
+    assert effective.shared_inference_enabled is True
+    assert effective.rknn_shared_enabled is True
+    assert effective.rknn_parallel_cores == 3
+
+
+def test_effective_rknn_shared_auto_downgrades_on_non_rk3588_host():
+    requested = InferenceResourceConfig(
+        shared_inference_enabled=False,
+        rknn_shared_enabled=True,
+        rknn_parallel_cores=2,
+        gpu_scheduling_enabled=False,
+    )
+
+    effective = effective_inference_resource_config(requested, {
+        "shared_ultralytics": True,
+        "shared_ocr": True,
+        "rknn_shared": False,
+        "gpu_scheduling": False,
+        "memory_admission": True,
+        "oom_detection": False,
+    })
+
+    assert effective.shared_inference_enabled is False
+    assert effective.rknn_shared_enabled is False
+
+
+def test_rknn_settings_affect_service_fingerprint():
+    base = InferenceResourceConfig(shared_inference_enabled=True, rknn_shared_enabled=False, rknn_parallel_cores=1)
+    enabled = InferenceResourceConfig(shared_inference_enabled=True, rknn_shared_enabled=True, rknn_parallel_cores=1)
+    multi_core = InferenceResourceConfig(shared_inference_enabled=True, rknn_shared_enabled=True, rknn_parallel_cores=3)
+
+    assert base.service_fingerprint != enabled.service_fingerprint
+    assert enabled.service_fingerprint != multi_core.service_fingerprint
 
 
 def test_load_uses_environment_when_database_is_unavailable(monkeypatch):
@@ -331,6 +389,8 @@ def test_shared_service_controller_exports_database_runtime_values():
         batch_wait_ms=8.5,
         request_timeout_seconds=42,
         idle_seconds=99,
+        rknn_shared_enabled=True,
+        rknn_parallel_cores=3,
         gpu_scheduling_enabled=True,
         gpu_allowed_devices=("GPU-a", "GPU-b"),
         gpu_memory_reserve_mb=1536,
@@ -347,6 +407,8 @@ def test_shared_service_controller_exports_database_runtime_values():
     )
     environment = controller._service_environment()
     assert environment["SHARED_INFERENCE_ENABLED"] == "true"
+    assert environment["SHARED_RKNN_ENABLED"] == "true"
+    assert environment["SHARED_RKNN_PARALLEL_CORES"] == "3"
     assert environment["SHARED_INFERENCE_QUEUE_SIZE"] == "7"
     assert environment["SHARED_INFERENCE_BATCH_MAX_SIZE"] == "3"
     assert environment["SHARED_INFERENCE_BATCH_WAIT_MS"] == "8.5"

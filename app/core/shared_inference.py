@@ -98,6 +98,23 @@ def _is_rknn_spec(spec: Dict[str, Any]) -> bool:
     )
 
 
+def shared_rknn_client_enabled() -> bool:
+    """Return whether client processes should route RKNN models to the shared service."""
+    if os.getenv("SHARED_INFERENCE_WORKER", "false").lower() in ("true", "1", "yes", "on"):
+        return False
+    shared_env = os.getenv("SHARED_INFERENCE_ENABLED")
+    if shared_env is None:
+        shared = bool(SHARED_INFERENCE_ENABLED)
+    else:
+        shared = shared_env.lower() in ("true", "1", "yes", "on")
+    if not shared:
+        return False
+    rknn_env = os.getenv("SHARED_RKNN_ENABLED")
+    if rknn_env is None:
+        return bool(SHARED_RKNN_ENABLED)
+    return rknn_env.lower() in ("true", "1", "yes", "on")
+
+
 def _selected_backend_name(
     model_path: str,
     model_info: Dict[str, Any],
@@ -1371,11 +1388,13 @@ class SharedInferenceServer:
                     if registry is not None:
                         connection.send({"ok": True, "model_key": key})
                         continue
-                    registry = (
-                        self.rknn_scheduler
-                        if self.rknn_scheduler is not None and _is_rknn_spec(spec)
-                        else self.registry
-                    )
+                    if _is_rknn_spec(spec):
+                        if self.rknn_scheduler is None:
+                            connection.send({"ok": False, "error": "rknn_shared_disabled"})
+                            continue
+                        registry = self.rknn_scheduler
+                    else:
+                        registry = self.registry
                     response = registry.acquire(spec, request["config"])
                     if response.get("ok") and response.get("model_key"):
                         acquired_models[response["model_key"]] = registry
@@ -1645,6 +1664,8 @@ class SharedInferenceServiceController:
         batch_wait_ms: float = SHARED_INFERENCE_BATCH_WAIT_MS,
         request_timeout_seconds: float = SHARED_INFERENCE_REQUEST_TIMEOUT_SECONDS,
         idle_seconds: int = SHARED_INFERENCE_IDLE_SECONDS,
+        rknn_shared_enabled: bool = SHARED_RKNN_ENABLED,
+        rknn_parallel_cores: int = SHARED_RKNN_PARALLEL_CORES,
         gpu_scheduling_enabled: bool = GPU_SCHEDULING_ENABLED,
         gpu_allowed_devices=GPU_ALLOWED_DEVICES,
         gpu_memory_reserve_mb: int = GPU_MEMORY_RESERVE_MB,
@@ -1665,6 +1686,8 @@ class SharedInferenceServiceController:
         self.batch_wait_ms = float(batch_wait_ms)
         self.request_timeout_seconds = float(request_timeout_seconds)
         self.idle_seconds = int(idle_seconds)
+        self.rknn_shared_enabled = bool(rknn_shared_enabled)
+        self.rknn_parallel_cores = max(1, min(3, int(rknn_parallel_cores)))
         self.gpu_scheduling_enabled = bool(gpu_scheduling_enabled)
         self.gpu_allowed_devices = tuple(gpu_allowed_devices or ())
         self.gpu_memory_reserve_mb = int(gpu_memory_reserve_mb)
@@ -1693,6 +1716,8 @@ class SharedInferenceServiceController:
         apply_worker_thread_defaults(environment)
         environment.update({
             "SHARED_INFERENCE_ENABLED": "true",
+            "SHARED_RKNN_ENABLED": "true" if self.rknn_shared_enabled else "false",
+            "SHARED_RKNN_PARALLEL_CORES": str(self.rknn_parallel_cores),
             "SHARED_INFERENCE_SOCKET_PATH": self.socket_path,
             "SHARED_INFERENCE_QUEUE_SIZE": str(self.queue_size),
             "SHARED_INFERENCE_BATCH_MAX_SIZE": str(self.batch_max_size),

@@ -185,11 +185,8 @@ class LocalAttributeBackend:
 
 
 def create_attribute_backend(spec: dict):
-    if (
-        os.getenv('SHARED_INFERENCE_ENABLED', '').lower() in {'true', '1', 'yes', 'on'}
-        and os.getenv('SHARED_INFERENCE_WORKER', '').lower() not in {'true', '1', 'yes', 'on'}
-    ):
-        from app.core.shared_inference import SharedInferenceClient
+    from app.core.shared_inference import SharedInferenceClient, shared_rknn_client_enabled
 
+    if shared_rknn_client_enabled():
         return SharedInferenceClient(spec=spec, config={})
     return LocalAttributeBackend(spec)

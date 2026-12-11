@@ -690,6 +690,7 @@ class PeopleFlowDedupWorker:
         self,
         *,
         shared_inference_enabled: bool = False,
+        rknn_shared_enabled: bool = False,
         batch_size: int = 32,
         poll_interval: float = 0.5,
         status_publish_interval: float = 5.0,
@@ -697,6 +698,8 @@ class PeopleFlowDedupWorker:
         backend_factory: Optional[Callable[..., Any]] = None,
     ) -> None:
         self._shared_inference_enabled = bool(shared_inference_enabled)
+        self._rknn_shared_enabled = bool(rknn_shared_enabled)
+        self._runtime_generation = 0
         self._batch_size = max(1, int(batch_size))
         self._poll_interval = max(0.05, float(poll_interval))
         self._status_publish_interval = max(0.5, float(status_publish_interval))
@@ -747,15 +750,18 @@ class PeopleFlowDedupWorker:
 
     def notify_inference_runtime_changed(self, effective_config: Any) -> None:
         shared_enabled = bool(getattr(effective_config, "shared_inference_enabled", False))
+        rknn_shared_enabled = bool(getattr(effective_config, "rknn_shared_enabled", False))
         with self._lock:
-            if shared_enabled != self._shared_inference_enabled:
-                self._shared_inference_enabled = shared_enabled
-                self._backend_signature = None
-                self._backend_retry_at = 0.0
-                logger.info(
-                    "客流去重工作线程同步推理配置: shared_inference_enabled=%s",
-                    shared_enabled,
-                )
+            self._shared_inference_enabled = shared_enabled
+            self._rknn_shared_enabled = rknn_shared_enabled
+            self._runtime_generation += 1
+            self._backend_signature = None
+            self._backend_retry_at = 0.0
+            logger.info(
+                "客流去重工作线程同步推理配置: shared_inference_enabled=%s, rknn_shared_enabled=%s",
+                shared_enabled,
+                rknn_shared_enabled,
+            )
 
     def evict_day_cache(self, day_key: Optional[str] = None) -> None:
         with self._lock:
@@ -791,13 +797,18 @@ class PeopleFlowDedupWorker:
             return False
 
         with self._lock:
-            shared = self._shared_inference_enabled
+            shared = (
+                self._rknn_shared_enabled
+                if runtime_name == "rknn"
+                else self._shared_inference_enabled
+            )
             signature = (
                 bundle.id,
                 bundle.contract_id,
                 artifact.id,
                 runtime_name,
                 shared,
+                self._runtime_generation,
                 int(config.min_crop_height),
             )
             if self._backend is not None and self._backend_signature == signature:

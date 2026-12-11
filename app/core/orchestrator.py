@@ -286,10 +286,14 @@ class Orchestrator:
         )
         logger.info(
             "推理资源配置初始化: source=%s, shared=%s->%s, "
+            "rknn_shared=%s->%s(cores=%s), "
             "gpu_scheduling=%s->%s, visible_nvidia_gpus=%s",
             self.inference_config_source,
             self.inference_config.shared_inference_enabled,
             self.effective_inference_config.shared_inference_enabled,
+            self.inference_config.rknn_shared_enabled,
+            self.effective_inference_config.rknn_shared_enabled,
+            self.effective_inference_config.rknn_parallel_cores,
             self.inference_config.gpu_scheduling_enabled,
             self.effective_inference_config.gpu_scheduling_enabled,
             self.inference_capabilities.get("nvidia_gpu_count", 0),
@@ -327,7 +331,8 @@ class Orchestrator:
             environment=self._source_host_inference_environment()
         )
         self.people_flow_dedup_worker = PeopleFlowDedupWorker(
-            shared_inference_enabled=self.effective_inference_config.shared_inference_enabled
+            shared_inference_enabled=self.effective_inference_config.shared_inference_enabled,
+            rknn_shared_enabled=self.effective_inference_config.rknn_shared_enabled,
         )
         self.last_algorithm_test_service_check_at = 0.0
         # 硬解资源准入控制器（仅在使用硬解解码器时生效）；
@@ -381,6 +386,8 @@ class Orchestrator:
             batch_wait_ms=config.batch_wait_ms,
             request_timeout_seconds=config.request_timeout_seconds,
             idle_seconds=config.model_idle_seconds,
+            rknn_shared_enabled=config.rknn_shared_enabled,
+            rknn_parallel_cores=config.rknn_parallel_cores,
             gpu_scheduling_enabled=config.gpu_scheduling_enabled,
             gpu_allowed_devices=config.gpu_allowed_devices,
             gpu_memory_reserve_mb=config.gpu_memory_reserve_mb,
@@ -444,7 +451,9 @@ class Orchestrator:
         if not config.shared_inference_enabled:
             self.inference_reconcile_error = None
             logger.info("共享推理服务已按系统设置关闭")
-            self.people_flow_dedup_worker.notify_inference_runtime_changed(config)
+            dedup_worker = getattr(self, "people_flow_dedup_worker", None)
+            if dedup_worker is not None:
+                dedup_worker.notify_inference_runtime_changed(config)
             self._restart_algorithm_test_service(config)
             return
 
@@ -456,7 +465,9 @@ class Orchestrator:
         else:
             self.inference_reconcile_error = "shared_inference_start_failed"
             logger.error("共享推理服务重建失败；工作流将等待服务恢复")
-        self.people_flow_dedup_worker.notify_inference_runtime_changed(config)
+        dedup_worker = getattr(self, "people_flow_dedup_worker", None)
+        if dedup_worker is not None:
+            dedup_worker.notify_inference_runtime_changed(config)
         self._restart_algorithm_test_service(config)
 
     def _restart_algorithm_test_service(self, config: InferenceResourceConfig) -> None:
@@ -535,6 +546,10 @@ class Orchestrator:
             "SHARED_INFERENCE_ENABLED": (
                 "true" if config.shared_inference_enabled else "false"
             ),
+            "SHARED_RKNN_ENABLED": (
+                "true" if config.rknn_shared_enabled else "false"
+            ),
+            "SHARED_RKNN_PARALLEL_CORES": str(config.rknn_parallel_cores),
             "SHARED_INFERENCE_SOCKET_PATH": SHARED_INFERENCE_SOCKET_PATH,
             "SHARED_INFERENCE_REQUEST_TIMEOUT_SECONDS": str(
                 config.request_timeout_seconds
@@ -658,6 +673,7 @@ class Orchestrator:
             ),
             "model_count": len(models),
             "models": models,
+            "rknn_scheduler": stats.get("rknn_scheduler") or {},
             "gpu_scheduler": stats.get("gpu_scheduler") or {},
             "gpus": stats.get("gpus") or [],
             "source_host_count": len(self.workflow_hosts),
@@ -972,7 +988,22 @@ class Orchestrator:
         ext_config = getattr(algorithm, 'ext_config', {}) or {}
         algorithm_type = ext_config.get('algorithm_type') or 'script'
         capabilities = getattr(self, 'inference_capabilities', {}) or {}
+        effective_config = getattr(self, 'effective_inference_config', None)
+        rknn_shared_enabled = (
+            bool(effective_config.rknn_shared_enabled)
+            if effective_config is not None
+            else bool(capabilities.get('rknn_shared'))
+        )
         if algorithm_type == 'ocr':
+            try:
+                model = MLModel.get_by_id(int(model_id))
+            except Exception:
+                model = None
+            if model is not None:
+                framework = str(model.framework or '').lower()
+                extension = os.path.splitext(str(model.file_path or ''))[1].lower()
+                if extension == '.rknn' or 'rknn' in framework:
+                    return bool(capabilities.get('rknn_shared')) and rknn_shared_enabled
             return bool(capabilities.get(
                 'shared_ocr',
                 capabilities.get('shared_ultralytics', True),
@@ -1008,7 +1039,7 @@ class Orchestrator:
             else:
                 backend = 'ultralytics'
         if backend == 'rknn':
-            return bool(capabilities.get('rknn_shared'))
+            return bool(capabilities.get('rknn_shared')) and rknn_shared_enabled
         if backend == 'ultralytics':
             return bool(capabilities.get('shared_ultralytics', True))
         return False

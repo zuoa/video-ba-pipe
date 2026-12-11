@@ -89,6 +89,11 @@ const GPU_FAILURE_MODE_OPTIONS = [
   { value: 'reject', label: tr("拒绝新模型（推荐）") },
   { value: 'legacy', label: tr("降级为旧模式") },
 ];
+const RKNN_PARALLEL_CORES_OPTIONS = [
+  { value: 1, label: tr("1 核（串行）") },
+  { value: 2, label: tr("2 核并行") },
+  { value: 3, label: tr("3 核并行") },
+];
 const FACE_BACKEND_LABELS: Record<string, string> = {
   auto: tr("自动选择（推荐）"),
   onnxruntime: 'ONNX Runtime',
@@ -279,6 +284,7 @@ const SystemSettingsPage: React.FC = () => {
   const mediaDeliveryMode = Form.useWatch('delivery_mode', publicMediaForm) ?? 'url';
   const alertGrowthEnabled = Form.useWatch('notify_alert_growth', opsForm) ?? true;
   const sharedInferenceEnabled = Form.useWatch('shared_inference_enabled', inferenceForm) ?? false;
+  const rknnSharedEnabled = Form.useWatch('rknn_shared_enabled', inferenceForm) ?? false;
   const gpuSchedulingEnabled = Form.useWatch('gpu_scheduling_enabled', inferenceForm) ?? false;
   const inferenceAdmissionEnabled = Form.useWatch('inference_admission_enabled', inferenceForm) ?? false;
   const oomCircuitEnabled = Form.useWatch('oom_circuit_breaker_enabled', inferenceForm) ?? false;
@@ -376,8 +382,8 @@ const SystemSettingsPage: React.FC = () => {
       // older persisted configurations (GPU scheduling on, shared inference
       // off) consistent with the effective backend behavior.
       if (
-        inferenceConfig.gpu_scheduling_enabled
-        && inferenceResponse.capabilities?.gpu_scheduling
+        (inferenceConfig.gpu_scheduling_enabled && inferenceResponse.capabilities?.gpu_scheduling)
+        || (inferenceConfig.rknn_shared_enabled && inferenceResponse.capabilities?.rknn_shared)
       ) {
         inferenceConfig.shared_inference_enabled = true;
       }
@@ -661,12 +667,25 @@ const SystemSettingsPage: React.FC = () => {
                       tone="neutral"
                       detail={trf("__VAR0__ 个引用", [inferenceModels.reduce((sum, model) => sum + (model.references || 0), 0)])}
                     />
-                    <InferenceStatusMetric
-                      label={tr("GPU 调度")}
-                      value={effectiveInference?.gpu_scheduling_enabled ? trf("__VAR0__ 张卡", [inferenceGpus.length]) : tr("未启用")}
-                      tone={gpuScheduler?.degraded_to_legacy ? 'warning' : effectiveInference?.gpu_scheduling_enabled ? 'healthy' : 'neutral'}
-                      detail={gpuScheduler?.metrics_stale ? tr("NVML 指标已过期") : gpuScheduler?.degraded_to_legacy ? tr("已降级为旧模式") : tr("按预计显存动态选卡")}
-                    />
+                    {inferenceCapabilities.rknn_shared ? (
+                      <InferenceStatusMetric
+                        label={tr("RKNN 共享")}
+                        value={effectiveInference?.rknn_shared_enabled
+                          ? (effectiveInference.rknn_parallel_cores > 1
+                            ? trf("__VAR0__ 核并行", [effectiveInference.rknn_parallel_cores])
+                            : tr("单核串行"))
+                          : tr("未启用")}
+                        tone={effectiveInference?.rknn_shared_enabled ? 'healthy' : 'neutral'}
+                        detail={effectiveInference?.rknn_shared_enabled ? tr("单进程调度 RKNN 模型") : tr("本地独立加载 RKNN")}
+                      />
+                    ) : (
+                      <InferenceStatusMetric
+                        label={tr("GPU 调度")}
+                        value={effectiveInference?.gpu_scheduling_enabled ? trf("__VAR0__ 张卡", [inferenceGpus.length]) : tr("未启用")}
+                        tone={gpuScheduler?.degraded_to_legacy ? 'warning' : effectiveInference?.gpu_scheduling_enabled ? 'healthy' : 'neutral'}
+                        detail={gpuScheduler?.metrics_stale ? tr("NVML 指标已过期") : gpuScheduler?.degraded_to_legacy ? tr("已降级为旧模式") : tr("按预计显存动态选卡")}
+                      />
+                    )}
                     <InferenceStatusMetric
                       label={tr("内存余量")}
                       value={inferenceMemory ? formatMb(inferenceMemory.available_mb) : tr("暂无数据")}
@@ -700,7 +719,7 @@ const SystemSettingsPage: React.FC = () => {
                         : inferenceResource?.config_pending
                           ? tr("配置已保存，worker 正在自动应用")
                           : tr("推理资源保护配置已生效")}
-                    description={tr("共享服务或 GPU 调度参数变化时会安全重建共享模型进程。V1 管理共享 Ultralytics 与 PaddleOCR；RKNN、ONNX 和直连 YOLO 仍按本地模型副本计算。")}
+                    description={tr("共享服务、RKNN 共享或 GPU 调度参数变化时会安全重建共享模型进程。开启 RKNN 共享后，RK3588 上的 RKNN 模型统一由单进程调度；ONNX 和直连 YOLO 仍按本地模型副本计算。")}
                   />
 
                   <Form form={inferenceForm} layout="vertical">
@@ -740,12 +759,15 @@ const SystemSettingsPage: React.FC = () => {
                       </Form.Item>
                     </div>
 
-                    <InferenceSectionTitle icon={<ThunderboltOutlined />} title={tr("共享推理")} description={tr("相同 Ultralytics 模型只保留一个模型进程")} />
+                    <InferenceSectionTitle icon={<ThunderboltOutlined />} title={tr("共享推理")} description={tr("相同模型只保留一份共享推理服务实例")} />
                     <div className="system-settings-form-grid">
-                      <Form.Item label={tr("启用共享推理")} name="shared_inference_enabled" valuePropName="checked" extra={tr("GPU 调度依赖共享推理；关闭共享推理会同时关闭 GPU 调度。平台不支持时自动降级。")}>
+                      <Form.Item label={tr("启用共享推理")} name="shared_inference_enabled" valuePropName="checked" extra={tr("GPU 调度与 RKNN 共享依赖共享推理；关闭共享推理会同时关闭两者。平台不支持时自动降级。")}>
                         <Switch
                           onChange={(checked) => {
-                            if (!checked) inferenceForm.setFieldValue('gpu_scheduling_enabled', false);
+                            if (!checked) {
+                              inferenceForm.setFieldValue('gpu_scheduling_enabled', false);
+                              inferenceForm.setFieldValue('rknn_shared_enabled', false);
+                            }
                           }}
                         />
                       </Form.Item>
@@ -763,6 +785,21 @@ const SystemSettingsPage: React.FC = () => {
                       </Form.Item>
                       <Form.Item label={tr("模型空闲回收（秒）")} name="model_idle_seconds" rules={[{ required: sharedInferenceEnabled, message: tr("请输入空闲回收时间") }]}>
                         <InputNumber min={10} max={86400} precision={0} disabled={!sharedInferenceEnabled} style={{ width: '100%' }} />
+                      </Form.Item>
+                    </div>
+
+                    <InferenceSectionTitle icon={<ThunderboltOutlined />} title={tr("RKNN 共享调度")} description={tr("在 RK3588 上通过单进程调度器统一复用 RKNN 模型，避免多进程并发调用原生驱动")} />
+                    <div className="system-settings-form-grid">
+                      <Form.Item label={tr("启用 RKNN 共享")} name="rknn_shared_enabled" valuePropName="checked" extra={tr("仅在 RK3588 上生效；开启后会同时启用共享推理，将 YOLO、OCR、人脸、ReID 与行人属性等 RKNN 模型统一交由单进程调度器运行。")}>
+                        <Switch
+                          disabled={!inferenceCapabilities.rknn_shared}
+                          onChange={(checked) => {
+                            if (checked) inferenceForm.setFieldValue('shared_inference_enabled', true);
+                          }}
+                        />
+                      </Form.Item>
+                      <Form.Item label={tr("NPU 并行核数")} name="rknn_parallel_cores" extra={tr("1 为单核串行；2～3 可将兼容的 YOLO 与 ReID 等请求分配到不同 NPU 核心并行。")}>
+                        <Select disabled={!rknnSharedEnabled || !inferenceCapabilities.rknn_shared} options={RKNN_PARALLEL_CORES_OPTIONS} />
                       </Form.Item>
                     </div>
 

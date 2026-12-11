@@ -135,6 +135,11 @@ def test_adaptive_rknn_model_is_budgeted_as_globally_shared(monkeypatch):
         "shared_ultralytics": True,
         "rknn_shared": True,
     }
+    orchestrator.effective_inference_config = InferenceResourceConfig(
+        shared_inference_enabled=True,
+        rknn_shared_enabled=True,
+        rknn_parallel_cores=2,
+    )
     workflow = FakeWorkflow([
         {"id": "algorithm-1", "type": "algorithm", "dataId": 3}
     ])
@@ -143,6 +148,26 @@ def test_adaptive_rknn_model_is_budgeted_as_globally_shared(monkeypatch):
 
     assert shared == {8}
     assert local == ()
+
+    orchestrator.effective_inference_config = InferenceResourceConfig(
+        shared_inference_enabled=True,
+        rknn_shared_enabled=False,
+    )
+    shared_off, local_off = orchestrator._workflow_model_requirements([workflow])
+
+    assert shared_off == set()
+    assert local_off == (8,)
+
+    env = orchestrator._source_host_inference_environment(
+        InferenceResourceConfig(
+            shared_inference_enabled=True,
+            rknn_shared_enabled=True,
+            rknn_parallel_cores=3,
+        )
+    )
+    assert env["SHARED_INFERENCE_ENABLED"] == "true"
+    assert env["SHARED_RKNN_ENABLED"] == "true"
+    assert env["SHARED_RKNN_PARALLEL_CORES"] == "3"
 
 
 def test_ocr_models_are_budgeted_as_globally_shared(monkeypatch):

@@ -50,6 +50,7 @@ from app.config import (
     SHARED_INFERENCE_QUEUE_SIZE,
     SHARED_INFERENCE_REQUEST_TIMEOUT_SECONDS,
     SHARED_RKNN_ENABLED,
+    SHARED_RKNN_PARALLEL_CORES,
 )
 from app.core.database_models import SystemSetting
 from app.core.gpu_placement import NvmlGpuProvider
@@ -72,6 +73,8 @@ _LAST_VISIBLE_NVIDIA_GPUS: Optional[Tuple[Any, ...]] = None
 @dataclass(frozen=True)
 class InferenceResourceConfig:
     shared_inference_enabled: bool = False
+    rknn_shared_enabled: bool = False
+    rknn_parallel_cores: int = 1
     gpu_scheduling_enabled: bool = True
     gpu_scheduling_policy: str = "balanced"
     gpu_allowed_devices: Tuple[str, ...] = ()
@@ -113,6 +116,8 @@ class InferenceResourceConfig:
     def service_fingerprint(self) -> Tuple[Any, ...]:
         return (
             self.shared_inference_enabled,
+            self.rknn_shared_enabled,
+            self.rknn_parallel_cores,
             self.gpu_scheduling_enabled,
             self.gpu_scheduling_policy,
             self.gpu_allowed_devices,
@@ -143,6 +148,8 @@ class InferenceResourceConfig:
 def environment_inference_resource_config() -> InferenceResourceConfig:
     return InferenceResourceConfig(
         shared_inference_enabled=SHARED_INFERENCE_ENABLED,
+        rknn_shared_enabled=SHARED_RKNN_ENABLED,
+        rknn_parallel_cores=SHARED_RKNN_PARALLEL_CORES,
         gpu_scheduling_enabled=GPU_SCHEDULING_ENABLED,
         gpu_scheduling_policy=GPU_SCHEDULING_POLICY,
         gpu_allowed_devices=GPU_ALLOWED_DEVICES,
@@ -263,6 +270,21 @@ def normalize_inference_resource_config(
             data.get("shared_inference_enabled"),
             defaults.shared_inference_enabled,
             key="shared_inference_enabled",
+            strict=strict,
+        ),
+        rknn_shared_enabled=_parse_bool(
+            data.get("rknn_shared_enabled"),
+            defaults.rknn_shared_enabled,
+            key="rknn_shared_enabled",
+            strict=strict,
+        ),
+        rknn_parallel_cores=_number(
+            data,
+            "rknn_parallel_cores",
+            defaults.rknn_parallel_cores,
+            minimum=1,
+            maximum=3,
+            integer=True,
             strict=strict,
         ),
         gpu_scheduling_enabled=_parse_bool(
@@ -590,8 +612,7 @@ def detect_inference_capabilities() -> Dict[str, Any]:
         "unix_socket": unix_socket,
         "posix_shared_memory": posix_shared_memory,
         "rknn_shared": (
-            SHARED_RKNN_ENABLED
-            and is_rk3588
+            is_rk3588
             and unix_socket
             and posix_shared_memory
         ),
@@ -614,15 +635,26 @@ def effective_inference_resource_config(
         config.gpu_scheduling_enabled
         and capabilities.get("gpu_scheduling")
     )
-    # The GPU broker lives inside the shared-inference service.  Treat GPU
-    # scheduling as an implicit request for that service instead of silently
-    # disabling placement when an older persisted config has
-    # shared_inference_enabled=false.  This is capability-gated, so the generic
-    # default gpu_scheduling_enabled=true does not turn on shared inference on
-    # CPU/single-GPU hosts.
+    rknn_shared_requested = bool(
+        config.rknn_shared_enabled
+        and capabilities.get("rknn_shared")
+    )
+    # The GPU broker and RKNN scheduler live inside the shared-inference
+    # service.  Treat either feature as an implicit request for that service
+    # instead of silently disabling it when an older persisted config has
+    # shared_inference_enabled=false.  Both are capability-gated, so generic
+    # defaults do not turn on shared inference on unsupported hosts.
     values["shared_inference_enabled"] = bool(
-        (config.shared_inference_enabled or gpu_scheduling_requested)
+        (
+            config.shared_inference_enabled
+            or gpu_scheduling_requested
+            or rknn_shared_requested
+        )
         and shared_runtime_available
+    )
+    values["rknn_shared_enabled"] = bool(
+        rknn_shared_requested
+        and values["shared_inference_enabled"]
     )
     values["gpu_scheduling_enabled"] = bool(
         gpu_scheduling_requested

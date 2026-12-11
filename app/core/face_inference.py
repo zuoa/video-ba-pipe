@@ -1555,8 +1555,15 @@ def create_face_backend(bundle, backend: str = 'auto', config: Optional[Dict[str
     shared = os.getenv('SHARED_INFERENCE_ENABLED', 'false').lower() in {
         'true', '1', 'yes', 'on'
     }
-    if shared and os.getenv('SHARED_INFERENCE_WORKER', 'false').lower() not in {
+    in_worker = os.getenv('SHARED_INFERENCE_WORKER', 'false').lower() in {
         'true', '1', 'yes', 'on'
-    }:
+    }
+    if shared and not in_worker:
+        selected_backend, _artifacts, _caps = select_bundle_artifacts(bundle, backend)
+        if selected_backend == 'rknn':
+            from app.core.shared_inference import shared_rknn_client_enabled
+
+            if not shared_rknn_client_enabled():
+                return FaceWorkerBackend(bundle, backend, dict(config or {}))
         return SharedFaceBackend(bundle, backend, dict(config or {}))
     return FaceWorkerBackend(bundle, backend, dict(config or {}))

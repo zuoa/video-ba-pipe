@@ -293,8 +293,8 @@ OOM_RESTART_BACKOFF_MAX_SECONDS = max(
 SHARED_INFERENCE_ENABLED = os.getenv(
     'SHARED_INFERENCE_ENABLED', 'false'
 ).lower() in ('true', '1', 'yes', 'on')
-# Opt in to scheduling RKNN models on a single owner in the shared service.
-# The native lock still protects calls from local RKNN clients.
+# RKNN 共享单进程调度的首次启动/数据库不可用回退值。正常运行后由
+# SystemSetting 中的推理资源配置接管；本地 RKNN 客户端仍受原生锁保护。
 SHARED_RKNN_ENABLED = os.getenv(
     'SHARED_RKNN_ENABLED', 'false'
 ).lower() in ('true', '1', 'yes', 'on')

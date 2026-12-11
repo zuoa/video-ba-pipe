@@ -677,6 +677,8 @@ export async function updateSourceRotationConfig(data: any) {
 
 export interface InferenceResourceConfig {
   shared_inference_enabled: boolean;
+  rknn_shared_enabled: boolean;
+  rknn_parallel_cores: number;
   gpu_scheduling_enabled: boolean;
   gpu_scheduling_policy: 'balanced';
   gpu_allowed_devices: string[];
@@ -746,6 +748,12 @@ export interface InferenceResourceStatus {
   service_pid?: number | null;
   model_count?: number;
   models?: InferenceModelStatus[];
+  rknn_scheduler?: {
+    parallel_cores?: number;
+    pending_count?: number;
+    active_count?: number;
+    counters?: Record<string, number>;
+  };
   gpu_scheduler?: {
     enabled?: boolean;
     failure_mode?: 'reject' | 'legacy';
