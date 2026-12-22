@@ -58,12 +58,16 @@ const ERROR_CODE_ROWS = [
   { status: 400, code: 'field_not_allowed', description: tr("字段不允许通过该接口修改") },
   { status: 400, code: 'invalid_workflow_template', description: tr("模板配置校验未通过") },
   { status: 400, code: 'workflow_template_not_deactivatable', description: tr("模板编排不能去激活") },
+  { status: 400, code: 'workflow_template_not_configurable', description: tr("运行配置接口不能修改模板") },
+  { status: 400, code: 'invalid_workflow_structure', description: tr("编排结构无效或插入点没有下游连接") },
   { status: 401, code: 'api_key_required', description: tr("缺少 X-API-Key 请求头") },
   { status: 401, code: 'invalid_api_key', description: tr("API Key 无效或已禁用") },
   { status: 404, code: 'video_source_not_found', description: tr("视频源不存在") },
   { status: 404, code: 'workflow_template_not_found', description: tr("编排模板不存在") },
   { status: 404, code: 'workflow_not_found', description: tr("编排不存在") },
   { status: 409, code: 'source_code_exists', description: tr("视频源编码已存在") },
+  { status: 409, code: 'version_conflict', description: tr("配置版本发生变化，需重新查询") },
+  { status: 409, code: 'entry_component_conflict', description: tr("同类入口组件位于分支、存在多个实例或顺序异常") },
 ];
 
 const ENDPOINTS: EndpointDoc[] = [
@@ -211,6 +215,221 @@ const ENDPOINTS: EndpointDoc[] = [
   "data": { "workflow_id": 25, "is_active": false }
 }`,
   },
+  {
+    id: 'get-workflow-configuration',
+    method: 'GET',
+    path: '/workflows/{workflow_id}/configuration',
+    summary: tr("查询运行编排配置"),
+    description: tr("返回当前运行编排的配置版本号、时间启动区间与热区绘制入口状态（configured / missing / conflict），以及可供批量修改的公共参数节点列表。模板编排不支持此接口。"),
+    curl: `curl -H "X-API-Key: ${API_KEY_PLACEHOLDER}" \\
+  ${BASE_URL_PLACEHOLDER}/workflows/25/configuration`,
+    responseNote: tr("200 返回入口配置状态与公共参数节点 ID；未显式配置的公共参数返回 null"),
+    response: `{
+  "success": true,
+  "data": {
+    "workflow_id": 25,
+    "config_version": 3,
+    "is_active": true,
+    "time_schedule": {
+      "status": "missing",
+      "node_id": null,
+      "weekly_schedule": null
+    },
+    "roi_draw": {
+      "status": "missing",
+      "node_id": null,
+      "roi_regions": null
+    },
+    "common_parameters": [
+      {
+        "node_id": "algorithm-001",
+        "node_type": "algorithm",
+        "name": "${getDateLocale() === 'en-US' ? 'Person Detection' : '人员检测'}",
+        "allowed_fields": ["confidence", "interval_seconds"],
+        "config": { "confidence": 0.5, "interval_seconds": 1 }
+      }
+    ]
+  }
+}`,
+  },
+  {
+    id: 'configure-workflow-time-schedule',
+    method: 'PUT',
+    path: '/workflows/{workflow_id}/configuration/time-schedule',
+    summary: tr("设置每周启用时段"),
+    description: tr("按星期 1–7 配置编排生效时间，无需提供 node_id；编排缺少入口时间节点时自动按「视频源 → 时间启动区间 → 热区绘制 → 原下游」补建。按服务器本地时区判断，起止分钟均包含在内，跨日时段需拆成两天，全周至少一个时段。dry_run 默认为 true，预检无误后改为 false 正式提交。"),
+    bodyParams: [
+      { name: 'expected_version', type: 'integer', required: true, description: tr("查询配置接口返回的 config_version（乐观锁版本）") },
+      { name: 'weekly_schedule', type: 'object', required: true, description: tr("ISO 星期 \"1\"–\"7\" 全部必填，每天为 [{\"start\":\"HH:MM\",\"end\":\"HH:MM\"}] 数组或空数组；全天使用 00:00–23:59") },
+      { name: 'dry_run', type: 'boolean', defaultValue: 'true', description: tr("true 仅预检不落库；false 正式保存并由 Worker 异步重载已激活编排") },
+    ],
+    curl: `curl -X PUT ${BASE_URL_PLACEHOLDER}/workflows/25/configuration/time-schedule \\
+  -H "X-API-Key: ${API_KEY_PLACEHOLDER}" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "expected_version": 3,
+    "dry_run": true,
+    "weekly_schedule": {
+      "1": [{ "start": "08:00", "end": "18:00" }],
+      "2": [{ "start": "08:00", "end": "18:00" }],
+      "3": [{ "start": "08:00", "end": "18:00" }],
+      "4": [{ "start": "08:00", "end": "18:00" }],
+      "5": [{ "start": "08:00", "end": "18:00" }],
+      "6": [],
+      "7": []
+    }
+  }'`,
+    responseNote: tr("200 预检通过或配置已保存；结构冲突或版本冲突返回 409"),
+    response: `{
+  "success": true,
+  "data": {
+    "workflow_id": 25,
+    "config_version": 3,
+    "dry_run": true,
+    "is_active": true,
+    "change": {
+      "action": "created",
+      "node_type": "time_schedule",
+      "node_id": "time_schedule-a1b2c3",
+      "fields": ["weekly_schedule"],
+      "connections": []
+    },
+    "configuration": {
+      "1": [{ "start": "08:00", "end": "18:00" }],
+      "2": [{ "start": "08:00", "end": "18:00" }],
+      "3": [{ "start": "08:00", "end": "18:00" }],
+      "4": [{ "start": "08:00", "end": "18:00" }],
+      "5": [{ "start": "08:00", "end": "18:00" }],
+      "6": [],
+      "7": []
+    },
+    "message": "${getDateLocale() === 'en-US' ? 'Dry run passed' : '预检通过'}"
+  }
+}`,
+  },
+  {
+    id: 'configure-workflow-roi',
+    method: 'PUT',
+    path: '/workflows/{workflow_id}/configuration/roi',
+    summary: tr("设置 ROI 区域"),
+    description: tr("整体替换入口热区绘制区域，无需提供 node_id；缺失时自动补建。顶点为相对原始画面的归一化坐标 [0, 1]，至少三个不同顶点且面积非零。传空数组 [] 清除已有区域但不删除组件；组件不存在时无操作且版本不变。"),
+    bodyParams: [
+      { name: 'expected_version', type: 'integer', required: true, description: tr("查询配置接口返回的 config_version（乐观锁版本）") },
+      { name: 'roi_regions', type: 'array', required: true, description: tr("区域列表，每项含 name、mode（pre_mask / crop_infer / post_filter）、polygon 及可选 anchor（九个目标框判定点之一）") },
+      { name: 'dry_run', type: 'boolean', defaultValue: 'true', description: tr("true 仅预检不落库；false 正式保存并由 Worker 异步重载已激活编排") },
+    ],
+    curl: `curl -X PUT ${BASE_URL_PLACEHOLDER}/workflows/25/configuration/roi \\
+  -H "X-API-Key: ${API_KEY_PLACEHOLDER}" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "expected_version": 4,
+    "dry_run": true,
+    "roi_regions": [
+      {
+        "name": "${getDateLocale() === 'en-US' ? 'Entrance Zone' : '入口检测区'}",
+        "mode": "post_filter",
+        "anchor": "bottom_center",
+        "polygon": [
+          { "x": 0.1, "y": 0.2 },
+          { "x": 0.9, "y": 0.2 },
+          { "x": 0.9, "y": 0.8 },
+          { "x": 0.1, "y": 0.8 }
+        ]
+      }
+    ]
+  }'`,
+    responseNote: tr("200 预检通过或配置已保存；结构冲突或版本冲突返回 409"),
+    response: `{
+  "success": true,
+  "data": {
+    "workflow_id": 25,
+    "config_version": 4,
+    "dry_run": true,
+    "is_active": true,
+    "change": {
+      "action": "created",
+      "node_type": "roi_draw",
+      "node_id": "roi_draw-d4e5f6",
+      "fields": ["roi_regions"],
+      "connections": []
+    },
+    "configuration": [
+      {
+        "name": "${getDateLocale() === 'en-US' ? 'Entrance Zone' : '入口检测区'}",
+        "mode": "post_filter",
+        "anchor": "bottom_center",
+        "polygon": [
+          { "x": 0.1, "y": 0.2 },
+          { "x": 0.9, "y": 0.2 },
+          { "x": 0.9, "y": 0.8 },
+          { "x": 0.1, "y": 0.8 }
+        ]
+      }
+    ],
+    "message": "${getDateLocale() === 'en-US' ? 'Dry run passed' : '预检通过'}"
+  }
+}`,
+  },
+  {
+    id: 'batch-configure-workflows',
+    method: 'POST',
+    path: '/workflows/batch-config',
+    summary: tr("批量修改公共参数"),
+    description: tr("原子批量修改多个运行编排的已有节点参数：algorithm 支持 confidence（0–1）、interval_seconds（0–60）；alert 支持 trigger_condition、suppression；time_schedule 支持 weekly_schedule。仅修改已有组件，不自动补建节点；任一目标校验失败或版本冲突则整批不写入。"),
+    bodyParams: [
+      { name: 'workflow_ids', type: 'integer[]', required: true, description: tr("要配置的运行编排 ID 列表（不可重复，不含模板）") },
+      { name: 'expected_versions', type: 'object', required: true, description: tr("以 workflow_id 字符串为键的版本号映射，须与 workflow_ids 一一对应") },
+      { name: 'targets', type: 'array', required: true, description: tr("目标列表，每项含 workflow_ids、node_id（从配置查询接口获取）、node_type（algorithm / alert / time_schedule）与 changes") },
+      { name: 'dry_run', type: 'boolean', defaultValue: 'true', description: tr("true 仅预检不落库；false 原子提交并递增各编排版本") },
+    ],
+    curl: `curl -X POST ${BASE_URL_PLACEHOLDER}/workflows/batch-config \\
+  -H "X-API-Key: ${API_KEY_PLACEHOLDER}" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "workflow_ids": [25, 26],
+    "expected_versions": { "25": 4, "26": 2 },
+    "dry_run": true,
+    "targets": [
+      {
+        "workflow_ids": [25],
+        "node_id": "algorithm-001",
+        "node_type": "algorithm",
+        "changes": { "confidence": 0.7, "interval_seconds": 2 }
+      },
+      {
+        "workflow_ids": [26],
+        "node_id": "algorithm-009",
+        "node_type": "algorithm",
+        "changes": { "confidence": 0.7, "interval_seconds": 2 }
+      }
+    ]
+  }'`,
+    responseNote: tr("200 返回预检摘要或提交结果及最新 config_versions；任一失败整批不写入"),
+    response: `{
+  "success": true,
+  "data": {
+    "dry_run": true,
+    "summary": {
+      "workflow_count": 2,
+      "active_count": 2,
+      "node_change_count": 2
+    },
+    "changes": [
+      {
+        "workflow_id": 25,
+        "workflow_name": "${getDateLocale() === 'en-US' ? 'East Gate Camera-Person Detection Template' : '东门相机-人员检测模板'}",
+        "node_id": "algorithm-001",
+        "node_name": "${getDateLocale() === 'en-US' ? 'Person Detection' : '人员检测'}",
+        "node_type": "algorithm",
+        "fields": ["confidence", "interval_seconds"],
+        "is_active": true
+      }
+    ],
+    "config_versions": { "25": 4, "26": 2 },
+    "message": "${getDateLocale() === 'en-US' ? 'Dry run passed' : '预检通过'}"
+  }
+}`,
+  },
 ];
 
 const paramColumns = [
@@ -343,6 +562,7 @@ export default function ApiDocsPage() {
           rowKey="code"
           size="small"
           pagination={false}
+          scroll={{ x: 'max-content' }}
           dataSource={ERROR_CODE_ROWS}
           columns={[
             { title: tr("HTTP 状态码"), dataIndex: 'status', width: 120 },
@@ -365,6 +585,8 @@ export default function ApiDocsPage() {
           <span className="api-docs-flow__step">{tr("查询编排模板")}</span>
           <span className="api-docs-flow__arrow">→</span>
           <span className="api-docs-flow__step">{tr("按模板激活编排")}</span>
+          <span className="api-docs-flow__arrow">→</span>
+          <span className="api-docs-flow__step">{tr("按需配置生效时间 / ROI / 公共参数")}</span>
           <span className="api-docs-flow__arrow">→</span>
           <span className="api-docs-flow__step">{tr("按需更新流地址 / 去激活编排")}</span>
         </div>
@@ -392,6 +614,7 @@ export default function ApiDocsPage() {
                 rowKey="name"
                 size="small"
                 pagination={false}
+                scroll={{ x: 'max-content' }}
                 dataSource={endpoint.queryParams}
                 columns={paramColumns}
               />
@@ -405,6 +628,7 @@ export default function ApiDocsPage() {
                 rowKey="name"
                 size="small"
                 pagination={false}
+                scroll={{ x: 'max-content' }}
                 dataSource={endpoint.bodyParams}
                 columns={paramColumns}
               />
