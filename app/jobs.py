@@ -6,7 +6,7 @@ import signal
 import threading
 
 from app import logger
-from app.core.alert_delivery import alert_delivery_worker
+from app.core.alert_delivery import alert_delivery_worker, alert_video_upload_worker
 from app.core.alert_export import start_alert_export_worker, stop_alert_export_worker
 from app.core.alert_media_cleaner import AlertMediaCleaner
 from app.core.database_models import close_database_connection, db
@@ -43,6 +43,8 @@ def run_jobs() -> None:
         started.append(stop_face_import_worker)
         alert_delivery_worker.start()
         started.append(alert_delivery_worker.stop)
+        alert_video_upload_worker.start()
+        started.append(alert_video_upload_worker.stop)
         people_crossing_delivery_worker.start()
         started.append(people_crossing_delivery_worker.stop)
         media_cleaner.start()

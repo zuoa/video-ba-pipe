@@ -818,11 +818,23 @@ class AlertMediaCleaner:
         return False
 
     def _purge_alert_media(self, alert: Alert, purge_images: bool, purge_video: bool) -> bool:
-        if purge_images and AlertDeliveryTask is not None and AlertDeliveryTask.select().where(
+        if (purge_images or purge_video) and AlertDeliveryTask is not None and AlertDeliveryTask.select().where(
             (AlertDeliveryTask.alert == alert)
             & AlertDeliveryTask.status.in_(("pending", "processing", "retrying"))
         ).exists():
             purge_images = False
+            purge_video = False
+        if purge_video and alert.alert_video:
+            alert_time = alert.alert_time
+            if isinstance(alert_time, str) and alert_time.strip():
+                try:
+                    alert_time = datetime.fromisoformat(alert_time.strip().replace(' ', 'T'))
+                except ValueError:
+                    alert_time = None
+            if isinstance(alert_time, datetime):
+                protect_seconds = max(180, self._get_recording_video_protect_seconds())
+                if datetime.now() - alert_time < timedelta(seconds=protect_seconds):
+                    purge_video = False
         review = AlertReview.get_or_none(AlertReview.alert == alert)
         if review and review.status in ('pending', 'running'):
             purge_images = False
@@ -892,24 +904,37 @@ class AlertMediaCleaner:
         return deleted_any_file or bool(fields_to_save)
 
     @staticmethod
+    def _get_recording_video_protect_seconds() -> int:
+        try:
+            config = get_recording_storage_config()
+            return int(getattr(config, 'post_alert_seconds', 10) or 10) + 120
+        except Exception:
+            return 180
+
+    @staticmethod
     def _pending_delivery_paths() -> Set[Path]:
         protected: Set[Path] = set()
         if AlertDeliveryTask is None:
             return protected
         with db.connection_context():
             query = (
-                Alert.select(Alert.alert_image)
+                Alert.select(Alert.alert_image, Alert.alert_video)
                 .join(AlertDeliveryTask)
                 .where(
-                    Alert.alert_image.is_null(False)
+                    (Alert.alert_image.is_null(False) | Alert.alert_video.is_null(False))
                     & AlertDeliveryTask.status.in_(("pending", "processing", "retrying"))
                 )
                 .distinct()
             )
             for alert in query.iterator():
-                resolved = resolve_frame_media_path(alert.alert_image)
-                if resolved is not None:
-                    protected.add(resolved.resolve())
+                if alert.alert_image:
+                    resolved = resolve_frame_media_path(alert.alert_image)
+                    if resolved is not None:
+                        protected.add(resolved.resolve())
+                if alert.alert_video:
+                    resolved_video = resolve_video_media_path(alert.alert_video)
+                    if resolved_video is not None:
+                        protected.add(resolved_video.resolve())
             for review in AlertReview.select().join(AlertDeliveryTask, on=(AlertReview.alert == AlertDeliveryTask.alert)).where(
                 AlertDeliveryTask.event_type == 'alert.review.completed',
                 AlertDeliveryTask.status.in_(('pending', 'processing', 'retrying')),

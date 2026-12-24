@@ -119,3 +119,55 @@ def test_delivery_modes_default_to_url_and_preserve_object_storage_secret():
     public_dict = object_config.to_dict(include_secret=False)
     assert public_dict["object_storage"]["secret_access_key"] == ""
     assert public_dict["object_storage"]["secret_configured"] is True
+
+
+def test_minio_mode_supports_http_defaults_and_preserves_secret():
+    config = normalize_public_media_config(
+        {
+            "delivery_mode": "minio",
+            "minio": {
+                "endpoint_url": "http://10.0.0.5:9000/",
+                "bucket": "alert-media",
+                "access_key_id": "edge-writer",
+                "secret_access_key": "",
+            },
+        },
+        existing_minio_secret="saved-minio-secret",
+    )
+    assert config.delivery_mode == "minio"
+    assert config.minio_endpoint_url == "http://10.0.0.5:9000"
+    assert config.minio_bucket == "alert-media"
+    assert config.minio_secret_access_key == "saved-minio-secret"
+    assert config.minio_force_path_style is True
+    assert config.minio_verify_ssl is False
+    assert config.minio_upload_timeout_seconds == 120
+
+    public_dict = config.to_dict(include_secret=False)
+    assert public_dict["minio"]["secret_access_key"] == ""
+    assert public_dict["minio"]["secret_configured"] is True
+
+    with pytest.raises(ValueError, match="MinIO Endpoint"):
+        normalize_public_media_config(
+            {
+                "delivery_mode": "minio",
+                "minio": {
+                    "endpoint_url": "ftp://10.0.0.5:9000",
+                    "bucket": "alert-media",
+                    "access_key_id": "edge-writer",
+                    "secret_access_key": "secret",
+                },
+            }
+        )
+
+    with pytest.raises(ValueError, match="MinIO 模式必须填写 Bucket"):
+        normalize_public_media_config(
+            {
+                "delivery_mode": "minio",
+                "minio": {
+                    "endpoint_url": "http://10.0.0.5:9000",
+                    "bucket": "",
+                    "access_key_id": "edge-writer",
+                    "secret_access_key": "secret",
+                },
+            }
+        )

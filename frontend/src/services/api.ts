@@ -941,7 +941,7 @@ export interface PublicMediaConfig {
   public_base_url_override?: string;
   sign_media_urls: boolean;
   media_url_ttl_hours: number;
-  delivery_mode: 'url' | 'inline' | 'object_storage';
+  delivery_mode: 'url' | 'inline' | 'object_storage' | 'minio';
   inline: {
     max_bytes: number;
     max_edge: number;
@@ -958,6 +958,18 @@ export interface PublicMediaConfig {
     force_path_style: boolean;
     verify_ssl: boolean;
     presigned_url_ttl_hours: number;
+  };
+  minio: {
+    endpoint_url: string;
+    region: string;
+    bucket: string;
+    access_key_id: string;
+    secret_access_key: string;
+    secret_configured?: boolean;
+    key_prefix: string;
+    force_path_style: boolean;
+    verify_ssl: boolean;
+    upload_timeout_seconds: number;
   };
   async_delivery: {
     max_attempts: number;
@@ -991,6 +1003,13 @@ export async function updatePublicMediaConfig(data: PublicMediaConfig) {
 export async function testObjectStorageConfig(data: PublicMediaConfig) {
   return request<{ success: boolean; message?: string; error?: string }>(
     '/api/system/public-media-config/test-object-storage',
+    { method: 'POST', data },
+  );
+}
+
+export async function testMinioConfig(data: PublicMediaConfig) {
+  return request<{ success: boolean; message?: string; error?: string }>(
+    '/api/system/public-media-config/test-minio',
     { method: 'POST', data },
   );
 }

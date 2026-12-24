@@ -47,6 +47,7 @@ import {
   SourceRotationRuntimeStatus,
   SystemInfo,
   testOpsNotificationConfig,
+  testMinioConfig,
   testObjectStorageConfig,
   testMessageQueueConfig,
   updateSourceRotationConfig,
@@ -153,14 +154,34 @@ const buildHttpReceiverPrompt = ({
   const example = {
     ...commonExample,
     media_delivery_mode: mediaDeliveryMode,
-    media: {
-      status: mediaDeliveryMode === 'object_storage' ? 'pending' : 'ready',
-      image: mediaDeliveryMode === 'inline'
-        ? { kind: 'inline', content_type: 'image/jpeg', encoding: 'base64', data: '<BASE64_DATA>' }
-        : mediaDeliveryMode === 'url'
-          ? { kind: 'url', url: 'https://video.example.com/api/alerts/image/42' }
-          : null,
-    },
+    media: mediaDeliveryMode === 'minio'
+      ? {
+          status: 'uploading',
+          storage: 'minio',
+          bucket: 'alert-media',
+          image: {
+            kind: 'object_key',
+            status: 'uploading',
+            bucket: 'alert-media',
+            object_key: `alerts/${nodeId || 'box-01'}/2026/12/24/${nodeId || 'box-01'}-42.jpg`,
+            content_type: 'image/jpeg',
+          },
+          video: {
+            kind: 'object_key',
+            status: 'uploading',
+            bucket: 'alert-media',
+            object_key: `alerts/${nodeId || 'box-01'}/2026/12/24/${nodeId || 'box-01'}-42.mp4`,
+            content_type: 'video/mp4',
+          },
+        }
+      : {
+          status: mediaDeliveryMode === 'object_storage' ? 'pending' : 'ready',
+          image: mediaDeliveryMode === 'inline'
+            ? { kind: 'inline', content_type: 'image/jpeg', encoding: 'base64', data: '<BASE64_DATA>' }
+            : mediaDeliveryMode === 'url'
+              ? { kind: 'url', url: 'https://video.example.com/api/alerts/image/42' }
+              : null,
+        },
   };
   const mediaContracts = {
     url: {
@@ -202,6 +223,29 @@ const buildHttpReceiverPrompt = ({
         },
       },
     },
+    minio: {
+      event_type: 'alert.created',
+      media_delivery_mode: 'minio',
+      media: {
+        status: 'uploading',
+        storage: 'minio',
+        bucket: 'alert-media',
+        image: {
+          kind: 'object_key',
+          status: 'uploading',
+          bucket: 'alert-media',
+          object_key: 'alerts/box-01/2026/12/24/box-01-42.jpg',
+          content_type: 'image/jpeg',
+        },
+        video: {
+          kind: 'object_key',
+          status: 'uploading',
+          bucket: 'alert-media',
+          object_key: 'alerts/box-01/2026/12/24/box-01-42.mp4',
+          content_type: 'video/mp4',
+        },
+      },
+    },
   };
   if (isEnglish) {
     return `Implement a VideoBA alert receiver API in the current project with these requirements:
@@ -212,11 +256,12 @@ const buildHttpReceiverPrompt = ({
 4. Route events only after both signature verification and header/JSON consistency checks succeed. Treat an event as a connectivity test only when event_type=system.test AND test=true. Reject mismatches; never classify by unsigned or unverified values.
 5. Example request body:
 ${JSON.stringify(example, null, 2)}
-6. The sender currently uses ${mediaDeliveryMode} for media delivery. The receiver must explicitly support all three branches based on media_delivery_mode and media.image.kind:
+6. The sender currently uses ${mediaDeliveryMode} for media delivery. The receiver must explicitly support all four branches based on media_delivery_mode and media.image.kind:
 ${JSON.stringify(mediaContracts, null, 2)}
    - inline: The image is already in media.image.data in this JSON request. Decode and save it only when encoding=base64 and content_type is an allowed image type. Verify the decoded byte count against size_bytes. Do not fetch from the sender using alert_image, alert_image_url, or a local relative path.
    - url: Fetch the image from media.image.url with connection/read timeouts, a response size limit, and SSRF protection. Do not treat the URL string as Base64.
    - object_storage: On alert.created with media.status=pending, persist the text alert first. Later associate alert.media.ready through external_alert_id, then process its media.image.url. Pending does not mean the image is missing.
+   - minio: Only alert.created is sent, with pre-assigned bucket and object_key for media.image and optional media.video. The sender uploads image and video asynchronously to MinIO; treat initial status=uploading as in-progress and check object existence or MinIO webhook before reading.
    The media field is authoritative for media handling. Top-level local paths such as alert_image and alert_image_ori are compatibility metadata only; never build a sender URL from them. Return 422 and log the reason for unknown media_delivery_mode or kind. Other new optional fields may be ignored.
 7. Make event_id unique and processing idempotent. A repeated event_id must return the original successful result or another 2xx, not a unique-constraint error. Use external_alert_id to associate created and media.ready events for the same alert.
 8. Return a 2xx only after the event has been reliably accepted or persisted. Return 4xx for validation failures and 5xx for temporary failures. The sender retries every non-2xx response, timeout, and network error with at-least-once delivery semantics.
@@ -231,11 +276,12 @@ ${JSON.stringify(mediaContracts, null, 2)}
 4. 只有在验签及请求头/JSON 一致性校验全部成功后才能分流。仅当 event_type=system.test 且 test=true 时作为连通性测试；两者不一致时拒绝请求，不要按未签名或未核验的值分类。
 5. 请求体示例：
 ${JSON.stringify(example, null, 2)}
-6. 当前发送端选择的媒体模式是 ${mediaDeliveryMode}，但接收端必须按 media_delivery_mode 和 media.image.kind 明确实现以下三种协议分支：
+6. 当前发送端选择的媒体模式是 ${mediaDeliveryMode}，但接收端必须按 media_delivery_mode 和 media.image.kind 明确实现以下四种协议分支：
 ${JSON.stringify(mediaContracts, null, 2)}
    - inline：图片已经随本次 JSON 请求放在 media.image.data 中。只在 encoding=base64 且 content_type 是允许的图片类型时解码并落盘；校验解码后的字节数与 size_bytes 一致。禁止再根据 alert_image、alert_image_url 或本地相对路径反向请求发送端。
    - url：从 media.image.url 获取图片；设置连接/读取超时、响应大小上限，并采取 SSRF 防护。不要把 URL 字符串当作 Base64。
    - object_storage：alert.created 且 media.status=pending 时先持久化文字告警；后续用 external_alert_id 关联 alert.media.ready，再处理其中 media.image.url。不要把 pending 当成图片丢失。
+   - minio：仅发送一次 alert.created，并在 media.image 与可选 media.video 中携带预分配的 bucket 和 object_key。发送端后台异步直传 MinIO；收到 status=uploading 时请视为同步中，按需检查对象存在性或通过 MinIO Webhook 感知就绪。
    media 字段是媒体处理的权威来源；alert_image、alert_image_ori 等顶层本地路径只作为兼容元数据，接收端不得将其拼接成回源地址。未知 media_delivery_mode 或 kind 返回 422 并记录原因；其它新增可选字段可以忽略。
 7. 使用 event_id 建立唯一约束并实现幂等；同一 event_id 再次到达应返回原成功结果或其它 2xx，而不是唯一约束错误。使用 external_alert_id 关联同一告警的 created 与 media.ready 事件。
 8. 只有在事件已可靠接收或持久化后才返回任意 2xx。校验失败返回 4xx，临时故障返回 5xx；发送端会按至少一次语义重试所有非 2xx、超时和网络错误。
@@ -717,11 +763,14 @@ const SystemSettingsPage: React.FC = () => {
     try {
       const values = await validateAndGetAllFields(publicMediaForm);
       setTestingObjectStorage(true);
-      const response = await testObjectStorageConfig(values);
-      message.success(response.message || tr("对象存储连接正常"));
+      const response = values.delivery_mode === 'minio'
+        ? await testMinioConfig(values)
+        : await testObjectStorageConfig(values);
+      message.success(response.message || (values.delivery_mode === 'minio' ? tr("MinIO 写入测试正常") : tr("对象存储连接正常")));
     } catch (error: any) {
       if (error?.errorFields) return;
-      message.error(trf("对象存储测试失败: __VAR0__", [error.message || error.error || tr("未知错误")]));
+      const modeLabel = mediaDeliveryMode === 'minio' ? 'MinIO' : tr("对象存储");
+      message.error(trf("__VAR0__ 测试失败: __VAR1__", [modeLabel, error.message || error.error || tr("未知错误")]));
     } finally {
       setTestingObjectStorage(false);
     }
@@ -1471,9 +1520,9 @@ const SystemSettingsPage: React.FC = () => {
                 <Card
                   className="system-settings-card"
                   title={<span><GlobalOutlined /> {tr("告警媒体交付")}</span>}
-                  extra={mediaDeliveryMode === 'object_storage' ? (
+                  extra={(mediaDeliveryMode === 'object_storage' || mediaDeliveryMode === 'minio') ? (
                     <Button icon={<ApiOutlined />} loading={testingObjectStorage} onClick={handleTestObjectStorage}>
-                      {tr("测试对象存储")}
+                      {mediaDeliveryMode === 'minio' ? tr("测试 MinIO 写入") : tr("测试对象存储")}
                     </Button>
                   ) : undefined}
                 >
@@ -1482,7 +1531,7 @@ const SystemSettingsPage: React.FC = () => {
                     showIcon
                     className="system-settings-alert"
                     message={tr("消息投递使用持久化异步任务")}
-                    description={tr("URL 模式保持当前行为：录像走 Nginx 公开目录 /api/video/，告警导出 ZIP 走 /media/exports/，不再经过 API 进程，避免大文件 502。消息内嵌模式发送 Base64 标注图；对象存储模式先发文字告警，上传成功后再发送媒体就绪消息。")}
+                    description={tr("URL 模式保持当前行为：录像走 Nginx 公开目录 /api/video/，告警导出 ZIP 走 /media/exports/，不再经过 API 进程，避免大文件 502。消息内嵌模式发送 Base64 标注图；对象存储模式先发文字告警，上传成功后再发送媒体就绪消息；MinIO 直传模式提前确定对象路径一次性发送告警消息，标注图与告警视频由后台独立通道异步直传中心 MinIO。")}
                   />
 
                   <Form form={publicMediaForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
@@ -1492,6 +1541,7 @@ const SystemSettingsPage: React.FC = () => {
                           { value: 'url', label: tr("盒子 URL（默认）") },
                           { value: 'inline', label: tr("消息内嵌图片") },
                           { value: 'object_storage', label: tr("S3 兼容对象存储") },
+                          { value: 'minio', label: tr("MinIO 直传（图片 + 视频）") },
                         ]} />
                       </Form.Item>
 
@@ -1561,6 +1611,49 @@ const SystemSettingsPage: React.FC = () => {
                             <Switch />
                           </Form.Item>
                           <Form.Item label={tr("验证 TLS 证书")} name={['object_storage', 'verify_ssl']} valuePropName="checked">
+                            <Switch />
+                          </Form.Item>
+                        </>
+                      ) : null}
+
+                      {mediaDeliveryMode === 'minio' ? (
+                        <>
+                          <Form.Item
+                            className="system-settings-field-span-2"
+                            label="MinIO Endpoint"
+                            name={['minio', 'endpoint_url']}
+                            rules={[{ required: true, message: tr("请输入 MinIO Endpoint") }, { type: 'url', message: tr("请输入有效的 HTTP/HTTPS 地址") }]}
+                            extra={tr("支持 HTTP 或 HTTPS，例如 http://1.2.3.4:9000 或 https://minio.example.com")}
+                          >
+                            <Input placeholder="http://1.2.3.4:9000" />
+                          </Form.Item>
+                          <Form.Item label="Bucket" name={['minio', 'bucket']} rules={[{ required: true, message: tr("请输入 Bucket") }]}>
+                            <Input placeholder="alert-media" />
+                          </Form.Item>
+                          <Form.Item label="Region" name={['minio', 'region']}>
+                            <Input placeholder={tr("us-east-1（可选）")} />
+                          </Form.Item>
+                          <Form.Item label="Access Key ID" name={['minio', 'access_key_id']} rules={[{ required: true, message: tr("请输入 Access Key ID") }]}>
+                            <Input autoComplete="off" />
+                          </Form.Item>
+                          <Form.Item
+                            label="Secret Access Key"
+                            name={['minio', 'secret_access_key']}
+                            rules={[{ required: !publicMediaConfig?.minio?.secret_configured, message: tr("请输入 Secret Access Key") }]}
+                            extra={publicMediaConfig?.minio?.secret_configured ? tr("已配置；留空保持原值") : tr("建议使用仅允许 PutObject 的只写凭证")}
+                          >
+                            <Input.Password autoComplete="new-password" />
+                          </Form.Item>
+                          <Form.Item label={tr("对象前缀")} name={['minio', 'key_prefix']}>
+                            <Input placeholder="alerts" />
+                          </Form.Item>
+                          <Form.Item label={tr("上传超时（秒）")} name={['minio', 'upload_timeout_seconds']} rules={[{ required: true, message: tr("请输入上传超时") }]}>
+                            <InputNumber min={10} max={1800} precision={0} style={{ width: '100%' }} />
+                          </Form.Item>
+                          <Form.Item label={tr("Path-style 寻址")} name={['minio', 'force_path_style']} valuePropName="checked">
+                            <Switch />
+                          </Form.Item>
+                          <Form.Item label={tr("验证 TLS 证书")} name={['minio', 'verify_ssl']} valuePropName="checked">
                             <Switch />
                           </Form.Item>
                         </>

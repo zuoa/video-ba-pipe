@@ -8,12 +8,12 @@ import logging
 import os
 import threading
 from datetime import datetime, timedelta
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from PIL import Image
 from peewee import fn
 
-from app.config import FRAME_SAVE_PATH
+from app.config import FRAME_SAVE_PATH, VIDEO_SAVE_PATH
 from app.core.database_models import (
     Alert,
     AlertReview,
@@ -26,13 +26,27 @@ from app.core.database_models import (
 from app.core.message_queue_config import get_message_queue_config
 from app.core.message_queue_publisher import publish_alert_to_mq
 from app.core.node_identity import get_node_id
-from app.core.object_storage import build_alert_object_key, upload_alert_image
+from app.core.object_storage import (
+    build_alert_object_key,
+    build_minio_object_key,
+    upload_alert_image,
+    upload_minio_image,
+    upload_minio_video,
+)
 from app.core.public_media_config import PublicMediaConfig, get_public_media_config, build_public_media_url
 from app.core.rabbitmq_publisher import format_alert_message
 
 
 logger = logging.getLogger(__name__)
 _LEASE_SECONDS = 300
+_VIDEO_LEASE_SECONDS = 900
+_FAST_ALERT_EVENT_TYPES = (
+    "alert.created",
+    "alert.media.ready",
+    "alert.image.upload",
+    "alert.review.completed",
+)
+_VIDEO_ALERT_EVENT_TYPES = ("alert.video.upload",)
 _DELIVERY_TASK_MODELS = (AlertDeliveryTask, PeopleCrossingDeliveryTask)
 
 
@@ -46,6 +60,38 @@ def enqueue_alert_delivery(alert: Alert, *, delivery_mode: Optional[str] = None)
         event_type="alert.created",
         defaults={
             "delivery_mode": delivery_mode or config.delivery_mode,
+            "status": "pending",
+            "attempts": 0,
+            "next_attempt_at": now,
+            "created_at": now,
+            "updated_at": now,
+        },
+    )
+    return task
+
+
+def enqueue_alert_video_upload(alert_id: int) -> Optional[AlertDeliveryTask]:
+    if not get_message_queue_config().enabled:
+        return None
+    alert = Alert.get_or_none(Alert.id == alert_id)
+    if alert is None or not alert.alert_video:
+        return None
+    created_task = AlertDeliveryTask.get_or_none(
+        (AlertDeliveryTask.alert == alert) & (AlertDeliveryTask.event_type == "alert.created")
+    )
+    delivery_mode = (
+        created_task.delivery_mode
+        if created_task is not None
+        else get_public_media_config().delivery_mode
+    )
+    if delivery_mode != "minio":
+        return None
+    now = datetime.now()
+    task, _ = AlertDeliveryTask.get_or_create(
+        alert=alert,
+        event_type="alert.video.upload",
+        defaults={
+            "delivery_mode": "minio",
             "status": "pending",
             "attempts": 0,
             "next_attempt_at": now,
@@ -108,7 +154,7 @@ def has_unfinished_delivery_for_path(relative_path: Optional[str]) -> bool:
         AlertDeliveryTask.select(AlertDeliveryTask.id)
         .join(Alert)
         .where(
-            (Alert.alert_image == relative_path)
+            ((Alert.alert_image == relative_path) | (Alert.alert_video == relative_path))
             & AlertDeliveryTask.status.in_(("pending", "processing", "retrying"))
         )
         .exists()
@@ -126,6 +172,48 @@ def _local_alert_image_path(alert: Alert) -> str:
     if not os.path.isfile(full_path):
         raise FileNotFoundError(f"告警图片不存在: {relative_path}")
     return full_path
+
+
+def _local_alert_video_path(alert: Alert) -> str:
+    relative_path = str(alert.alert_video or "").replace("\\", "/").lstrip("/")
+    if not relative_path:
+        raise FileNotFoundError("告警没有可交付的视频")
+    base_path = os.path.abspath(VIDEO_SAVE_PATH)
+    full_path = os.path.abspath(os.path.join(base_path, relative_path))
+    if not full_path.startswith(base_path + os.sep):
+        raise ValueError("告警视频路径越界")
+    if not os.path.isfile(full_path):
+        raise FileNotFoundError(f"告警视频不存在: {relative_path}")
+    return full_path
+
+
+def _alert_occurred_at(alert: Alert) -> datetime:
+    value = getattr(alert, "alert_time", None)
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.strip().replace(" ", "T"))
+        except ValueError:
+            pass
+    return datetime.now()
+
+
+def _minio_media_object_key(
+    alert: Alert,
+    config: PublicMediaConfig,
+    *,
+    base_message: Optional[Dict[str, Any]] = None,
+    extension: str,
+) -> str:
+    message = base_message if base_message is not None else format_alert_message(alert)
+    return build_minio_object_key(
+        config,
+        node_id=get_node_id(),
+        external_alert_id=message["external_alert_id"],
+        occurred_at=_alert_occurred_at(alert),
+        extension=extension,
+    )
 
 
 def encode_inline_image(config: PublicMediaConfig, image_source) -> Dict[str, Any]:
@@ -212,6 +300,40 @@ def _created_event(task: AlertDeliveryTask, alert: Alert, config: PublicMediaCon
                 "error_code": inline_error_code,
             }
         )
+    elif task.delivery_mode == "minio":
+        image_meta = (
+            {
+                "kind": "object_key",
+                "status": "uploading",
+                "bucket": config.minio_bucket,
+                "object_key": _minio_media_object_key(
+                    alert, config, base_message=event, extension=".jpg"
+                ),
+                "content_type": "image/jpeg",
+            }
+            if alert.alert_image
+            else None
+        )
+        video_meta = (
+            {
+                "kind": "object_key",
+                "status": "uploading",
+                "bucket": config.minio_bucket,
+                "object_key": _minio_media_object_key(
+                    alert, config, base_message=event, extension=".mp4"
+                ),
+                "content_type": "video/mp4",
+            }
+            if alert.alert_video
+            else None
+        )
+        event["media"] = {
+            "status": "uploading" if (image_meta or video_meta) else "unavailable",
+            "storage": "minio",
+            "bucket": config.minio_bucket,
+            "image": image_meta,
+            "video": video_meta,
+        }
     else:
         event["media"] = (
             {"status": "pending", "image": None}
@@ -224,7 +346,7 @@ def _created_event(task: AlertDeliveryTask, alert: Alert, config: PublicMediaCon
 def _media_ready_event(task: AlertDeliveryTask, alert: Alert, config: PublicMediaConfig) -> Dict[str, Any]:
     local_path = _local_alert_image_path(alert)
     base_message = format_alert_message(alert)
-    occurred_at = alert.alert_time if isinstance(alert.alert_time, datetime) else datetime.now()
+    occurred_at = _alert_occurred_at(alert)
     object_key = build_alert_object_key(
         config,
         node_id=get_node_id(),
@@ -251,6 +373,8 @@ def _media_ready_event(task: AlertDeliveryTask, alert: Alert, config: PublicMedi
 class DeliveryWorker:
     task_model: type[DeliveryTask]
     worker_name: str
+    event_types: Optional[Tuple[str, ...]] = None
+    lease_seconds: int = _LEASE_SECONDS
 
     def __init__(self, *, poll_interval_seconds: float = 1.0):
         self.poll_interval_seconds = poll_interval_seconds
@@ -277,10 +401,12 @@ class DeliveryWorker:
         model = self.task_model
         now = datetime.now()
         predicate = model.status == "processing"
+        if self.event_types is not None:
+            predicate &= model.event_type.in_(self.event_types)
         if not force:
             predicate &= (
                 model.locked_at.is_null(True)
-                | (model.locked_at < now - timedelta(seconds=_LEASE_SECONDS))
+                | (model.locked_at < now - timedelta(seconds=self.lease_seconds))
             )
         (
             model.update(
@@ -294,12 +420,15 @@ class DeliveryWorker:
         model = self.task_model
         now = datetime.now()
         with model._meta.database.atomic():
+            predicate = (
+                model.status.in_(("pending", "retrying"))
+                & (model.next_attempt_at <= now)
+            )
+            if self.event_types is not None:
+                predicate &= model.event_type.in_(self.event_types)
             task = (
                 model.select()
-                .where(
-                    model.status.in_(("pending", "retrying"))
-                    & (model.next_attempt_at <= now)
-                )
+                .where(predicate)
                 .order_by(model.next_attempt_at, model.id)
                 .first()
             )
@@ -374,6 +503,7 @@ class DeliveryWorker:
 class AlertDeliveryWorker(DeliveryWorker):
     task_model = AlertDeliveryTask
     worker_name = "alert-delivery"
+    event_types = _FAST_ALERT_EVENT_TYPES
 
     def _process(self, task: AlertDeliveryTask) -> None:
         alert = Alert.get_by_id(task.alert_id)
@@ -395,8 +525,30 @@ class AlertDeliveryWorker(DeliveryWorker):
                         "updated_at": now,
                     },
                 )
+            elif task.delivery_mode == "minio" and alert.alert_image:
+                now = datetime.now()
+                AlertDeliveryTask.get_or_create(
+                    alert=alert,
+                    event_type="alert.image.upload",
+                    defaults={
+                        "delivery_mode": "minio",
+                        "status": "pending",
+                        "attempts": 0,
+                        "next_attempt_at": now,
+                        "created_at": now,
+                        "updated_at": now,
+                    },
+                )
         elif task.event_type == "alert.media.ready":
             _publish_or_raise(_media_ready_event(task, alert, config))
+        elif task.event_type == "alert.image.upload":
+            local_path = _local_alert_image_path(alert)
+            object_key = _minio_media_object_key(alert, config, extension=".jpg")
+            upload_minio_image(config, local_path=local_path, object_key=object_key)
+        elif task.event_type == "alert.video.upload":
+            local_path = _local_alert_video_path(alert)
+            object_key = _minio_media_object_key(alert, config, extension=".mp4")
+            upload_minio_video(config, local_path=local_path, object_key=object_key)
         elif task.event_type == 'alert.review.completed':
             review = AlertReview.get(AlertReview.alert == alert)
             event = _base_event(alert, event_type=task.event_type, delivery_mode='url')
@@ -416,4 +568,11 @@ class AlertDeliveryWorker(DeliveryWorker):
             raise ValueError(f"不支持的投递事件类型: {task.event_type}")
 
 
+class AlertVideoUploadWorker(AlertDeliveryWorker):
+    worker_name = "alert-video-upload"
+    event_types = _VIDEO_ALERT_EVENT_TYPES
+    lease_seconds = _VIDEO_LEASE_SECONDS
+
+
 alert_delivery_worker = AlertDeliveryWorker()
+alert_video_upload_worker = AlertVideoUploadWorker()

@@ -601,6 +601,7 @@ class VideoRecorder:
             logger.info(f"[录制 {alert_id}] 视频录制完成: {output_path}, 共写入 {written_frame_count} 帧")
             with self.lock:
                 self.recording_tasks[alert_id]['status'] = 'completed'
+            self._notify_recording_completed(alert_id)
                     
         except Exception as e:
             logger.error(f"[录制 {alert_id}] 录制过程出错: {e}", exc_info=True)
@@ -612,6 +613,19 @@ class VideoRecorder:
                     video_writer.release()
             except Exception:
                 pass
+
+    @staticmethod
+    def _notify_recording_completed(alert_id: int) -> None:
+        try:
+            from app.core.alert_delivery import enqueue_alert_video_upload
+            from app.core.database_models import close_database_connection, db
+
+            try:
+                enqueue_alert_video_upload(alert_id)
+            finally:
+                close_database_connection(db)
+        except Exception as exc:
+            logger.warning(f"[录制 {alert_id}] 入队视频异步上传任务失败: {exc}")
 
     def _open_video_writer(self, first_frame: np.ndarray, output_path: str):
         """基于首帧创建视频写入器。优先独立 FFmpeg H.264，避免 OpenCV mp4v。"""

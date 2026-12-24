@@ -169,3 +169,40 @@ def test_missing_snapshot_still_delivers_crossing(crossing, monkeypatch):
     _save_crossing(crossing)
     assert people_flow_delivery.PeopleCrossingDeliveryWorker().run_once()
     assert published[0]['media'] == {'status': 'unavailable', 'image': None, 'error_code': 'no_image'}
+
+
+def test_minio_crossing_sends_single_mqtt_and_uploads_async(crossing, monkeypatch):
+    save_mqtt_config({'publish_people_flow': True})
+    config = PublicMediaConfig(
+        delivery_mode='minio',
+        minio_endpoint_url='http://10.0.0.5:9000',
+        minio_bucket='alert-media',
+        minio_access_key_id='writer',
+        minio_secret_access_key='secret',
+        minio_key_prefix='alerts',
+    )
+    monkeypatch.setattr(people_flow_delivery, 'get_public_media_config', lambda: config)
+    published = []
+    uploaded = []
+    monkeypatch.setattr(people_flow_delivery, 'publish_alert_to_mqtt', lambda event: published.append(event) or True)
+
+    def fake_upload(cfg, image, *, object_key):
+        with Image.open(image) as snapshot:
+            assert snapshot.width < 640 and snapshot.height < 480
+        uploaded.append((cfg.minio_bucket, object_key))
+        return object_key
+
+    monkeypatch.setattr(people_flow_delivery, 'upload_minio_jpeg', fake_upload)
+    _save_crossing(crossing)
+    worker = people_flow_delivery.PeopleCrossingDeliveryWorker()
+    assert worker.run_once() is True
+    assert worker.run_once() is True
+    assert worker.run_once() is False
+
+    assert len(published) == 1
+    event = published[0]
+    assert event['media_delivery_mode'] == 'minio'
+    assert event['media']['storage'] == 'minio'
+    assert event['media']['status'] == 'uploading'
+    object_key = event['media']['image']['object_key']
+    assert uploaded == [('alert-media', object_key)]

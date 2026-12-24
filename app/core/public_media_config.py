@@ -19,7 +19,7 @@ from app.core.setting_store import coerce_bool as _safe_bool, coerce_int as _bou
 
 
 PUBLIC_MEDIA_SETTING_KEY = "public_media_config"
-VALID_DELIVERY_MODES = {"url", "inline", "object_storage"}
+VALID_DELIVERY_MODES = {"url", "inline", "object_storage", "minio"}
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -60,6 +60,15 @@ class PublicMediaConfig:
     object_storage_force_path_style: bool = False
     object_storage_verify_ssl: bool = True
     object_storage_presigned_url_ttl_hours: int = 24
+    minio_endpoint_url: str = ""
+    minio_region: str = ""
+    minio_bucket: str = ""
+    minio_access_key_id: str = ""
+    minio_secret_access_key: str = ""
+    minio_key_prefix: str = "alerts"
+    minio_force_path_style: bool = True
+    minio_verify_ssl: bool = False
+    minio_upload_timeout_seconds: int = 120
     async_max_attempts: int = 10
     async_initial_backoff_seconds: int = 2
     async_max_backoff_seconds: int = 300
@@ -89,6 +98,18 @@ class PublicMediaConfig:
                 "verify_ssl": self.object_storage_verify_ssl,
                 "presigned_url_ttl_hours": self.object_storage_presigned_url_ttl_hours,
             },
+            "minio": {
+                "endpoint_url": self.minio_endpoint_url,
+                "region": self.minio_region,
+                "bucket": self.minio_bucket,
+                "access_key_id": self.minio_access_key_id,
+                "secret_access_key": self.minio_secret_access_key if include_secret else "",
+                "secret_configured": bool(self.minio_secret_access_key),
+                "key_prefix": self.minio_key_prefix,
+                "force_path_style": self.minio_force_path_style,
+                "verify_ssl": self.minio_verify_ssl,
+                "upload_timeout_seconds": self.minio_upload_timeout_seconds,
+            },
             "async_delivery": {
                 "max_attempts": self.async_max_attempts,
                 "initial_backoff_seconds": self.async_initial_backoff_seconds,
@@ -105,6 +126,7 @@ def normalize_public_media_config(
     *,
     config_source: str = "database",
     existing_secret: str = "",
+    existing_minio_secret: str = "",
 ) -> PublicMediaConfig:
     data = data if isinstance(data, dict) else {}
     override_value = data.get("public_base_url_override")
@@ -126,9 +148,10 @@ def normalize_public_media_config(
 
     delivery_mode = str(data.get("delivery_mode") or "url").strip().lower()
     if delivery_mode not in VALID_DELIVERY_MODES:
-        raise ValueError("媒体交付模式必须是 url、inline 或 object_storage")
+        raise ValueError("媒体交付模式必须是 url、inline、object_storage 或 minio")
     inline = data.get("inline") if isinstance(data.get("inline"), dict) else {}
     object_storage = data.get("object_storage") if isinstance(data.get("object_storage"), dict) else {}
+    minio = data.get("minio") if isinstance(data.get("minio"), dict) else {}
     async_delivery = data.get("async_delivery") if isinstance(data.get("async_delivery"), dict) else {}
     endpoint_url = str(object_storage.get("endpoint_url") or "").strip().rstrip("/")
     if endpoint_url:
@@ -147,6 +170,24 @@ def normalize_public_media_config(
             raise ValueError("对象存储模式必须填写 Access Key ID")
         if not (supplied_secret or existing_secret):
             raise ValueError("对象存储模式必须填写 Secret Access Key")
+
+    minio_endpoint_url = str(minio.get("endpoint_url") or "").strip().rstrip("/")
+    if minio_endpoint_url:
+        parsed_minio_endpoint = urlparse(minio_endpoint_url)
+        if parsed_minio_endpoint.scheme not in {"http", "https"} or not parsed_minio_endpoint.hostname:
+            raise ValueError("MinIO Endpoint 必须是合法的 HTTP/HTTPS 地址")
+    supplied_minio_secret = str(minio.get("secret_access_key") or "")
+    minio_bucket = str(minio.get("bucket") or "").strip()
+    minio_access_key_id = str(minio.get("access_key_id") or "").strip()
+    if delivery_mode == "minio":
+        if not minio_endpoint_url:
+            raise ValueError("MinIO 模式必须填写 Endpoint")
+        if not minio_bucket:
+            raise ValueError("MinIO 模式必须填写 Bucket")
+        if not minio_access_key_id:
+            raise ValueError("MinIO 模式必须填写 Access Key ID")
+        if not (supplied_minio_secret or existing_minio_secret):
+            raise ValueError("MinIO 模式必须填写 Secret Access Key")
     initial_backoff_seconds = _bounded_int(
         async_delivery.get("initial_backoff_seconds"), 2, 1, 300
     )
@@ -183,6 +224,17 @@ def normalize_public_media_config(
         object_storage_presigned_url_ttl_hours=_bounded_int(
             object_storage.get("presigned_url_ttl_hours"), 24, 1, 168
         ),
+        minio_endpoint_url=minio_endpoint_url,
+        minio_region=str(minio.get("region") or "").strip(),
+        minio_bucket=minio_bucket,
+        minio_access_key_id=minio_access_key_id,
+        minio_secret_access_key=supplied_minio_secret or existing_minio_secret,
+        minio_key_prefix=str(minio.get("key_prefix") or "alerts").strip().strip("/"),
+        minio_force_path_style=_safe_bool(minio.get("force_path_style"), True),
+        minio_verify_ssl=_safe_bool(minio.get("verify_ssl"), False),
+        minio_upload_timeout_seconds=_bounded_int(
+            minio.get("upload_timeout_seconds"), 120, 10, 1800
+        ),
         async_max_attempts=_bounded_int(async_delivery.get("max_attempts"), 10, 1, 100),
         async_initial_backoff_seconds=initial_backoff_seconds,
         async_max_backoff_seconds=max_backoff_seconds,
@@ -212,6 +264,7 @@ def save_public_media_config(
         data,
         config_source="database",
         existing_secret=existing.object_storage_secret_access_key,
+        existing_minio_secret=existing.minio_secret_access_key,
     )
     record, _ = SystemSetting.get_or_create(
         key=PUBLIC_MEDIA_SETTING_KEY,
@@ -227,6 +280,7 @@ def save_public_media_config(
     persisted.pop("config_source", None)
     persisted.pop("signing_available", None)
     persisted["object_storage"].pop("secret_configured", None)
+    persisted["minio"].pop("secret_configured", None)
     record.value = json.dumps(persisted, ensure_ascii=False)
     record.description = "公共媒体访问与签名配置"
     record.updated_at = datetime.now()
