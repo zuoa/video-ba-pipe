@@ -1,7 +1,15 @@
 .workflow-test-results-page {
+  min-width: 0;
   min-height: 100%;
 }
 
-.workflow-test-filter-card {
-  margin-bottom: 16px;
+.workflow-test-filter-toolbar {
+  margin-bottom: 18px;
+}
+
+.workflow-test-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 240px;
 }

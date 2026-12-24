@@ -23,12 +23,12 @@ const PageHeader: React.FC<PageHeaderProps> = ({
   countLabel = tr("总数"),
 }) => {
   return (
-    <div className="page-header">
+    <header className="page-header">
       <div className="page-header__left">
-        <div className="page-header__icon">{icon}</div>
+        <div className="page-header__icon" aria-hidden="true">{icon}</div>
         <div className="page-header__content">
           <span className="page-header__eyebrow">{eyebrow}</span>
-          <h3 className="page-header__title">{title}</h3>
+          <h1 className="page-header__title">{title}</h1>
           {subtitle ? <p className="page-header__subtitle">{subtitle}</p> : null}
         </div>
       </div>
@@ -43,7 +43,7 @@ const PageHeader: React.FC<PageHeaderProps> = ({
           {extra}
         </Space>
       </div>
-    </div>
+    </header>
   );
 };
 

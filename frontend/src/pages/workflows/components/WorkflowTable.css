@@ -1,3 +1,72 @@
+.workflow-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.workflow-view-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  width: fit-content;
+  max-width: 100%;
+  border: 1px solid var(--app-line-soft);
+  border-radius: 13px;
+  background: var(--app-surface);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.workflow-view-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color var(--app-motion-fast) ease,
+    color var(--app-motion-fast) ease;
+}
+
+.workflow-view-tab:hover {
+  color: var(--app-text);
+  background: var(--app-surface-muted);
+}
+
+.workflow-view-tab.is-active {
+  background: var(--app-night);
+  color: var(--app-on-solid);
+}
+
+.workflow-view-tab__count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.workflow-view-tab.is-active .workflow-view-tab__count {
+  background: rgba(98, 212, 187, 0.16);
+  color: var(--app-signal-bright);
+}
+
+.workflow-template-hint {
+  color: var(--app-text-muted);
+  font-size: 12px;
+}
+
 .workflow-sections {
   display: grid;
   gap: 24px;

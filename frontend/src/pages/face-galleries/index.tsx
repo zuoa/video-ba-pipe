@@ -1,6 +1,6 @@
 import { getDateLocale } from '@/i18n/tr';
 import { tr, trf } from '@/i18n/tr';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from '@umijs/max';
 import {
   Alert,
@@ -10,12 +10,10 @@ import {
   Descriptions,
   Divider,
   Dropdown,
-  Empty,
   Form,
   Input,
   InputNumber,
   List,
-  Modal,
   Progress,
   Row,
   Select,
@@ -41,6 +39,7 @@ import {
   FolderOpenOutlined,
   KeyOutlined,
   PlusOutlined,
+  ReloadOutlined,
   SafetyCertificateOutlined,
   ScanOutlined,
   SearchOutlined,
@@ -49,7 +48,7 @@ import {
   UserAddOutlined,
 } from '@ant-design/icons';
 import AppButton from '@/components/common/AppButton';
-import { PageHeader, useAppConfirm } from '@/components/common';
+import { AppEmptyState, AppModal, PageHeader, useAppConfirm } from '@/components/common';
 import FaceModelSetupWizard from './components/FaceModelSetupWizard';
 import {
   calibrateFaceThresholds,
@@ -97,9 +96,11 @@ function errorText(error: any, fallback: string) {
 
 function activePlatform(runtime?: FaceRuntimeStatus) {
   if (!runtime) return '';
-  if (runtime.capabilities.is_rockchip) return 'rk';
-  if (runtime.capabilities.is_jetson) return 'jetson';
-  if (runtime.capabilities.onnx_providers.includes('CUDAExecutionProvider')) return 'cuda';
+  const caps = runtime?.capabilities;
+  if (!caps) return 'cpu';
+  if (caps.is_rockchip) return 'rk';
+  if (caps.is_jetson) return 'jetson';
+  if (caps.onnx_providers?.includes('CUDAExecutionProvider')) return 'cuda';
   return 'cpu';
 }
 
@@ -300,15 +301,37 @@ const FaceGalleriesPage: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [loadPersons]);
 
-  useEffect(() => {
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [eventIdentityFilter, setEventIdentityFilter] = useState<string>('all');
+  const eventsRequestSeqRef = useRef(0);
+
+  const loadEvents = useCallback(async () => {
+    const requestId = ++eventsRequestSeqRef.current;
     if (!selectedGalleryId) {
       setEvents([]);
+      setEventsLoading(false);
       return;
     }
-    void getFaceEvents(selectedGalleryId)
-      .then((response) => setEvents(response.events || []))
-      .catch((error) => message.error(errorText(error, tr("无法加载识别事件"))));
-  }, [selectedGalleryId]);
+    setEventsLoading(true);
+    try {
+      const identityStatus = eventIdentityFilter === 'all' ? undefined : eventIdentityFilter;
+      const response = await getFaceEvents(selectedGalleryId, identityStatus);
+      if (requestId !== eventsRequestSeqRef.current) return;
+      setEvents(response.events || []);
+    } catch (error) {
+      if (requestId !== eventsRequestSeqRef.current) return;
+      setEvents([]);
+      message.error(errorText(error, tr("无法加载识别事件")));
+    } finally {
+      if (requestId === eventsRequestSeqRef.current) {
+        setEventsLoading(false);
+      }
+    }
+  }, [selectedGalleryId, eventIdentityFilter]);
+
+  useEffect(() => {
+    void loadEvents();
+  }, [loadEvents]);
 
   useEffect(() => {
     if (!importJob || ['completed', 'completed_with_errors', 'failed'].includes(importJob.status)) {
@@ -606,7 +629,13 @@ const FaceGalleriesPage: React.FC = () => {
               <span className="gallery-entry__version">v{gallery.gallery_version}</span>
             </button>
           ))}
-          {!galleries.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={tr("先创建一个人脸库")} />}
+          {!galleries.length && (
+            <AppEmptyState
+              compact
+              title={tr("暂无人脸库")}
+              description={tr("先创建一个人脸库")}
+            />
+          )}
         </div>
       </aside>
 
@@ -682,7 +711,15 @@ const FaceGalleriesPage: React.FC = () => {
                 showSizeChanger: false,
                 onChange: setPersonPage,
               }}
-              locale={{ emptyText: <Empty description={tr("名单为空，添加第一位人员")} /> }}
+              locale={{
+                emptyText: (
+                  <AppEmptyState
+                    compact
+                    title={tr("名单为空")}
+                    description={tr("名单为空，添加第一位人员")}
+                  />
+                ),
+              }}
             />
             <div className="identity-ledger__danger">
               <span>{tr("删除名单不会删除同时属于其他名单的人员。")}</span>
@@ -706,7 +743,15 @@ const FaceGalleriesPage: React.FC = () => {
             </div>
           </>
         ) : (
-          <Empty description={tr("选择或创建一个人脸库")} />
+          <AppEmptyState
+            title={tr("未选择人脸库")}
+            description={tr("选择或创建一个人脸库")}
+            action={(
+              <AppButton variant="solid" icon={<PlusOutlined />} onClick={openGalleryCreation}>
+                {tr("创建人脸库")}
+              </AppButton>
+            )}
+          />
         )}
       </section>
     </div>
@@ -814,18 +859,55 @@ const FaceGalleriesPage: React.FC = () => {
     </div>
   );
 
+  const renderLivenessStatus = (value?: string | null) => {
+    const normalized = String(value || '').toLowerCase();
+    if (normalized === 'passed' || normalized === 'live' || normalized === 'real') {
+      return <Tag color="success">{tr("活体通过")}</Tag>;
+    }
+    if (normalized === 'failed' || normalized === 'spoof' || normalized === 'fake') {
+      return <Tag color="error">{tr("活体未通过")}</Tag>;
+    }
+    if (normalized === 'pending' || normalized === 'running') {
+      return <Tag color="processing">{tr("检测中")}</Tag>;
+    }
+    return <Tag>{tr("未检测")}</Tag>;
+  };
+
   const eventPanel = (
-    <Card className="face-event-ledger" bordered={false}>
+    <Card className="face-event-ledger" variant="borderless">
       <div className="face-model-grid__toolbar">
         <div>
           <h2>{tr("最近识别事件")}</h2>
           <p>{tr("同一跟踪轨迹只记录一次确认结果；抓拍按名单保留策略自动清理。")}</p>
         </div>
-        <Tag>{selectedGallery?.name || tr("请选择人脸库")}</Tag>
+        <Space size={8} wrap>
+          <Tag>{selectedGallery?.name || tr("请选择人脸库")}</Tag>
+          <Select
+            aria-label={tr("按判定结果筛选")}
+            value={eventIdentityFilter}
+            onChange={setEventIdentityFilter}
+            style={{ width: 132 }}
+            options={[
+              { value: 'all', label: tr("全部判定") },
+              { value: 'known', label: tr("白名单") },
+              { value: 'unknown', label: tr("陌生人") },
+            ]}
+          />
+          <AppButton
+            icon={<ReloadOutlined />}
+            loading={eventsLoading}
+            disabled={!selectedGalleryId}
+            onClick={() => void loadEvents()}
+          >
+            {tr("刷新")}
+          </AppButton>
+        </Space>
       </div>
       <Table<FaceRecognitionEvent>
         rowKey="id"
+        loading={eventsLoading}
         dataSource={events}
+        scroll={{ x: 820 }}
         pagination={{ pageSize: 15, showSizeChanger: false }}
         columns={[
           {
@@ -864,8 +946,8 @@ const FaceGalleriesPage: React.FC = () => {
           {
             title: tr("活体"),
             dataIndex: 'liveness_status',
-            width: 100,
-            render: () => <Tag>{tr("未检测")}</Tag>,
+            width: 108,
+            render: (value) => renderLivenessStatus(value),
           },
           {
             title: tr("抓拍"),
@@ -883,7 +965,15 @@ const FaceGalleriesPage: React.FC = () => {
             ),
           },
         ]}
-        locale={{ emptyText: <Empty description={tr("当前名单暂无确认事件")} /> }}
+        locale={{
+          emptyText: (
+            <AppEmptyState
+              compact
+              title={tr("暂无识别事件")}
+              description={tr("当前名单暂无确认事件")}
+            />
+          ),
+        }}
       />
     </Card>
   );
@@ -902,7 +992,7 @@ const FaceGalleriesPage: React.FC = () => {
       <section className="runtime-rail" aria-label={tr("推理平台兼容状态")}>
         <div className="runtime-rail__lead">
           <CloudServerOutlined />
-          <div><span>{tr("当前推理路径")}</span><strong>{runtime?.capabilities.preferred_backend || tr("检测中")}</strong></div>
+          <div><span>{tr("当前推理路径")}</span><strong>{runtime?.capabilities?.preferred_backend || tr("检测中")}</strong></div>
         </div>
         <div className="runtime-rail__steps">
           {PLATFORM_STEPS.map((step) => {
@@ -935,7 +1025,7 @@ const FaceGalleriesPage: React.FC = () => {
         </div>
       </section>
 
-      {runtime?.capabilities.plugin_errors?.length ? (
+      {runtime?.capabilities?.plugin_errors?.length ? (
         <Alert
           className="face-runtime-error"
           type="error"
@@ -954,13 +1044,13 @@ const FaceGalleriesPage: React.FC = () => {
             </div>
             <AppButton
               size="small"
-              type="primary"
+              variant="solid"
               tone="success"
               icon={<ExperimentOutlined />}
               disabled={!galleries.length}
               onClick={openFaceAlgorithmWizard}
             >
-              {tr("进入算法编排")}
+              {tr("配置人脸识别算法")}
             </AppButton>
           </div>
           <div className="face-setup-path__steps">
@@ -995,8 +1085,8 @@ const FaceGalleriesPage: React.FC = () => {
               },
               {
                 key: 'algorithm',
-                title: tr("算法编排"),
-                hint: tr("绑定人脸库后使用"),
+                title: tr("配置算法"),
+                hint: tr("在向导中绑定人脸库"),
                 done: false,
                 action: openFaceAlgorithmWizard,
               },
@@ -1029,7 +1119,17 @@ const FaceGalleriesPage: React.FC = () => {
         />
       )}
 
-      <Modal title={tr("创建人脸库")} open={galleryModalOpen} onCancel={() => setGalleryModalOpen(false)} onOk={submitGallery} confirmLoading={saving} okText={tr("创建人脸库")}>
+      <AppModal
+        kind="form"
+        size="md"
+        title={tr("创建人脸库")}
+        description={tr("绑定跨平台人脸模型并配置匹配阈值")}
+        open={galleryModalOpen}
+        onCancel={() => setGalleryModalOpen(false)}
+        onOk={submitGallery}
+        confirmLoading={saving}
+        okText={tr("创建人脸库")}
+      >
         <Form form={galleryForm} layout="vertical" initialValues={{ low_threshold: 0.5, high_threshold: 0.6, enabled: true }}>
           <Form.Item name="name" label={tr("名称")} rules={[{ required: true, message: tr("请输入人脸库名称") }]}><Input placeholder={tr("例如：园区员工")} /></Form.Item>
           <Form.Item name="description" label={tr("说明")}><Input.TextArea rows={2} placeholder={tr("这份名单在哪些场景使用")} /></Form.Item>
@@ -1042,7 +1142,7 @@ const FaceGalleriesPage: React.FC = () => {
           </Row>
           <Form.Item name="enabled" label={tr("立即启用")} valuePropName="checked"><Switch /></Form.Item>
         </Form>
-      </Modal>
+      </AppModal>
 
       <FaceModelSetupWizard
         open={modelWizardOpen}
@@ -1056,15 +1156,33 @@ const FaceGalleriesPage: React.FC = () => {
         }}
       />
 
-      <Modal title={tr("添加人员")} open={personModalOpen} onCancel={() => setPersonModalOpen(false)} onOk={submitPerson} confirmLoading={saving} okText={tr("添加人员")}>
+      <AppModal
+        kind="form"
+        size="sm"
+        title={tr("添加人员")}
+        open={personModalOpen}
+        onCancel={() => setPersonModalOpen(false)}
+        onOk={submitPerson}
+        confirmLoading={saving}
+        okText={tr("添加人员")}
+      >
         <Form form={personForm} layout="vertical" initialValues={{ enabled: true }}>
           <Form.Item name="person_code" label={tr("人员编号")} rules={[{ required: true, message: tr("请输入人员编号") }]}><Input placeholder={tr("例如：E-1042")} /></Form.Item>
           <Form.Item name="name" label={tr("姓名")} rules={[{ required: true, message: tr("请输入姓名") }]}><Input /></Form.Item>
           <Form.Item name="enabled" label={tr("参与识别")} valuePropName="checked"><Switch /></Form.Item>
         </Form>
-      </Modal>
+      </AppModal>
 
-      <Modal title={trf("录入人脸 · __VAR0__", [templatePerson?.name || ''])} open={Boolean(templatePerson)} onCancel={() => { setTemplatePerson(undefined); setTemplateFiles([]); }} onOk={submitTemplate} confirmLoading={saving} okText={tr("检查并录入")}>
+      <AppModal
+        kind="form"
+        size="md"
+        title={trf("录入人脸 · __VAR0__", [templatePerson?.name || ''])}
+        open={Boolean(templatePerson)}
+        onCancel={() => { setTemplatePerson(undefined); setTemplateFiles([]); }}
+        onOk={submitTemplate}
+        confirmLoading={saving}
+        okText={tr("检查并录入")}
+      >
         {!runtime?.encryption_ready ? (
           <Alert
             type="warning"
@@ -1085,13 +1203,49 @@ const FaceGalleriesPage: React.FC = () => {
             header={tr("已录入模板")}
             dataSource={templatePerson.templates}
             renderItem={(template) => (
-              <List.Item actions={[<AppButton key="delete" tone="danger" variant="text" size="small" onClick={async () => { await deleteFaceTemplate(template.id); await Promise.all([loadPersons(), loadOverview()]); }}>{tr("删除")}</AppButton>]}>{tr("质量")} {Math.round((template.quality_score || 0) * 100)}% · {template.inference_backend}</List.Item>
+              <List.Item
+                actions={[
+                  <AppButton
+                    key="delete"
+                    tone="danger"
+                    variant="text"
+                    size="small"
+                    onClick={() => confirmAction({
+                      title: tr("删除人脸模板"),
+                      objectName: `${templatePerson.name} · ${Math.round((template.quality_score || 0) * 100)}%`,
+                      description: tr("删除后该特征模板将不再参与实时识别，无法恢复。"),
+                      onConfirm: async () => {
+                        try {
+                          await deleteFaceTemplate(template.id);
+                          message.success(tr("人脸模板已删除"));
+                          await Promise.all([loadPersons(), loadOverview()]);
+                        } catch (error) {
+                          message.error(errorText(error, tr("删除模板失败")));
+                        }
+                      },
+                    })}
+                  >
+                    {tr("删除")}
+                  </AppButton>,
+                ]}
+              >
+                {tr("质量")} {Math.round((template.quality_score || 0) * 100)}% · {template.inference_backend}
+              </List.Item>
             )}
           />
         ) : null}
-      </Modal>
+      </AppModal>
 
-      <Modal title={tr("新建逻辑模型包")} open={bundleModalOpen} onCancel={() => setBundleModalOpen(false)} onOk={submitBundle} confirmLoading={saving} okText={tr("创建模型包")}>
+      <AppModal
+        kind="form"
+        size="md"
+        title={tr("新建逻辑模型包")}
+        open={bundleModalOpen}
+        onCancel={() => setBundleModalOpen(false)}
+        onOk={submitBundle}
+        confirmLoading={saving}
+        okText={tr("创建模型包")}
+      >
         <Form form={bundleForm} layout="vertical" initialValues={{ version: 'v1.0', contract_id: 'arcface-mobilefacenet-512-v1', embedding_dimension: 512, input_size: '112x112', commercial_use_allowed: false }}>
           <Form.Item name="name" label={tr("名称")} rules={[{ required: true }]}><Input placeholder="RetinaFace + MobileFaceNet" /></Form.Item>
           <Row gutter={12}><Col span={12}><Form.Item name="version" label={tr("版本")} rules={[{ required: true }]}><Input /></Form.Item></Col><Col span={12}><Form.Item name="input_size" label={tr("特征输入")}><Input /></Form.Item></Col></Row>
@@ -1100,9 +1254,11 @@ const FaceGalleriesPage: React.FC = () => {
           <Form.Item name="license_name" label={tr("模型许可证")}><Input placeholder={tr("内部验证时也应记录权重来源")} /></Form.Item>
           <Form.Item name="commercial_use_allowed" label={tr("许可证允许商用")} valuePropName="checked"><Switch /></Form.Item>
         </Form>
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
+        kind="form"
+        size="md"
         title={trf("批量导入 · __VAR0__", [galleries.find((item) => item.id === (importJob?.gallery_id || selectedGalleryId))?.name || ''])}
         open={importModalOpen}
         onCancel={() => {
@@ -1170,9 +1326,11 @@ const FaceGalleriesPage: React.FC = () => {
             ) : null}
           </>
         )}
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
+        kind="inspect"
+        size="md"
         title={tr("阈值离线评估")}
         open={Boolean(calibration)}
         onCancel={() => setCalibration(undefined)}
@@ -1198,9 +1356,11 @@ const FaceGalleriesPage: React.FC = () => {
             </Descriptions>
           </>
         ) : null}
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
+        kind="media"
+        size="md"
         title={tr("加密事件抓拍")}
         open={Boolean(eventSnapshotUrl)}
         footer={null}
@@ -1210,9 +1370,18 @@ const FaceGalleriesPage: React.FC = () => {
         }}
       >
         {eventSnapshotUrl ? <img className="face-event-snapshot" src={eventSnapshotUrl} alt={tr("人脸识别事件抓拍")} /> : null}
-      </Modal>
+      </AppModal>
 
-      <Modal title={tr("高级：上传单个平台制品")} open={artifactModalOpen} onCancel={() => setArtifactModalOpen(false)} onOk={submitArtifact} confirmLoading={saving} okText={tr("上传制品")}>
+      <AppModal
+        kind="form"
+        size="md"
+        title={tr("高级：上传单个平台制品")}
+        open={artifactModalOpen}
+        onCancel={() => setArtifactModalOpen(false)}
+        onOk={submitArtifact}
+        confirmLoading={saving}
+        okText={tr("上传制品")}
+      >
         <Form form={artifactForm} layout="vertical" initialValues={{ architecture: 'any', device: 'any', metadata: '{}', runtime: 'onnxruntime', role: 'detection' }}>
           <Form.Item name="bundle_id" label={tr("逻辑模型包")} rules={[{ required: true }]}><Select options={bundles.map((item) => ({ value: item.id, label: `${item.name} · ${item.version}` }))} /></Form.Item>
           <Row gutter={12}><Col span={12}><Form.Item name="role" label={tr("模型角色")}><Select options={[{ value: 'detection', label: tr("人脸检测") }, { value: 'embedding', label: tr("特征提取") }]} /></Form.Item></Col><Col span={12}><Form.Item name="runtime" label={tr("运行时")}><Select options={[{ value: 'onnxruntime', label: 'ONNX Runtime' }, { value: 'tensorrt', label: 'TensorRT EP' }, { value: 'torchscript', label: 'TorchScript' }, { value: 'rknn', label: 'RKNNLite' }]} /></Form.Item></Col></Row>
@@ -1220,7 +1389,7 @@ const FaceGalleriesPage: React.FC = () => {
           <Form.Item name="metadata" label={tr("输入输出元数据")} rules={[{ validator: async (_, value) => { try { JSON.parse(value || '{}'); } catch { throw new Error(tr("请输入有效 JSON")); } } }]}><Input.TextArea rows={4} /></Form.Item>
           <Upload accept=".onnx,.rknn,.pt,.pth" maxCount={1} fileList={artifactFiles} beforeUpload={() => false} onChange={({ fileList }) => setArtifactFiles(fileList)}><AppButton icon={<UploadOutlined />}>{tr("选择模型文件")}</AppButton></Upload>
         </Form>
-      </Modal>
+      </AppModal>
     </div>
   );
 };

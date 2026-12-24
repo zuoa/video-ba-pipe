@@ -1,5 +1,10 @@
 .algorithms-page {
+  min-width: 0;
   min-height: calc(100vh - 150px);
+}
+
+.algorithms-toolbar {
+  margin-bottom: 16px;
 }
 
 /* Header Actions */

@@ -69,6 +69,21 @@
   align-items: center;
   min-width: 56px;
   max-width: 96px;
+  padding: 6px 4px;
+  border-radius: 10px;
+  transition: background-color var(--app-motion-fast) ease;
+}
+
+.channel-alert-chart__item.is-clickable {
+  cursor: pointer;
+}
+
+.channel-alert-chart__item.is-clickable:hover {
+  background: var(--app-surface-muted);
+}
+
+.channel-alert-chart__item.is-clickable:hover .channel-alert-chart__name {
+  color: var(--app-text);
 }
 
 .channel-alert-chart__count {

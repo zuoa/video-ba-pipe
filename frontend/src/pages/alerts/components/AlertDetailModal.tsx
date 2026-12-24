@@ -164,6 +164,34 @@ const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
   onClose,
   onNavigate,
 }) => {
+  useEffect(() => {
+    if (!visible) return undefined;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      if (document.querySelector('.ant-image-preview-wrap')) return;
+      const target = event.target as HTMLElement | null;
+      if (target) {
+        if (target.isContentEditable) return;
+        if (
+          target.closest(
+            'input, textarea, select, video, audio, button, a, [contenteditable="true"], [role="slider"]',
+          )
+        ) {
+          return;
+        }
+      }
+      if (event.key === 'ArrowLeft' && currentIndex > 0) {
+        event.preventDefault();
+        onNavigate('prev');
+      } else if (event.key === 'ArrowRight' && currentIndex < total - 1) {
+        event.preventDefault();
+        onNavigate('next');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [visible, currentIndex, total, onNavigate]);
+
   if (!alert) return null;
 
   const task = tasks.find(t => t.id === alert.task_id);

@@ -26,18 +26,18 @@ const LicenseBanner: React.FC = () => {
     };
   }, [refresh]);
 
-  if (!status || status.tier === 'licensed') return null;
+  if (!status || status.tier === 'licensed' || !status.limits) return null;
 
   const reason = status.license_status === 'missing'
     ? tr("当前为永久免费试用版")
-    : trf("付费许可证不可用（__VAR0__），已自动降级", [status.message]);
+    : trf("付费许可证不可用（__VAR0__），已自动降级", [status.message || '-']);
   return (
     <Alert
       className="license-global-banner"
       type="warning"
       showIcon
       message={reason}
-      description={trf("当前额度：__VAR0__ 路视频源、__VAR1__ 个算法。超出额度的数据会保留，但不参与运行。", [status.limits.video_sources, status.limits.algorithms])}
+      description={trf("当前额度：__VAR0__ 路视频源、__VAR1__ 个算法。超出额度的数据会保留，但不参与运行。", [status.limits?.video_sources ?? '-', status.limits?.algorithms ?? '-'])}
     />
   );
 };

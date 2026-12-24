@@ -1,7 +1,9 @@
 .external-apis-page {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
+  min-width: 0;
+}
+
+.external-apis-toolbar {
+  margin-bottom: 16px;
 }
 
 .external-apis-table .ant-table {
@@ -11,17 +13,19 @@
 
 .external-apis-name {
   font-weight: 600;
-  color: #1f2328;
+  color: var(--app-text);
 }
 
 .external-apis-desc {
   margin-top: 4px;
-  color: #6b7280;
+  color: var(--app-text-muted);
   font-size: 12px;
 }
 
 .external-apis-url {
-  color: #475569;
+  font-family: var(--app-font-mono);
+  font-size: 12px;
+  color: var(--app-text-secondary);
   word-break: break-all;
 }
 
@@ -29,6 +33,26 @@
   display: grid;
   grid-template-columns: 2fr 1fr 1fr 120px;
   gap: 12px;
+}
+
+.external-api-json-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 8px 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: 10px;
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.external-api-json-input {
+  font-family: var(--app-font-mono);
+  font-size: 12px;
 }
 
 @media (max-width: 900px) {

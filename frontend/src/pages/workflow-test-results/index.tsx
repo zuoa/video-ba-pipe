@@ -1,10 +1,11 @@
 import { tr } from '@/i18n/tr';
-import React, { useCallback, useEffect, useState } from 'react';
-import { Row, Col, message, Card, Space, Select } from 'antd';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Row, Col, message, Space, Select, Spin } from 'antd';
+import { useLocation, useNavigate } from 'umi';
 import Button from '@/components/common/AppButton';
-import { ExperimentOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, ExperimentOutlined, ReloadOutlined } from '@ant-design/icons';
 import { getVideoSources, getWorkflows, getWorkflowTestResults } from '@/services/api';
-import { PageHeader } from '@/components/common';
+import { AppToolbar, PageHeader } from '@/components/common';
 import { Alert, Task, Workflow } from '../alerts/types';
 import AlertCard from '../alerts/components/AlertCard';
 import AlertDetailModal from '../alerts/components/AlertDetailModal';
@@ -12,14 +13,46 @@ import PaginationBar from '../alerts/components/PaginationBar';
 import EmptyState from '../alerts/components/EmptyState';
 import './index.css';
 
+const parseTestResultsStateFromSearch = (search: string) => {
+  const query = new URLSearchParams(search);
+  const rawFrom = query.get('from') || '';
+  return {
+    returnSearch: rawFrom.startsWith('?') ? rawFrom : '',
+    workflowId: query.get('workflow_id') || undefined,
+    mediaType: query.get('media_type') || undefined,
+    timeRange: query.get('time_range') || '7d',
+  };
+};
+
+const buildTestResultsSearch = (
+  workflowId: string | undefined,
+  mediaType: string | undefined,
+  timeRange: string,
+  returnSearch: string,
+) => {
+  const params = new URLSearchParams();
+  if (workflowId) params.set('workflow_id', workflowId);
+  if (mediaType) params.set('media_type', mediaType);
+  if (timeRange && timeRange !== '7d') params.set('time_range', timeRange);
+  if (returnSearch) params.set('from', returnSearch);
+  return params.toString() ? `?${params.toString()}` : '';
+};
+
 const WorkflowTestResultsPage: React.FC = () => {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const initialState = useMemo(() => parseTestResultsStateFromSearch(location.search), []);
+  const lastSyncedSearchRef = useRef(location.search);
+
+  const [returnSearch, setReturnSearch] = useState(initialState.returnSearch);
   const [records, setRecords] = useState<Alert[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [workflowId, setWorkflowId] = useState<string | undefined>();
-  const [mediaType, setMediaType] = useState<string | undefined>();
-  const [timeRange, setTimeRange] = useState<string>('7d');
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [workflowId, setWorkflowId] = useState<string | undefined>(initialState.workflowId);
+  const [mediaType, setMediaType] = useState<string | undefined>(initialState.mediaType);
+  const [timeRange, setTimeRange] = useState<string>(initialState.timeRange);
   const [detailVisible, setDetailVisible] = useState(false);
   const [selectedRecordIndex, setSelectedRecordIndex] = useState(0);
 
@@ -29,12 +62,40 @@ const WorkflowTestResultsPage: React.FC = () => {
     total: 0,
   });
 
+  useEffect(() => {
+    if (location.search === lastSyncedSearchRef.current) return;
+    const next = parseTestResultsStateFromSearch(location.search);
+    const canonical = buildTestResultsSearch(
+      next.workflowId,
+      next.mediaType,
+      next.timeRange,
+      next.returnSearch,
+    );
+    lastSyncedSearchRef.current = canonical;
+    setReturnSearch(next.returnSearch);
+    setWorkflowId(next.workflowId);
+    setMediaType(next.mediaType);
+    setTimeRange(next.timeRange);
+    setPagination((prev) => ({ ...prev, page: 1 }));
+    if (canonical !== location.search) {
+      navigate(`${location.pathname}${canonical}`, { replace: true });
+    }
+  }, [location.pathname, location.search, navigate]);
+
+  useEffect(() => {
+    const nextSearch = buildTestResultsSearch(workflowId, mediaType, timeRange, returnSearch);
+    if (nextSearch !== lastSyncedSearchRef.current) {
+      lastSyncedSearchRef.current = nextSearch;
+      navigate(`${location.pathname}${nextSearch}`, { replace: true });
+    }
+  }, [workflowId, mediaType, timeRange, returnSearch, location.pathname, navigate]);
+
   const formatLocalDateTime = (date: Date) => {
     const pad = (n: number) => String(n).padStart(2, '0');
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   };
 
-  const buildTimeRangeParams = () => {
+  const buildTimeRangeParams = useCallback(() => {
     if (!timeRange || timeRange === 'all') {
       return {};
     }
@@ -52,7 +113,7 @@ const WorkflowTestResultsPage: React.FC = () => {
       start_time: formatLocalDateTime(startTime),
       end_time: formatLocalDateTime(now),
     };
-  };
+  }, [timeRange]);
 
   const loadBaseData = useCallback(async () => {
     try {
@@ -67,8 +128,11 @@ const WorkflowTestResultsPage: React.FC = () => {
     }
   }, []);
 
-  const loadRecords = useCallback(async () => {
-    setLoading(true);
+  const loadRecords = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) {
+      setRefreshing(true);
+    }
     try {
       const params: any = {
         page: pagination.page,
@@ -99,12 +163,17 @@ const WorkflowTestResultsPage: React.FC = () => {
         per_page: response.pagination?.per_page || 20,
       }));
     } catch (error: any) {
-      message.error(tr("加载测试结果失败: ") + error.message);
-      setRecords([]);
+      if (!silent) {
+        message.error(tr("加载测试结果失败: ") + error.message);
+        setRecords([]);
+      }
     } finally {
       setLoading(false);
+      if (!silent) {
+        setRefreshing(false);
+      }
     }
-  }, [pagination.page, pagination.per_page, workflowId, mediaType, timeRange]);
+  }, [pagination.page, pagination.per_page, workflowId, mediaType, buildTimeRangeParams]);
 
   useEffect(() => {
     loadBaseData();
@@ -115,11 +184,13 @@ const WorkflowTestResultsPage: React.FC = () => {
   }, [loadRecords]);
 
   useEffect(() => {
-    const timer = setInterval(() => {
-      loadRecords();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        loadRecords({ silent: true });
+      }
     }, 30000);
 
-    return () => clearInterval(timer);
+    return () => window.clearInterval(timer);
   }, [loadRecords]);
 
   const showDetail = (recordId: number) => {
@@ -138,7 +209,16 @@ const WorkflowTestResultsPage: React.FC = () => {
     }
   };
 
+  const hasActiveFilters = Boolean(workflowId || mediaType || timeRange !== '7d');
+  const clearFilters = () => {
+    setWorkflowId(undefined);
+    setMediaType(undefined);
+    setTimeRange('7d');
+    setPagination(prev => ({ ...prev, page: 1 }));
+  };
+
   const selectedRecord = records[selectedRecordIndex];
+  const needsPagination = pagination.total > pagination.per_page;
 
   return (
     <div className="workflow-test-results-page">
@@ -149,12 +229,38 @@ const WorkflowTestResultsPage: React.FC = () => {
         subtitle={tr("测试数据独立存储，不计入告警中心统计")}
         count={pagination.total}
         countLabel={tr("条测试记录")}
+        extra={(
+          <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(`/workflows${returnSearch}`)}>
+            {tr("返回算法编排")}
+          </Button>
+        )}
       />
 
-      <Card className="workflow-test-filter-card">
+      <AppToolbar
+        className="workflow-test-filter-toolbar"
+        actions={(
+          <Space size={8}>
+            {hasActiveFilters ? (
+              <Button variant="text" onClick={clearFilters}>
+                {tr("清空筛选")}
+              </Button>
+            ) : null}
+            <Button
+              icon={<ReloadOutlined />}
+              loading={refreshing}
+              onClick={() => loadRecords()}
+            >
+              {tr("刷新")}
+            </Button>
+          </Space>
+        )}
+      >
         <Space size="middle" wrap>
           <Select
             allowClear
+            showSearch
+            optionFilterProp="label"
+            aria-label={tr("筛选工作流")}
             placeholder={tr("筛选工作流")}
             style={{ width: 220 }}
             value={workflowId}
@@ -167,6 +273,7 @@ const WorkflowTestResultsPage: React.FC = () => {
 
           <Select
             allowClear
+            aria-label={tr("输入类型")}
             placeholder={tr("输入类型")}
             style={{ width: 160 }}
             value={mediaType}
@@ -181,6 +288,7 @@ const WorkflowTestResultsPage: React.FC = () => {
           />
 
           <Select
+            aria-label={tr("时间范围")}
             style={{ width: 160 }}
             value={timeRange}
             onChange={(value) => {
@@ -194,14 +302,10 @@ const WorkflowTestResultsPage: React.FC = () => {
               { label: tr("全部时间"), value: 'all' },
             ]}
           />
-
-          <Button icon={<ReloadOutlined />} loading={loading} onClick={loadRecords}>
-            {tr("刷新")}
-          </Button>
         </Space>
-      </Card>
+      </AppToolbar>
 
-      {records.length > 0 && (
+      {needsPagination && (
         <PaginationBar
           current={pagination.page}
           pageSize={pagination.per_page}
@@ -213,8 +317,12 @@ const WorkflowTestResultsPage: React.FC = () => {
         />
       )}
 
-      {records.length === 0 ? (
-        <EmptyState type="testResults" onRefresh={loadRecords} />
+      {loading && records.length === 0 ? (
+        <div className="workflow-test-loading">
+          <Spin size="large" />
+        </div>
+      ) : records.length === 0 ? (
+        <EmptyState type="testResults" onRefresh={() => loadRecords()} />
       ) : (
         <Row gutter={[16, 16]}>
           {records.map(record => (
@@ -229,7 +337,7 @@ const WorkflowTestResultsPage: React.FC = () => {
         </Row>
       )}
 
-      {records.length > 0 && (
+      {needsPagination && (
         <PaginationBar
           current={pagination.page}
           pageSize={pagination.per_page}

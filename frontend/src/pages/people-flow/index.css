@@ -68,6 +68,35 @@
   transition: background-color 140ms ease, border-color 140ms ease;
 }
 
+.people-flow__console-link {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--flow-line, var(--app-line));
+  border-radius: 10px;
+  background: var(--app-surface-strong, #fff);
+  color: var(--app-text-secondary, #465866);
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    border-color var(--app-motion-fast, 160ms) ease,
+    color var(--app-motion-fast, 160ms) ease,
+    background-color var(--app-motion-fast, 160ms) ease;
+}
+
+.people-flow__console-link:hover {
+  border-color: var(--app-control-hover-line, #b8c0cc);
+  background: var(--app-surface-muted, #f4f7f8);
+  color: var(--app-text, #14202b);
+}
+
+.people-flow__language-switch {
+  min-width: 104px;
+}
+
 .people-flow__title-trigger:hover {
   border-color: var(--flow-line);
   background: #f3f7fd;

@@ -92,6 +92,7 @@ const LatestAlertTicker: React.FC<LatestAlertTickerProps> = ({
     <a
       className="latest-alert-ticker"
       href={viewAllPath}
+      onClick={(event) => event.stopPropagation()}
       aria-label={trf("查看最新告警：__VAR0__", [accessibleLabel])}
       title={activeAlert.alert_message || accessibleLabel}
     >

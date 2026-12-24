@@ -1,5 +1,6 @@
 import { getDateLocale, tr, trf } from '@/i18n/tr';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { history, useLocation } from '@umijs/max';
 import { Alert, Card, Form, Input, InputNumber, Progress, Select, Switch, Tabs, Tag, Typography, message, Spin } from 'antd';
 import type { FormInstance } from 'antd';
 import Button from '@/components/common/AppButton';
@@ -24,7 +25,8 @@ import {
   PlusOutlined,
   TeamOutlined,
 } from '@ant-design/icons';
-import { PageHeader } from '@/components/common';
+import { PageHeader, useAppConfirm } from '@/components/common';
+import { LOGIN_PATH } from '@/utils/auth';
 import { copyToClipboard } from '@/utils/clipboard';
 import {
   getSourceRotationConfig,
@@ -241,7 +243,26 @@ ${JSON.stringify(mediaContracts, null, 2)}
 10. 请给出可直接运行的实现、依赖安装命令、环境变量示例、数据库建表/迁移，以及测试正常事件、重复事件、测试事件、过期时间戳、重复 nonce、请求体被修改、事件类型头被修改、测试标记头被修改、重复字段不一致和签名失败的自动化测试。`;
 };
 
+function normalizeComparableValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(normalizeComparableValue);
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entryValue]) => entryValue !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, entryValue]) => [key, normalizeComparableValue(entryValue)]);
+    return Object.fromEntries(entries);
+  }
+  return value;
+}
+
+function stableSerialize(value: unknown): string {
+  return JSON.stringify(normalizeComparableValue(value));
+}
+
 const SystemSettingsPage: React.FC = () => {
+  const confirmAction = useAppConfirm();
   const [vlForm] = Form.useForm();
   const [rotationForm] = Form.useForm();
   const [videoDecodeForm] = Form.useForm<VideoDecodeFormValues>();
@@ -256,11 +277,51 @@ const SystemSettingsPage: React.FC = () => {
   const flowDisplayEnabled = Form.useWatch('enabled', flowDisplayForm);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const savedUnifiedSnapshotRef = useRef<string | null>(null);
+  const navConfirmOpenRef = useRef(false);
   const [testingWebhook, setTestingWebhook] = useState(false);
   const [testingMq, setTestingMq] = useState(false);
   const [testingObjectStorage, setTestingObjectStorage] = useState(false);
   const [retryingDeliveries, setRetryingDeliveries] = useState(false);
-  const [activeTabKey, setActiveTabKey] = useState('inference');
+  const location = useLocation();
+  const VALID_TAB_KEYS = useMemo(
+    () => new Set([
+      'license', 'apiKeys', 'inference', 'videoDecode', 'rotation',
+      'faceRecognition', 'vl', 'recording', 'publicMedia', 'flowDisplay',
+      'messageQueue', 'ops',
+    ]),
+    [],
+  );
+  const lastSyncedTabSearchRef = useRef(location.search);
+  const [activeTabKey, setActiveTabKey] = useState(() => {
+    const requested = new URLSearchParams(location.search).get('tab') || '';
+    return VALID_TAB_KEYS.has(requested) ? requested : 'inference';
+  });
+
+  useEffect(() => {
+    if (location.search === lastSyncedTabSearchRef.current) return;
+    const requested = new URLSearchParams(location.search).get('tab') || '';
+    const nextTab = VALID_TAB_KEYS.has(requested) ? requested : 'inference';
+    const params = new URLSearchParams(location.search);
+    params.set('tab', nextTab);
+    const canonical = `?${params.toString()}`;
+    lastSyncedTabSearchRef.current = canonical;
+    setActiveTabKey(nextTab);
+    if (canonical !== location.search) {
+      history.replace(`${location.pathname}${canonical}`);
+    }
+  }, [location.pathname, location.search, VALID_TAB_KEYS]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(lastSyncedTabSearchRef.current);
+    params.set('tab', activeTabKey);
+    const nextSearch = `?${params.toString()}`;
+    if (nextSearch !== lastSyncedTabSearchRef.current) {
+      lastSyncedTabSearchRef.current = nextSearch;
+      history.replace(`${location.pathname}${nextSearch}`);
+    }
+  }, [activeTabKey, location.pathname]);
   const [eligibleSourceCount, setEligibleSourceCount] = useState(0);
   const [configuredCandidateCount, setConfiguredCandidateCount] = useState(0);
   const [rotationFallbackRuntime, setRotationFallbackRuntime] = useState<SourceRotationRuntimeStatus | null>(null);
@@ -334,6 +395,35 @@ const SystemSettingsPage: React.FC = () => {
     mediaDeliveryMode,
   }), [httpCustomHeaders, httpEndpointUrl, mediaDeliveryMode, systemInfo?.node_id]);
 
+  const captureUnifiedSnapshot = useCallback(() => stableSerialize({
+    inference: inferenceForm.getFieldsValue(true),
+    faceRecognition: faceForm.getFieldsValue(true),
+    videoDecode: videoDecodeForm.getFieldsValue(true),
+    recording: recordingForm.getFieldsValue(true),
+    publicMedia: publicMediaForm.getFieldsValue(true),
+    messageQueue: messageQueueForm.getFieldsValue(true),
+    ops: opsForm.getFieldsValue(true),
+    rotation: rotationForm.getFieldsValue(true),
+    vl: vlForm.getFieldsValue(true),
+  }), [
+    inferenceForm,
+    faceForm,
+    videoDecodeForm,
+    recordingForm,
+    publicMediaForm,
+    messageQueueForm,
+    opsForm,
+    rotationForm,
+    vlForm,
+  ]);
+
+  const recomputeUnifiedDirty = useCallback(() => {
+    queueMicrotask(() => {
+      if (savedUnifiedSnapshotRef.current === null) return;
+      setHasUnsavedChanges(captureUnifiedSnapshot() !== savedUnifiedSnapshotRef.current);
+    });
+  }, [captureUnifiedSnapshot]);
+
   const loadConfig = async () => {
     setLoading(true);
     try {
@@ -398,6 +488,8 @@ const SystemSettingsPage: React.FC = () => {
       setSystemInfo(systemInfoResponse);
       flowDisplayForm.setFieldsValue(flowDisplayResponse);
       setSavedFlowDisplayEnabled(flowDisplayResponse.enabled);
+      savedUnifiedSnapshotRef.current = captureUnifiedSnapshot();
+      setHasUnsavedChanges(false);
     } catch (error: any) {
       message.error(trf("加载系统配置失败: __VAR0__", [error.message]));
     } finally {
@@ -412,6 +504,7 @@ const SystemSettingsPage: React.FC = () => {
   useEffect(() => {
     let active = true;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       getInferenceResourceConfig()
         .then((response) => {
           if (active) setInferenceResource(response);
@@ -423,6 +516,81 @@ const SystemSettingsPage: React.FC = () => {
       window.clearInterval(timer);
     };
   }, []);
+
+  const flowDisplayDirty =
+    typeof flowDisplayEnabled === 'boolean'
+    && savedFlowDisplayEnabled !== null
+    && flowDisplayEnabled !== savedFlowDisplayEnabled;
+  const isAnySettingsDirty = hasUnsavedChanges || flowDisplayDirty;
+
+  useEffect(() => {
+    if (!isAnySettingsDirty) return undefined;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isAnySettingsDirty]);
+
+  useEffect(() => {
+    if (!isAnySettingsDirty) return undefined;
+    let disposed = false;
+    let unblock: (() => void) | null = null;
+    let unlistenRetry: (() => void) | null = null;
+
+    const registerBlocker = () => {
+      if (disposed || unblock) return;
+      unblock = (history as any).block((tx: { location: { pathname: string }; retry: () => void }) => {
+        if (tx.location.pathname === LOGIN_PATH || !localStorage.getItem('token')) {
+          unblock?.();
+          unblock = null;
+          tx.retry();
+          return;
+        }
+        if (tx.location.pathname === location.pathname) {
+          unblock?.();
+          unblock = null;
+          unlistenRetry?.();
+          unlistenRetry = (history as any).listen(() => {
+            unlistenRetry?.();
+            unlistenRetry = null;
+            registerBlocker();
+          });
+          tx.retry();
+          return;
+        }
+        if (navConfirmOpenRef.current) return;
+        navConfirmOpenRef.current = true;
+        confirmAction({
+          tone: 'warning',
+          title: tr("放弃未保存的配置？"),
+          description: tr("当前页面存在未保存的系统设置修改，离开后将丢失这些改动。"),
+          confirmText: tr("放弃并离开"),
+          cancelText: tr("留在此页"),
+          onConfirm: () => {
+            navConfirmOpenRef.current = false;
+            unblock?.();
+            unblock = null;
+            tx.retry();
+          },
+        });
+        // Allow reopening if user cancels the confirm dialog
+        window.setTimeout(() => {
+          navConfirmOpenRef.current = false;
+        }, 300);
+      });
+    };
+
+    registerBlocker();
+    return () => {
+      disposed = true;
+      unlistenRetry?.();
+      unlistenRetry = null;
+      unblock?.();
+      unblock = null;
+    };
+  }, [isAnySettingsDirty, location.pathname, confirmAction]);
 
   const handleSave = async () => {
     if (activeTabKey === 'flowDisplay') {
@@ -492,6 +660,7 @@ const SystemSettingsPage: React.FC = () => {
       ]);
       setInferenceResource(inferenceResponse);
       setFaceRecognition(faceResponse);
+      setHasUnsavedChanges(false);
       message.success(tr("系统配置已保存"));
       await loadConfig();
     } catch (error: any) {
@@ -571,6 +740,53 @@ const SystemSettingsPage: React.FC = () => {
     }
   };
 
+  const settingsGroups = [
+    {
+      key: 'platform',
+      title: tr("平台与授权"),
+      items: [
+        { key: 'license', label: tr("许可证"), icon: <SafetyCertificateOutlined />, instant: true },
+        { key: 'apiKeys', label: 'API Key', icon: <KeyOutlined />, instant: true },
+      ],
+    },
+    {
+      key: 'inference',
+      title: tr("推理与分析"),
+      items: [
+        { key: 'inference', label: tr("推理资源保护"), icon: <ThunderboltOutlined /> },
+        { key: 'videoDecode', label: tr("视频解码"), icon: <VideoCameraOutlined /> },
+        { key: 'rotation', label: tr("视频轮转"), icon: <SyncOutlined /> },
+        { key: 'faceRecognition', label: tr("人脸识别"), icon: <TeamOutlined /> },
+        { key: 'vl', label: tr("VL 核验"), icon: <SafetyCertificateOutlined /> },
+      ],
+    },
+    {
+      key: 'storage',
+      title: tr("存储与展示"),
+      items: [
+        { key: 'recording', label: tr("录像与存储"), icon: <HddOutlined /> },
+        { key: 'publicMedia', label: tr("告警媒体"), icon: <GlobalOutlined /> },
+        { key: 'flowDisplay', label: tr("HDMI 客流大屏"), icon: <DesktopOutlined /> },
+      ],
+    },
+    {
+      key: 'notifications',
+      title: tr("消息与通知"),
+      items: [
+        { key: 'messageQueue', label: tr("消息投递"), icon: <SendOutlined /> },
+        { key: 'ops', label: tr("钉钉通知"), icon: <NotificationOutlined /> },
+      ],
+    },
+  ];
+
+  const isInstantSaveTab = ['apiKeys', 'license'].includes(activeTabKey);
+  const showUnsavedBadge = !isInstantSaveTab && (activeTabKey === 'flowDisplay' ? flowDisplayDirty : hasUnsavedChanges);
+  const saveScopeHint = isInstantSaveTab
+    ? tr("本页操作即时生效")
+    : activeTabKey === 'flowDisplay'
+      ? tr("独立保存大屏开关")
+      : tr("统一保存当前系统配置");
+
   return (
     <div className="system-settings-page">
       <PageHeader
@@ -578,19 +794,27 @@ const SystemSettingsPage: React.FC = () => {
         eyebrow="SYSTEM CONTROL"
         title={tr("系统设置")}
         subtitle={tr("统一管理推理资源、人脸识别、录像存储、运维通知、视频轮转、API Key、VL 核验与消息投递配置。")}
-        extra={!['apiKeys', 'license'].includes(activeTabKey) ? (
-          <Button
-            type="primary"
-            icon={<SaveOutlined />}
-            loading={saving}
-            disabled={activeTabKey === 'flowDisplay' && (
-              savedFlowDisplayEnabled === null || flowDisplayEnabled === savedFlowDisplayEnabled
-            )}
-            onClick={handleSave}
-          >
-            {tr("保存配置")}
-          </Button>
-        ) : undefined}
+        extra={(
+          <div className="system-settings-save-bar">
+            {showUnsavedBadge ? (
+              <span className="system-settings-unsaved-badge" role="status">
+                {tr("有未保存修改")}
+              </span>
+            ) : null}
+            <span className="system-settings-save-hint">{saveScopeHint}</span>
+            {!isInstantSaveTab ? (
+              <Button
+                variant="solid"
+                icon={<SaveOutlined />}
+                loading={saving}
+                disabled={activeTabKey === 'flowDisplay' && !flowDisplayDirty}
+                onClick={handleSave}
+              >
+                {tr("保存配置")}
+              </Button>
+            ) : null}
+          </div>
+        )}
       />
 
       {loading ? (
@@ -625,11 +849,40 @@ const SystemSettingsPage: React.FC = () => {
             </dl>
           </section>
 
-          <Tabs
-            className="system-settings-tabs"
-            activeKey={activeTabKey}
-            onChange={setActiveTabKey}
-            items={[
+          <div className="settings-workspace">
+            <aside className="settings-workspace__nav" aria-label={tr("系统设置分类")}>
+              {settingsGroups.map((group) => (
+                <div key={group.key} className="settings-nav-group">
+                  <div className="settings-nav-group__title">{group.title}</div>
+                  <div className="settings-nav-group__items" role="tablist" aria-orientation="vertical">
+                    {group.items.map((item) => {
+                      const isActive = activeTabKey === item.key;
+                      return (
+                        <button
+                          key={item.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={isActive}
+                          className={`settings-nav-item ${isActive ? 'is-active' : ''}`}
+                          onClick={() => setActiveTabKey(item.key)}
+                        >
+                          <span className="settings-nav-item__icon" aria-hidden="true">{item.icon}</span>
+                          <span className="settings-nav-item__label">{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </aside>
+
+            <div className="settings-workspace__content">
+              <Tabs
+                className="system-settings-tabs"
+                activeKey={activeTabKey}
+                onChange={setActiveTabKey}
+                renderTabBar={() => <></>}
+                items={[
             {
               key: 'license',
               label: (<span><SafetyCertificateOutlined /> {tr("许可证")}</span>),
@@ -722,7 +975,7 @@ const SystemSettingsPage: React.FC = () => {
                     description={tr("共享服务、RKNN 共享或 GPU 调度参数变化时会安全重建共享模型进程。开启 RKNN 共享后，RK3588 上的 RKNN 模型统一由单进程调度；ONNX 和直连 YOLO 仍按本地模型副本计算。")}
                   />
 
-                  <Form form={inferenceForm} layout="vertical">
+                  <Form form={inferenceForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
                     <InferenceSectionTitle icon={<ThunderboltOutlined />} title={tr("多 GPU 动态调度")} description={tr("加载共享模型前按预计显存选择物理 GPU，并为冷启动预留容量")} />
                     <div className="system-settings-form-grid">
                       <Form.Item label={tr("启用 GPU 调度")} name="gpu_scheduling_enabled" valuePropName="checked" extra={tr("仅在 x86 Linux 且至少有两张可见 NVIDIA GPU 时生效；开启后会同时启用共享推理。")}>
@@ -901,7 +1154,7 @@ const SystemSettingsPage: React.FC = () => {
                     description={tr("保留期对新事件立即生效；默认后端和商用门禁对下一次加载的人脸模型实例生效。各工作流仍可显式覆盖默认后端。")}
                   />
 
-                  <Form form={faceForm} layout="vertical">
+                  <Form form={faceForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
                     <div className="system-settings-form-grid">
                       <Form.Item
                         label={tr("全局默认推理后端")}
@@ -972,7 +1225,7 @@ const SystemSettingsPage: React.FC = () => {
                       : tr("解码后的画面按分析帧率送入编排。")}
                   />
 
-                  <Form form={videoDecodeForm} layout="vertical">
+                  <Form form={videoDecodeForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
                     <Form.Item
                       label={tr("仅解码关键帧")}
                       name="decode_keyframes_only"
@@ -1077,7 +1330,7 @@ const SystemSettingsPage: React.FC = () => {
                     description={tr("配置保存后 worker 会自动重建相关缓冲区。媒体目录超过上限时按最老文件优先覆盖；磁盘低于安全水位时会提前回收。")}
                   />
 
-                  <Form form={recordingForm} layout="vertical">
+                  <Form form={recordingForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
                     <div className="system-settings-form-grid">
                       <Form.Item
                         label={tr("启用告警录像")}
@@ -1232,7 +1485,7 @@ const SystemSettingsPage: React.FC = () => {
                     description={tr("URL 模式保持当前行为：录像走 Nginx 公开目录 /api/video/，告警导出 ZIP 走 /media/exports/，不再经过 API 进程，避免大文件 502。消息内嵌模式发送 Base64 标注图；对象存储模式先发文字告警，上传成功后再发送媒体就绪消息。")}
                   />
 
-                  <Form form={publicMediaForm} layout="vertical">
+                  <Form form={publicMediaForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
                     <div className="system-settings-form-grid">
                       <Form.Item label={tr("媒体交付模式")} name="delivery_mode" rules={[{ required: true, message: tr("请选择媒体交付模式") }]}>
                         <Select options={[
@@ -1363,7 +1616,7 @@ const SystemSettingsPage: React.FC = () => {
                     description={tr("系统每次只使用一个通道。MQTT 为默认通道，RabbitMQ 用于兼容现有消费端，HTTP 用于直接调用接收端 API。所有通道均复用持久化异步投递与失败重试。")}
                   />
 
-                  <Form form={messageQueueForm} layout="vertical">
+                  <Form form={messageQueueForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
                     <div className="system-settings-form-grid">
                       <Form.Item label={tr("启用消息投递")} name="enabled" valuePropName="checked" extra={tr("关闭后不再连接或投递。")}>
                         <Switch />
@@ -1579,7 +1832,7 @@ const SystemSettingsPage: React.FC = () => {
                     description={tr("支持磁盘水位变化、媒体清理失败和滑动时间窗内告警量异常。相同事件按冷却时间去重，避免通知风暴。")}
                   />
 
-                  <Form form={opsForm} layout="vertical">
+                  <Form form={opsForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
                     <div className="system-settings-form-grid">
                       <Form.Item label={tr("启用钉钉通知")} name="enabled" valuePropName="checked">
                         <Switch />
@@ -1663,7 +1916,7 @@ const SystemSettingsPage: React.FC = () => {
                     description={tr("只有已启用且绑定活动工作流的视频源参与。批次时长从首帧和工作流就绪后开始计算。")}
                   />
 
-                  <Form form={rotationForm} layout="vertical">
+                  <Form form={rotationForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
                     <Form.Item
                       label={tr("启用轮转检测")}
                       name="enabled"
@@ -1740,7 +1993,7 @@ const SystemSettingsPage: React.FC = () => {
                     message={tr("用于告警输出节点的 VL 二次核验能力。")}
                   />
 
-                  <Form form={vlForm} layout="vertical">
+                  <Form form={vlForm} layout="vertical" onValuesChange={recomputeUnifiedDirty}>
                     <Form.Item
                       label={tr("启用全局 VL 服务")}
                       name="enabled"
@@ -1783,6 +2036,8 @@ const SystemSettingsPage: React.FC = () => {
             },
             ]}
           />
+            </div>
+          </div>
         </>
       )}
     </div>

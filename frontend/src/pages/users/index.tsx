@@ -5,7 +5,7 @@ import { Form, Input, message, Select, Space, Switch, Table } from 'antd';
 import Button from '@/components/common/AppButton';
 import { useEffect, useState } from 'react';
 import { getUsers, createUser, updateUser, deleteUser } from '@/services/api';
-import { AppModal, PageHeader, useAppConfirm } from '@/components/common';
+import { AppEmptyState, AppModal, PageHeader, StatusBadge, useAppConfirm } from '@/components/common';
 import './index.css';
 
 interface User {
@@ -111,7 +111,11 @@ export default function Users() {
       title: tr("状态"),
       dataIndex: 'enabled',
       render: (enabled: boolean) => (
-        <Switch checked={enabled} disabled size="small" />
+        <StatusBadge
+          status={enabled ? 'ENABLED' : 'DISABLED'}
+          size="small"
+          text={enabled ? tr("已启用") : tr("已禁用")}
+        />
       ),
     },
     {
@@ -155,10 +159,9 @@ export default function Users() {
         countLabel={tr("位用户")}
         extra={(
           <Button
-            type="primary"
+            variant="solid"
             icon={<PlusOutlined />}
             onClick={handleAdd}
-            className="app-primary-button create-btn"
           >
             {tr("新增用户")}
           </Button>
@@ -170,6 +173,16 @@ export default function Users() {
         dataSource={users}
         rowKey="id"
         loading={loading}
+        scroll={{ x: 680 }}
+        locale={{
+          emptyText: (
+            <AppEmptyState
+              compact
+              title={tr("暂无用户")}
+              description={tr("点击「新增用户」创建系统登录账号。")}
+            />
+          ),
+        }}
       />
 
       <AppModal
@@ -180,10 +193,30 @@ export default function Users() {
           setModalVisible(false);
           form.resetFields();
         }}
-        footer={null}
         size="sm"
         closable={!submitting}
         keyboard={!submitting}
+        footer={[
+          <Button
+            key="cancel"
+            disabled={submitting}
+            onClick={() => {
+              setModalVisible(false);
+              form.resetFields();
+            }}
+          >
+            {tr("取消")}
+          </Button>,
+          <Button
+            key="submit"
+            variant="solid"
+            loading={submitting}
+            disabled={submitting}
+            onClick={() => form.submit()}
+          >
+            {editingUser ? tr("保存用户") : tr("创建用户")}
+          </Button>,
+        ]}
       >
         <Form form={form} onFinish={handleSubmit} layout="vertical">
           <Form.Item
@@ -223,27 +256,6 @@ export default function Users() {
               <Switch />
             </Form.Item>
           )}
-          <Form.Item className="app-form-actions">
-            <Space>
-              <Button
-                disabled={submitting}
-                onClick={() => {
-                  setModalVisible(false);
-                  form.resetFields();
-                }}
-              >
-                {tr("取消")}
-              </Button>
-              <Button
-                type="primary"
-                htmlType="submit"
-                loading={submitting}
-                disabled={submitting}
-              >
-                {editingUser ? tr("保存用户") : tr("创建用户")}
-              </Button>
-            </Space>
-          </Form.Item>
         </Form>
       </AppModal>
     </div>

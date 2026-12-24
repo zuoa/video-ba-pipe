@@ -1,6 +1,6 @@
 .source-table-wrapper {
   background: var(--app-surface-strong);
-  border-radius: 16px;
+  border-radius: var(--app-radius-m);
   box-shadow: var(--app-shadow-sm);
   border: 1px solid var(--app-line-soft);
   overflow: hidden;
@@ -14,239 +14,106 @@
   background: var(--app-surface-muted);
   color: var(--app-text-muted);
   font-weight: 600;
-  font-size: 12px;
+  font-size: 11px;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
-  padding: 16px;
+  letter-spacing: 0.06em;
+  padding: 13px 16px;
   border-bottom: 1px solid var(--app-line-soft);
 }
 
 .source-table .ant-table-tbody > tr > td {
-  padding: 16px;
+  padding: 14px 16px;
   border-bottom: 1px solid var(--app-line-soft);
+  transition: background-color var(--app-motion-fast) ease;
 }
 
 .source-table .ant-table-tbody > tr:hover > td {
   background: #f7faf9;
 }
 
-.source-table .ant-table-tbody > tr > td {
-  transition: background-color 0.2s;
-}
-
-/* ID Badge */
-.id-badge {
+.source-table .id-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  min-width: 30px;
+  height: 28px;
+  padding: 0 7px;
   background: var(--app-surface-muted);
-  border: 1px solid var(--app-line);
-  border-radius: 8px;
-  font-size: 13px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: 7px;
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
   font-weight: 600;
   color: var(--app-text-secondary);
 }
 
-/* Name Cell */
-.name-cell {
+.source-table .name-cell {
   display: flex;
   align-items: center;
   gap: 12px;
+  min-width: 0;
 }
 
-.name-icon {
-  width: 40px;
-  height: 40px;
+.source-table .name-icon {
+  width: 36px;
+  height: 36px;
   background: var(--app-night);
   border: 1px solid rgba(98, 212, 187, 0.14);
   border-radius: 10px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #fff;
-  font-size: 16px;
-  box-shadow: none;
+  color: var(--app-signal-bright);
+  font-size: 15px;
   flex-shrink: 0;
 }
 
-.name-content {
+.source-table .name-content {
   flex: 1;
   min-width: 0;
 }
 
-.name-text {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--app-text);
-  margin-bottom: 2px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.name-code {
-  font-size: 12px;
-  color: var(--app-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Source Info Cell */
-.source-info-cell {
+.source-table .name-text-row {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.source-info-content {
-  flex: 1;
+  margin-bottom: 3px;
   min-width: 0;
 }
 
-.source-name {
-  font-size: 13px;
-  font-weight: 500;
+.source-table .name-text {
+  font-size: 14px;
+  font-weight: 600;
   color: var(--app-text);
-  margin-bottom: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.source-code {
+.source-table .source-type-tag {
+  flex: 0 0 auto;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.source-table .name-code {
+  font-family: var(--app-font-mono);
   font-size: 12px;
   color: var(--app-text-muted);
-  display: flex;
-  align-items: center;
-  gap: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.code-icon {
-  font-size: 10px;
-}
-
-.source-preview-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-/* 实时预览按钮：带 LIVE 红点 + 脉冲，hover 高亮 */
-.source-table .live-preview-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: #16a34a;
-  border: 1px solid rgba(22, 163, 74, 0.3);
-  border-radius: 6px;
-  padding: 2px 10px;
-  transition: all 0.25s ease;
-  position: relative;
-}
-
-.source-table .live-preview-btn:hover:not(:disabled) {
-  color: #fff;
-  background: linear-gradient(135deg, #16a34a 0%, #0f9b53 100%);
-  border-color: transparent;
-  box-shadow: 0 3px 10px rgba(22, 163, 74, 0.3);
-}
-
-.source-table .live-preview-btn:disabled {
-  color: #bfbfbf;
-  border-color: #f0f0f0;
-  cursor: not-allowed;
-}
-
-.source-table .live-preview-btn .live-label {
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1;
-}
-
-.source-table .live-preview-btn .live-dot {
+.source-table .live-preview-btn .live-signal-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #ff4d4f;
-  box-shadow: 0 0 0 0 rgba(255, 77, 79, 0.6);
-  animation: live-pulse 1.6s infinite;
+  background: var(--app-signal);
+  box-shadow: 0 0 0 2px rgba(70, 191, 167, 0.22);
 }
 
-@keyframes live-pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(255, 77, 79, 0.6);
-  }
-  70% {
-    box-shadow: 0 0 0 6px rgba(255, 77, 79, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(255, 77, 79, 0);
-  }
-}
-
-/* 最新检测帧按钮：次级色 */
-.source-table .detection-frame-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--app-text-secondary);
-  border: 1px solid var(--app-line-soft);
-  border-radius: 6px;
-  padding: 2px 10px;
-  transition: all 0.25s ease;
-}
-
-.source-table .detection-frame-btn:hover {
-  color: var(--app-text);
-  border-color: var(--app-line);
-  background: var(--app-surface-muted);
-}
-
-/* Pagination */
 .source-table .ant-pagination {
-  margin: 24px;
-}
-
-.source-table .ant-pagination-item {
-  border-radius: 6px;
-  border-color: #f0f0f0;
-  transition: all 0.3s;
-}
-
-.source-table .ant-pagination-item:hover {
-  border-color: var(--app-accent);
-  color: var(--app-accent);
-}
-
-.source-table .ant-pagination-item-active {
-  background: var(--app-accent);
-  border-color: var(--app-accent);
-}
-
-.source-table .ant-pagination-item-active a {
-  color: #ffffff;
-}
-
-.source-table .ant-pagination-prev,
-.source-table .ant-pagination-next {
-  border-radius: 6px;
-  transition: all 0.3s;
-}
-
-.source-table .ant-pagination-prev:hover,
-.source-table .ant-pagination-next:hover {
-  border-color: var(--app-accent);
-}
-
-/* Loading State */
-.source-table .ant-spin-dot-item {
-  background-color: var(--app-signal);
+  margin: 16px 20px;
 }

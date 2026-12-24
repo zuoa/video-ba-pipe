@@ -451,7 +451,7 @@ const TestPanel: React.FC<TestPanelProps> = ({ workflow, nodes = [], edges = [],
                   <Button
                     type="default"
                     size="small"
-                    onClick={() => navigate('/workflow-test-results')}
+                    onClick={() => navigate(workflow?.id ? `/workflow-test-results?workflow_id=${workflow.id}` : '/workflow-test-results')}
                     style={{ marginLeft: 'auto' }}
                   >
                     {tr("查看测试结果中心")}
@@ -555,8 +555,8 @@ const TestPanel: React.FC<TestPanelProps> = ({ workflow, nodes = [], edges = [],
                       ) : null}
                       <Button
                         type="link"
-                        onClick={() => navigate('/workflow-test-results')}
-                        style={{ color: '#ff4d4f' }}
+                        onClick={() => navigate(workflow?.id ? `/workflow-test-results?workflow_id=${workflow.id}` : '/workflow-test-results')}
+                        style={{ color: 'var(--app-danger)' }}
                       >
                         {tr("查看测试结果中心")}
                       </Button>

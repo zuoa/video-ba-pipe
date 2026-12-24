@@ -1,6 +1,6 @@
 import { tr, trf } from '@/i18n/tr';
-import React, { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'umi';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useLocation, useParams, useNavigate } from 'umi';
 import { Space, message, Spin, Tag, Tooltip } from 'antd';
 import Button from '@/components/common/AppButton';
 import AppEmptyState from '@/components/common/AppEmptyState';
@@ -1047,8 +1047,14 @@ export default function WorkflowEditorPage() {
     }
   };
 
+  const location = useLocation();
+  const returnSearch = useMemo(() => {
+    const raw = new URLSearchParams(location.search).get('from') || '';
+    return raw.startsWith('?') ? raw : '';
+  }, [location.search]);
+
   const handleBack = () => {
-    navigate('/workflows');
+    navigate(`/workflows${returnSearch}`);
   };
 
   if (loading) {

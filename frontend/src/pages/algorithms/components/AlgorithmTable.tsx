@@ -14,6 +14,7 @@ import {
 } from '@ant-design/icons';
 import type { ColumnsType } from 'antd/es/table';
 import type { ReIdModelBundle } from '@/services/api';
+import { AppEmptyState } from '@/components/common';
 import AppButton from '@/components/common/AppButton';
 import './AlgorithmTable.css';
 
@@ -129,6 +130,9 @@ export interface AlgorithmTableProps {
   algorithms: Algorithm[];
   reidBundles?: ReIdModelBundle[];
   loading: boolean;
+  hasActiveFilters?: boolean;
+  onClearFilters?: () => void;
+  onOpenWizard?: () => void;
   onEdit: (algorithm: Algorithm) => void;
   onDelete: (id: number) => void;
   onTest: (algorithm: Algorithm) => void;
@@ -138,6 +142,9 @@ const AlgorithmTable: React.FC<AlgorithmTableProps> = ({
   algorithms,
   reidBundles = [],
   loading,
+  hasActiveFilters = false,
+  onClearFilters,
+  onOpenWizard,
   onEdit,
   onDelete,
   onTest,
@@ -291,15 +298,35 @@ const AlgorithmTable: React.FC<AlgorithmTableProps> = ({
         columns={columns}
         rowKey="id"
         loading={loading}
-        pagination={{
+        pagination={algorithms.length > 10 ? {
           pageSize: 10,
           showSizeChanger: true,
           showQuickJumper: true,
           showTotal: (total) => trf("共 __VAR0__ 条", [total]),
           pageSizeOptions: ['10', '20', '50', '100'],
+        } : false}
+        locale={{
+          emptyText: (
+            <AppEmptyState
+              compact
+              title={hasActiveFilters ? tr("没有符合条件的算法") : tr("暂无算法")}
+              description={
+                hasActiveFilters
+                  ? tr("请调整搜索关键词或算法类型筛选条件。")
+                  : tr("通过配置向导创建脚本、组合检测、VL 或 OCR 算法。")
+              }
+              action={
+                hasActiveFilters && onClearFilters ? (
+                  <AppButton onClick={onClearFilters}>{tr("清空筛选")}</AppButton>
+                ) : onOpenWizard ? (
+                  <AppButton variant="solid" onClick={onOpenWizard}>{tr("配置向导")}</AppButton>
+                ) : undefined
+              }
+            />
+          ),
         }}
         className="algorithm-table"
-        scroll={{ x: 1200 }}
+        scroll={{ x: 860 }}
       />
     </div>
   );

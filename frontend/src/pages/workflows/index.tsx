@@ -2,12 +2,13 @@ import { tr, trf } from '@/i18n/tr';
 import { lazy, Suspense, useState, useEffect, useCallback } from 'react';
 import { message, Space, Spin } from 'antd';
 import { useModel } from '@umijs/max';
-import { useNavigate } from 'umi';
+import { useLocation, useNavigate } from 'umi';
 import Button from '@/components/common/AppButton';
 import {
   PlusOutlined,
   ApartmentOutlined,
   ImportOutlined,
+  ExperimentOutlined,
 } from '@ant-design/icons';
 import {
   getWorkflows,
@@ -42,6 +43,7 @@ const TemplateTransferModal = lazy(() => import('./components/TemplateTransferMo
 
 export default function Workflows() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { initialState } = useModel('@@initialState');
   const isAdmin = initialState?.currentUser?.role === 'admin';
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
@@ -307,22 +309,29 @@ export default function Workflows() {
         count={workflows.length}
         countLabel={tr("个算法编排")}
         extra={(
-          <Space wrap>
+          <Space size={10} wrap>
+            <Button
+              icon={<ExperimentOutlined />}
+              onClick={() => navigate(
+                location.search
+                  ? `/workflow-test-results?from=${encodeURIComponent(location.search)}`
+                  : '/workflow-test-results',
+              )}
+            >
+              {tr("测试结果")}
+            </Button>
             {isAdmin ? (
               <Button
                 icon={<ImportOutlined />}
                 onClick={() => setTemplateTransfer({ mode: 'import' })}
-                size="large"
               >
                 {tr("导入模板")}
               </Button>
             ) : null}
             <Button
-              type="primary"
+              variant="solid"
               icon={<PlusOutlined />}
               onClick={handleCreate}
-              size="large"
-              className="app-primary-button create-btn"
             >
               {tr("新建算法编排")}
             </Button>

@@ -8,13 +8,13 @@
 .validation-icon {
   width: 36px;
   height: 36px;
-  background: linear-gradient(135deg, #1890ff 0%, #096dd9 100%);
-  border-radius: 8px;
+  background: var(--app-night);
+  border-radius: 9px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #ffffff;
-  font-size: 18px;
+  color: var(--app-signal-bright);
+  font-size: 17px;
 }
 
 /* 验证内容 */
@@ -26,16 +26,15 @@
 }
 
 .validation-item {
-  background: #fafafa;
-  border-radius: 8px;
+  background: var(--app-surface-muted);
+  border-radius: 10px;
   padding: 12px 16px;
-  border: 1px solid #f0f0f0;
-  transition: all 0.3s;
+  border: 1px solid var(--app-line-soft);
+  transition: border-color var(--app-motion-fast) ease;
 }
 
 .validation-item:hover {
-  background: #f5f5f5;
-  border-color: #e8e8e8;
+  border-color: var(--app-line);
 }
 
 .validation-item-header {
@@ -47,42 +46,33 @@
 .validation-label {
   font-size: 14px;
   font-weight: 500;
-  color: #374151;
+  color: var(--app-text);
 }
 
 .validation-status {
   font-size: 18px;
-  transition: transform 0.3s;
 }
 
 .validation-status.passed {
-  color: #52c41a;
-  transform: scale(1.1);
+  color: var(--app-success);
 }
 
 .validation-status.failed {
-  color: #ff4d4f;
-  animation: shake 0.5s;
+  color: var(--app-danger);
 }
 
 .validation-status.optional {
-  color: #8c8c8c;
-}
-
-@keyframes shake {
-  0%, 100% { transform: translateX(0); }
-  25% { transform: translateX(-4px); }
-  75% { transform: translateX(4px); }
+  color: var(--app-text-muted);
 }
 
 .validation-error {
   margin-top: 8px;
   padding: 8px 12px;
-  background: #fff1f0;
-  border-left: 3px solid #ff4d4f;
-  border-radius: 4px;
+  background: var(--app-danger-soft);
+  border-left: 3px solid var(--app-danger);
+  border-radius: 6px;
   font-size: 13px;
-  color: #cf1322;
+  color: var(--app-danger);
 }
 
 /* 编辑器包装器 */

@@ -22,6 +22,7 @@ import {
   UserOutlined,
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
+import LanguageSwitch from '@/components/LanguageSwitch';
 import LicenseBanner from '@/components/LicenseBanner';
 import { getDateLocale, tr, trf } from '@/i18n/tr';
 import {
@@ -557,6 +558,14 @@ export default function PeopleFlowPage() {
           <i />{loading ? tr('正在读取客流…') : result?.error ? tr('更新失败') : live && summary ? tr('实时数据（5 秒刷新）') : live ? tr('今日') : tr('历史数据')}
           <ReloadOutlined className="people-flow__refresh" />
         </button>
+        <Link
+          to="/dashboard"
+          className="people-flow__console-link"
+          aria-label={tr('返回控制台')}
+        >
+          {tr('返回控制台')}
+        </Link>
+        <LanguageSwitch className="people-flow__language-switch" />
         <AccountMenu />
       </header>
 

@@ -24,7 +24,10 @@ import {
   ReadOutlined,
   ScanOutlined,
   IdcardOutlined,
+  ApiOutlined,
+  BulbOutlined,
 } from '@ant-design/icons';
+import type { MenuProps } from 'antd';
 
 const DEFAULT_COMPANY_NAME = '码全科技';
 const FRONTEND_VERSION = process.env.UMI_APP_VERSION || '';
@@ -97,36 +100,64 @@ const Header: React.FC = () => {
     },
   ];
 
-  const menuItems = [
-    ...(user?.role === 'admin' ? [{
-      key: 'face-galleries',
-      icon: <ScanOutlined />,
-      label: <Link to="/face-galleries">{t('nav.faceRecognition')}</Link>,
-    }] : []),
-    ...(user?.role === 'admin' ? [{
-      key: 'models',
-      icon: <FunctionOutlined />,
-      label: <Link to="/models">{t('nav.models')}</Link>,
-    }] : []),
-    ...(user?.role === 'admin' ? [{
-      key: 'reid-models',
-      icon: <IdcardOutlined />,
-      label: <Link to="/reid-models">{t('nav.personReid')}</Link>,
-    }] : []),
-    ...(user?.role === 'admin' ? [{
-      key: 'scripts',
-      icon: <CodeOutlined />,
-      label: <Link to="/scripts">{t('nav.scripts')}</Link>,
-    }] : []),
+  const menuItems: MenuProps['items'] = [
     {
-      key: 'external-apis',
-      icon: <FunctionOutlined />,
-      label: <Link to="/external-apis">{t('nav.externalApis')}</Link>,
+      type: 'group',
+      key: 'group-core',
+      label: t('nav.algorithmGroupCore'),
+      children: [
+        {
+          key: 'algorithms',
+          icon: <ExperimentOutlined />,
+          label: <Link to="/algorithms">{t('nav.algorithms')}</Link>,
+        },
+        {
+          key: 'algorithms-wizard',
+          icon: <BulbOutlined />,
+          label: <Link to="/algorithms/wizard">{t('nav.algorithmWizard')}</Link>,
+        },
+      ],
     },
+    ...(user?.role === 'admin'
+      ? [{
+          type: 'group' as const,
+          key: 'group-assets',
+          label: t('nav.algorithmGroupAssets'),
+          children: [
+            {
+              key: 'models',
+              icon: <FunctionOutlined />,
+              label: <Link to="/models">{t('nav.models')}</Link>,
+            },
+            {
+              key: 'scripts',
+              icon: <CodeOutlined />,
+              label: <Link to="/scripts">{t('nav.scripts')}</Link>,
+            },
+            {
+              key: 'face-galleries',
+              icon: <ScanOutlined />,
+              label: <Link to="/face-galleries">{t('nav.faceRecognition')}</Link>,
+            },
+            {
+              key: 'reid-models',
+              icon: <IdcardOutlined />,
+              label: <Link to="/reid-models">{t('nav.personReid')}</Link>,
+            },
+          ],
+        }]
+      : []),
     {
-      key: 'algorithms',
-      icon: <ExperimentOutlined />,
-      label: <Link to="/algorithms">{t('nav.algorithms')}</Link>,
+      type: 'group',
+      key: 'group-integrations',
+      label: t('nav.algorithmGroupIntegrations'),
+      children: [
+        {
+          key: 'external-apis',
+          icon: <ApiOutlined />,
+          label: <Link to="/external-apis">{t('nav.externalApis')}</Link>,
+        },
+      ],
     },
   ];
 
@@ -134,12 +165,16 @@ const Header: React.FC = () => {
     return location.pathname === path || location.pathname.startsWith(path + '/');
   };
 
-  const isAlgorithmActive = location.pathname === '/models' ||
-    location.pathname === '/face-galleries' ||
-    location.pathname === '/reid-models' ||
-    location.pathname === '/scripts' ||
-    location.pathname === '/external-apis' ||
-    location.pathname === '/algorithms';
+  const isAlgorithmActive =
+    isActive('/models') ||
+    isActive('/face-galleries') ||
+    isActive('/reid-models') ||
+    isActive('/scripts') ||
+    isActive('/external-apis') ||
+    isActive('/algorithms');
+
+  const isWorkflowActive =
+    isActive('/workflows') || isActive('/workflow-test-results');
 
   const frontendVersion = knownVersion(FRONTEND_VERSION);
   const apiVersion = knownVersion(
@@ -211,10 +246,11 @@ const Header: React.FC = () => {
           </Tooltip>
         </Link>
 
-        <nav className="site-nav">
+        <nav className="site-nav" aria-label={t('app.title')}>
           <Link
             to="/dashboard"
             className={`nav-link ${isActive('/dashboard') ? 'active' : ''}`}
+            aria-current={isActive('/dashboard') ? 'page' : undefined}
           >
             <HomeOutlined />
             <span>{t('nav.dashboard')}</span>
@@ -223,6 +259,7 @@ const Header: React.FC = () => {
           <Link
             to="/video-sources"
             className={`nav-link ${isActive('/video-sources') ? 'active' : ''}`}
+            aria-current={isActive('/video-sources') ? 'page' : undefined}
           >
             <VideoCameraOutlined />
             <span>{t('nav.videoSources')}</span>
@@ -243,7 +280,8 @@ const Header: React.FC = () => {
 
           <Link
             to="/workflows"
-            className={`nav-link ${isActive('/workflows') ? 'active' : ''}`}
+            className={`nav-link ${isWorkflowActive ? 'active' : ''}`}
+            aria-current={isWorkflowActive ? 'page' : undefined}
           >
             <ApartmentOutlined />
             <span>{t('nav.workflows')}</span>
@@ -261,6 +299,7 @@ const Header: React.FC = () => {
           <Link
             to="/alerts"
             className={`nav-link ${isActive('/alerts') ? 'active' : ''}`}
+            aria-current={isActive('/alerts') ? 'page' : undefined}
           >
             <BellOutlined />
             <span>{t('nav.alerts')}</span>
@@ -292,20 +331,21 @@ const Header: React.FC = () => {
           </a>
 
           <Dropdown menu={{ items: userMenuItems }} placement="bottomRight">
-            <Link
-              to="#"
-              onClick={(e) => e.preventDefault()}
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-label={t('nav.userMenu')}
               className="site-user"
             >
-              <span className="site-user__avatar">
+              <span className="site-user__avatar" aria-hidden="true">
                 <UserOutlined />
               </span>
               <span className="site-user__meta">
                 <span className="site-user__label">{t('nav.currentUser')}</span>
                 <span className="site-user__name">{user?.username || t('nav.signedOut')}</span>
               </span>
-              <DownOutlined className="site-user__arrow" />
-            </Link>
+              <DownOutlined className="site-user__arrow" aria-hidden="true" />
+            </button>
           </Dropdown>
         </div>
       </div>

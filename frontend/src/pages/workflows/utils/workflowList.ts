@@ -18,6 +18,25 @@ export const defaultRuntimeFilters: RuntimeWorkflowFilters = {
   status: 'all',
 };
 
+export const parseSourceFilter = (raw: string | null): SourceFilter => {
+  if (!raw || raw === 'all') return 'all';
+  if (raw === 'unbound') return 'unbound';
+  if (/^source:\d+$/.test(raw)) return raw as SourceFilter;
+  return 'all';
+};
+
+export const parseOriginFilter = (raw: string | null): TemplateOriginFilter => {
+  if (!raw || raw === 'all') return 'all';
+  if (raw === 'direct') return 'direct';
+  if (/^template:\d+$/.test(raw)) return raw as TemplateOriginFilter;
+  return 'all';
+};
+
+export const parseStatusFilter = (raw: string | null): RuntimeStatusFilter => {
+  if (raw === 'active' || raw === 'inactive') return raw;
+  return 'all';
+};
+
 export const getWorkflowSourceId = (workflow: Workflow): number | null => {
   const sourceNode = workflow.workflow_data?.nodes?.find((node: any) => node.type === 'source');
   const value = workflow.video_source_id ?? sourceNode?.dataId ?? sourceNode?.data?.dataId;

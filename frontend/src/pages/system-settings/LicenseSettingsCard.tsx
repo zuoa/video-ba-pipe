@@ -1,8 +1,8 @@
-import { tr, trf } from '@/i18n/tr';
+import { getDateLocale, tr, trf } from '@/i18n/tr';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Descriptions, Progress, Space, Spin, Tag, Upload, message } from 'antd';
+import { Alert, Descriptions, Progress, Space, Spin, Tag, Upload, message } from 'antd';
 import { SafetyCertificateOutlined, UploadOutlined } from '@ant-design/icons';
-import dayjs from 'dayjs';
+import Button from '@/components/common/AppButton';
 import {
   getLicenseStatus,
   installLicense,
@@ -61,7 +61,7 @@ const LicenseSettingsCard: React.FC = () => {
         type={licensed ? 'success' : 'warning'}
         message={licensed ? tr("付费许可证有效") : tr("永久免费试用版")}
         description={licensed
-          ? trf("有效期至 __VAR0__", [dayjs(status.expires_at).format('YYYY-MM-DD HH:mm:ss')])
+          ? trf("有效期至 __VAR0__", [status.expires_at ? new Date(status.expires_at).toLocaleString(getDateLocale()) : '—'])
           : trf("__VAR0__。系统按固定规则运行最早创建的一路视频源和三个算法。", [status.message])}
       />
 
@@ -77,13 +77,13 @@ const LicenseSettingsCard: React.FC = () => {
       <div className="license-quota-grid">
         <div className="license-quota-item">
           <strong>{tr("视频源")}</strong>
-          <span>{status.usage.video_sources} / {status.limits.video_sources}</span>
-          <Progress percent={quotaPercent(status.usage.video_sources, status.limits.video_sources)} status={status.over_limit.video_sources ? 'exception' : 'normal'} />
+          <span>{status.usage?.video_sources ?? 0} / {status.limits?.video_sources ?? 0}</span>
+          <Progress percent={quotaPercent(status.usage?.video_sources ?? 0, status.limits?.video_sources ?? 0)} status={status.over_limit?.video_sources ? 'exception' : 'normal'} />
         </div>
         <div className="license-quota-item">
           <strong>{tr("算法")}</strong>
-          <span>{status.usage.algorithms} / {status.limits.algorithms}</span>
-          <Progress percent={quotaPercent(status.usage.algorithms, status.limits.algorithms)} status={status.over_limit.algorithms ? 'exception' : 'normal'} />
+          <span>{status.usage?.algorithms ?? 0} / {status.limits?.algorithms ?? 0}</span>
+          <Progress percent={quotaPercent(status.usage?.algorithms ?? 0, status.limits?.algorithms ?? 0)} status={status.over_limit?.algorithms ? 'exception' : 'normal'} />
         </div>
       </div>
 
@@ -97,7 +97,7 @@ const LicenseSettingsCard: React.FC = () => {
         >
           <Button icon={<UploadOutlined />}>{tr("选择许可证")}</Button>
         </Upload>
-        <Button type="primary" icon={<SafetyCertificateOutlined />} loading={installing} onClick={handleInstall}>
+        <Button variant="solid" icon={<SafetyCertificateOutlined />} loading={installing} onClick={handleInstall}>
           {tr("安装 / 续期")}
         </Button>
       </Space>

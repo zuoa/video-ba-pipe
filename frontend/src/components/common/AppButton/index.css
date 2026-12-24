@@ -20,7 +20,7 @@
 
 .app-button--info {
   --app-button-color: var(--app-info);
-  --app-button-hover-border: rgba(53, 106, 146, 0.46);
+  --app-button-hover-border: rgba(57, 112, 131, 0.46);
   --app-button-solid-bg: var(--app-info);
   --app-button-solid-hover: var(--app-info-hover);
   --app-button-soft-bg: var(--app-info-soft);

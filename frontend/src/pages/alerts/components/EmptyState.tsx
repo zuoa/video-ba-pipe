@@ -1,5 +1,6 @@
 import { tr } from '@/i18n/tr';
 import React from 'react';
+import { Space } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import AppButton from '@/components/common/AppButton';
 import AppEmptyState from '@/components/common/AppEmptyState';
@@ -7,9 +8,10 @@ import AppEmptyState from '@/components/common/AppEmptyState';
 interface EmptyStateProps {
   type?: 'alerts' | 'search' | 'testResults';
   onRefresh?: () => void;
+  onClearFilters?: () => void;
 }
 
-const EmptyState: React.FC<EmptyStateProps> = ({ type = 'alerts', onRefresh }) => {
+const EmptyState: React.FC<EmptyStateProps> = ({ type = 'alerts', onRefresh, onClearFilters }) => {
   const config = {
     alerts: {
       description: tr("暂无告警记录"),
@@ -31,10 +33,19 @@ const EmptyState: React.FC<EmptyStateProps> = ({ type = 'alerts', onRefresh }) =
     <AppEmptyState
       title={currentConfig.description}
       description={currentConfig.message}
-      action={onRefresh ? (
-        <AppButton variant="solid" icon={<ReloadOutlined />} onClick={onRefresh}>
-          {tr("刷新数据")}
-        </AppButton>
+      action={onRefresh || onClearFilters ? (
+        <Space size={10} wrap>
+          {onClearFilters ? (
+            <AppButton onClick={onClearFilters}>
+              {tr("清空筛选")}
+            </AppButton>
+          ) : null}
+          {onRefresh ? (
+            <AppButton variant="solid" icon={<ReloadOutlined />} onClick={onRefresh}>
+              {tr("刷新数据")}
+            </AppButton>
+          ) : null}
+        </Space>
       ) : undefined}
     />
   );

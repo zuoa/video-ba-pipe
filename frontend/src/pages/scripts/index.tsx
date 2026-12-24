@@ -8,7 +8,7 @@ import {
   FileTextOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
-import { getScripts, deleteScript, validateScript } from '@/services/api';
+import { getScripts, deleteScript } from '@/services/api';
 import { PageHeader, useAppConfirm } from '@/components/common';
 import ScriptTable from './components/ScriptTable';
 import UploadModal from './components/UploadModal';
@@ -118,7 +118,7 @@ export default function Scripts() {
         count={filteredScripts.length}
         countLabel={tr("个脚本")}
         extra={
-          <Space size="middle">
+          <Space size={10} wrap>
             <Button
               icon={<ReloadOutlined />}
               onClick={loadScripts}
@@ -133,14 +133,12 @@ export default function Scripts() {
               {tr("模板库")}
             </Button>
             <Button
-              type="primary"
+              variant="solid"
               icon={<PlusOutlined />}
               onClick={() => {
                 setSelectedScript(null);
                 setUploadModalVisible(true);
               }}
-              size="large"
-              className="app-primary-button create-btn"
             >
               {tr("上传脚本")}
             </Button>
@@ -150,11 +148,13 @@ export default function Scripts() {
 
       <ScriptTable
         scripts={filteredScripts}
+        totalCount={scripts.length}
         loading={loading}
         searchText={searchText}
         onSearchChange={setSearchText}
         onEdit={handleEdit}
         onDelete={handleDelete}
+        onUpdated={loadScripts}
       />
 
       <UploadModal

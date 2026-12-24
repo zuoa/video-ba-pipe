@@ -1,6 +1,7 @@
 import { tr } from '@/i18n/tr';
 import React from 'react';
-import { Result, Button } from 'antd';
+import { Result } from 'antd';
+import Button from '@/components/common/AppButton';
 
 interface ErrorBoundaryProps {
   children: React.ReactNode;

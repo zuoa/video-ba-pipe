@@ -18,16 +18,18 @@ export default function Layout() {
   }
 
   return (
-    <div className="app-shell">
-      <Header />
-      <main className="app-shell__main">
-        <LicenseBanner />
-        <div className="app-shell__content">
-          <ErrorBoundary>
-            <Outlet />
-          </ErrorBoundary>
-        </div>
-      </main>
-    </div>
+    <ErrorBoundary>
+      <div className="app-shell">
+        <Header />
+        <main className="app-shell__main">
+          <LicenseBanner />
+          <div className="app-shell__content">
+            <ErrorBoundary>
+              <Outlet />
+            </ErrorBoundary>
+          </div>
+        </main>
+      </div>
+    </ErrorBoundary>
   );
 }

@@ -50,6 +50,8 @@
   --app-space-3: 12px;
   --app-space-4: 16px;
   --app-space-6: 24px;
+  --app-focus-ring: rgba(70, 191, 167, 0.82);
+  --app-font-mono: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
   --app-z-header: 20;
   --app-z-overlay: 1000;
   --app-motion-fast: 160ms;
@@ -98,7 +100,7 @@ button,
 }
 
 :focus-visible {
-  outline: 2px solid rgba(70, 191, 167, 0.82);
+  outline: 2px solid var(--app-focus-ring);
   outline-offset: 2px;
 }
 
@@ -126,14 +128,19 @@ button,
   margin: 16px auto 0;
 }
 
+.app-page,
 .dashboard-page,
 .video-sources-page,
 .alerts-page,
+.alert-exports-page,
 .algorithms-page,
+.algorithm-wizard-page,
 .workflows-page,
 .models-page,
 .scripts-page,
 .external-apis-page,
+.face-galleries-page,
+.reid-models-page,
 .users-page,
 .system-settings-page,
 .api-docs-page,
@@ -328,10 +335,6 @@ button,
   background: var(--app-signal);
 }
 
-.ant-tag {
-  border-radius: 6px;
-}
-
 .ant-modal .ant-modal-content,
 .ant-drawer .ant-drawer-content {
   border: 1px solid var(--app-line-soft);
@@ -345,23 +348,6 @@ button,
 
 .ant-form-item-explain-error {
   color: var(--app-danger) !important;
-}
-
-@media (max-width: 768px) {
-  .app-shell__main {
-    padding: 18px 14px 36px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
 }
 
 .ant-checkbox-inner {
@@ -426,20 +412,6 @@ button,
   line-height: 1.55;
 }
 
-.app-page,
-.dashboard-page,
-.workflows-page,
-.algorithms-page,
-.video-sources-page,
-.alerts-page,
-.models-page,
-.scripts-page,
-.external-apis-page,
-.users-page,
-.system-settings-page {
-  min-width: 0;
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -453,7 +425,7 @@ button,
 
 @media (max-width: 768px) {
   .app-shell__main {
-    padding: 14px 16px 28px;
+    padding: 16px 14px 32px;
   }
 
   .ant-table-wrapper {

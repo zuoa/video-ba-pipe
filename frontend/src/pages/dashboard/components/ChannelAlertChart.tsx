@@ -2,6 +2,7 @@ import { tr, trf } from '@/i18n/tr';
 import React, { useEffect, useState } from 'react';
 import { Segmented } from 'antd';
 import { BarChartOutlined } from '@ant-design/icons';
+import { history } from '@umijs/max';
 import { getChannelAlertStats } from '@/services/api';
 import type { AlertStatsPeriod } from '@/services/api';
 import './ChannelAlertChart.css';
@@ -23,6 +24,7 @@ const PERIOD_LABELS: Record<AlertStatsPeriod, string> = {
 const ChannelAlertChart: React.FC = () => {
   const [period, setPeriod] = useState<AlertStatsPeriod>('day');
   const [channels, setChannels] = useState<ChannelStat[]>([]);
+  const [periodBounds, setPeriodBounds] = useState<{ start: string; end: string } | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -32,7 +34,14 @@ const ChannelAlertChart: React.FC = () => {
       try {
         setLoading(true);
         const response = await getChannelAlertStats(period);
-        if (active) setChannels(response?.channels || []);
+        if (active) {
+          setChannels(response?.channels || []);
+          setPeriodBounds(
+            response?.start && response?.end
+              ? { start: String(response.start), end: String(response.end) }
+              : null,
+          );
+        }
       } catch (error) {
         console.error('加载通道告警统计失败:', error);
       } finally {
@@ -41,7 +50,9 @@ const ChannelAlertChart: React.FC = () => {
     };
 
     loadStats();
-    const refreshTimer = window.setInterval(loadStats, 30_000);
+    const refreshTimer = window.setInterval(() => {
+      if (!document.hidden) loadStats();
+    }, 30_000);
     return () => {
       active = false;
       window.clearInterval(refreshTimer);
@@ -82,10 +93,29 @@ const ChannelAlertChart: React.FC = () => {
           <div className="channel-alert-chart__bars">
             {channels.map((channel) => {
               const heightPercent = maxCount > 0 ? (channel.count / maxCount) * 100 : 0;
+              const openChannelAlerts = () => {
+                const params = new URLSearchParams({ task_id: String(channel.id) });
+                if (periodBounds?.start && periodBounds?.end) {
+                  params.set('time_range', 'custom');
+                  params.set('start_time', periodBounds.start);
+                  params.set('end_time', periodBounds.end);
+                }
+                history.push(`/alerts?${params.toString()}`);
+              };
               return (
                 <div
                   key={channel.id}
-                  className="channel-alert-chart__item"
+                  role="button"
+                  tabIndex={0}
+                  className="channel-alert-chart__item is-clickable"
+                  onClick={openChannelAlerts}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter' || event.key === ' ') {
+                      event.preventDefault();
+                      openChannelAlerts();
+                    }
+                  }}
+                  aria-label={trf("__VAR0__：__VAR1__ 条告警", [channel.name, channel.count])}
                   title={trf("__VAR0__：__VAR1__ 条告警", [channel.name, channel.count])}
                 >
                   <span className="channel-alert-chart__count">{channel.count}</span>

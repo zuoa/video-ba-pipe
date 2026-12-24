@@ -1,9 +1,9 @@
-import { tr } from '@/i18n/tr';
-import { useCallback, useEffect, useState } from 'react';
+import { tr, trf } from '@/i18n/tr';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Form, Input, InputNumber, Select, Space, Switch, Table, Tag, message } from 'antd';
 import Button from '@/components/common/AppButton';
-import { ApiOutlined, PlusOutlined } from '@ant-design/icons';
-import { AppModal, PageHeader, useAppConfirm } from '@/components/common';
+import { ApiOutlined, CodeOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import { AppEmptyState, AppModal, AppToolbar, PageHeader, StatusBadge, useAppConfirm } from '@/components/common';
 import DetectionResponseContract from '@/components/external-api/DetectionResponseContract';
 import {
   getExternalApis,
@@ -35,8 +35,42 @@ const DEFAULT_OUTPUT_MAPPING = {
   metadata_path: 'metadata',
 };
 
+const JSON_FIELD_SPECS: Array<{
+  name: 'headers' | 'request_template' | 'input_schema' | 'output_schema' | 'output_mapping';
+  expected: 'object' | 'array' | 'object_or_array';
+  fallback: string;
+}> = [
+  { name: 'headers', expected: 'object', fallback: '{}' },
+  { name: 'request_template', expected: 'object', fallback: '{}' },
+  { name: 'input_schema', expected: 'object_or_array', fallback: '[]' },
+  { name: 'output_schema', expected: 'object_or_array', fallback: '[]' },
+  { name: 'output_mapping', expected: 'object', fallback: '{}' },
+];
+
 function stringifyJson(value: any, fallback: any) {
   return JSON.stringify(value ?? fallback, null, 2);
+}
+
+function createJsonValidator(fieldLabel: string, expected: 'object' | 'array' | 'object_or_array') {
+  return async (_: unknown, rawValue?: string) => {
+    const trimmed = String(rawValue ?? '').trim();
+    if (!trimmed) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      throw new Error(trf("__VAR0__ 格式不是合法 JSON", [fieldLabel]));
+    }
+    if (expected === 'array' && !Array.isArray(parsed)) {
+      throw new Error(trf("__VAR0__ 必须为 JSON 数组（[...]）", [fieldLabel]));
+    }
+    if (expected === 'object' && (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))) {
+      throw new Error(trf("__VAR0__ 必须为 JSON 对象（{...}）", [fieldLabel]));
+    }
+    if (expected === 'object_or_array' && (typeof parsed !== 'object' || parsed === null)) {
+      throw new Error(trf("__VAR0__ 必须为 JSON 对象或数组", [fieldLabel]));
+    }
+  };
 }
 
 export default function ExternalApisPage() {
@@ -45,6 +79,9 @@ export default function ExternalApisPage() {
   const [visible, setVisible] = useState(false);
   const [editingItem, setEditingItem] = useState<any>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [searchText, setSearchText] = useState('');
+  const [methodFilter, setMethodFilter] = useState<string>('all');
+  const [enabledFilter, setEnabledFilter] = useState<string>('all');
   const [form] = Form.useForm();
   const confirmAction = useAppConfirm();
 
@@ -53,7 +90,7 @@ export default function ExternalApisPage() {
     try {
       const data = await getExternalApis();
       setItems(data || []);
-    } catch (error) {
+    } catch {
       message.error(tr("加载外部 API 列表失败"));
     } finally {
       setLoading(false);
@@ -63,6 +100,32 @@ export default function ExternalApisPage() {
   useEffect(() => {
     loadItems();
   }, [loadItems]);
+
+  const filteredItems = useMemo(() => {
+    const query = searchText.trim().toLowerCase();
+    return items.filter((item) => {
+      if (methodFilter !== 'all' && String(item.method || '').toUpperCase() !== methodFilter) {
+        return false;
+      }
+      if (enabledFilter === 'enabled' && !item.enabled) return false;
+      if (enabledFilter === 'disabled' && item.enabled) return false;
+      if (query) {
+        const haystack = [item.name, item.description, item.endpoint_url]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    });
+  }, [items, searchText, methodFilter, enabledFilter]);
+
+  const hasActiveFilters = Boolean(searchText.trim() || methodFilter !== 'all' || enabledFilter !== 'all');
+  const clearFilters = () => {
+    setSearchText('');
+    setMethodFilter('all');
+    setEnabledFilter('all');
+  };
 
   const openCreate = () => {
     setEditingItem(null);
@@ -96,6 +159,32 @@ export default function ExternalApisPage() {
       output_mapping: stringifyJson(item.output_mapping, DEFAULT_OUTPUT_MAPPING),
     });
     setVisible(true);
+  };
+
+  const handleFormatAllJson = async () => {
+    const values = form.getFieldsValue(JSON_FIELD_SPECS.map((spec) => spec.name));
+    const updates: Record<string, string> = {};
+    let invalidCount = 0;
+    JSON_FIELD_SPECS.forEach((spec) => {
+      const raw = String(values[spec.name] ?? '').trim();
+      if (!raw) return;
+      try {
+        updates[spec.name] = JSON.stringify(JSON.parse(raw), null, 2);
+      } catch {
+        invalidCount += 1;
+      }
+    });
+    if (Object.keys(updates).length) {
+      form.setFieldsValue(updates);
+    }
+    try {
+      await form.validateFields(JSON_FIELD_SPECS.map((spec) => spec.name));
+      if (invalidCount === 0) {
+        message.success(tr("已格式化全部 JSON 字段"));
+      }
+    } catch {
+      message.warning(tr("部分 JSON 字段存在语法错误，请根据标红提示修正"));
+    }
   };
 
   const handleSubmit = async () => {
@@ -140,7 +229,7 @@ export default function ExternalApisPage() {
           await deleteExternalApi(item.id);
           message.success(tr("外部 API 删除成功"));
           loadItems();
-        } catch (error) {
+        } catch {
           message.error(tr("删除失败"));
         }
       },
@@ -158,10 +247,8 @@ export default function ExternalApisPage() {
         countLabel={tr("个 API")}
         extra={(
           <Button
-            type="primary"
+            variant="solid"
             icon={<PlusOutlined />}
-            size="large"
-            className="app-primary-button"
             onClick={openCreate}
           >
             {tr("新建 API")}
@@ -169,17 +256,97 @@ export default function ExternalApisPage() {
         )}
       />
 
+      <AppToolbar
+        className="external-apis-toolbar"
+        summary={
+          hasActiveFilters
+            ? trf("显示 __VAR0__ / __VAR1__ 个外部 API", [filteredItems.length, items.length])
+            : trf("共 __VAR0__ 个外部 API", [items.length])
+        }
+        actions={
+          <Space size={8}>
+            {hasActiveFilters ? (
+              <Button variant="text" onClick={clearFilters}>
+                {tr("清空筛选")}
+              </Button>
+            ) : null}
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={loadItems}>
+              {tr("刷新")}
+            </Button>
+          </Space>
+        }
+      >
+        <Space size={10} wrap>
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            aria-label={tr("搜索外部 API")}
+            placeholder={tr("搜索名称、描述或接口地址")}
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+            style={{ width: 260 }}
+          />
+          <Select
+            aria-label={tr("按请求方法筛选")}
+            value={methodFilter}
+            onChange={setMethodFilter}
+            style={{ width: 132 }}
+            options={[
+              { value: 'all', label: tr("全部方法") },
+              { value: 'POST', label: 'POST' },
+              { value: 'PUT', label: 'PUT' },
+              { value: 'PATCH', label: 'PATCH' },
+            ]}
+          />
+          <Select
+            aria-label={tr("按启用状态筛选")}
+            value={enabledFilter}
+            onChange={setEnabledFilter}
+            style={{ width: 144 }}
+            options={[
+              { value: 'all', label: tr("全部启用状态") },
+              { value: 'enabled', label: tr("仅已启用") },
+              { value: 'disabled', label: tr("仅已禁用") },
+            ]}
+          />
+        </Space>
+      </AppToolbar>
+
       <Table
         rowKey="id"
         loading={loading}
-        dataSource={items}
+        dataSource={filteredItems}
         className="external-apis-table"
-        pagination={{ pageSize: 10 }}
+        scroll={{ x: 860 }}
+        pagination={filteredItems.length > 10 ? { pageSize: 10 } : false}
+        locale={{
+          emptyText: (
+            <AppEmptyState
+              compact
+              title={hasActiveFilters ? tr("没有符合条件的外部 API") : tr("暂无外部 API")}
+              description={
+                hasActiveFilters
+                  ? tr("请调整搜索关键词或筛选条件后重试。")
+                  : tr("登记第三方 HTTP 推理接口后，即可在工作流编排节点中调用。")
+              }
+              action={
+                hasActiveFilters ? (
+                  <Button onClick={clearFilters}>{tr("清空筛选")}</Button>
+                ) : (
+                  <Button variant="solid" icon={<PlusOutlined />} onClick={openCreate}>
+                    {tr("新建 API")}
+                  </Button>
+                )
+              }
+            />
+          ),
+        }}
         columns={[
           {
             title: tr("名称"),
             dataIndex: 'name',
             key: 'name',
+            width: 240,
             render: (_: any, record: any) => (
               <div>
                 <div className="external-apis-name">{record.name}</div>
@@ -197,23 +364,27 @@ export default function ExternalApisPage() {
             title: tr("方法"),
             dataIndex: 'method',
             key: 'method',
-            width: 100,
+            width: 96,
             render: (value: string) => <Tag color="blue">{value}</Tag>,
           },
           {
             title: tr("超时"),
             dataIndex: 'timeout_seconds',
             key: 'timeout_seconds',
-            width: 100,
+            width: 90,
             render: (value: number) => `${value}s`,
           },
           {
             title: tr("状态"),
             dataIndex: 'enabled',
             key: 'enabled',
-            width: 100,
+            width: 108,
             render: (value: boolean) => (
-              <Tag color={value ? 'success' : 'default'}>{value ? tr("启用") : tr("停用")}</Tag>
+              <StatusBadge
+                status={value ? 'ENABLED' : 'DISABLED'}
+                size="small"
+                text={value ? tr("已启用") : tr("已停用")}
+              />
             ),
           },
           {
@@ -221,11 +392,11 @@ export default function ExternalApisPage() {
             key: 'actions',
             width: 160,
             render: (_: any, record: any) => (
-              <Space>
-                <Button size="small" onClick={() => openEdit(record)}>
+              <Space size={6}>
+                <Button size="small" variant="text" tone="info" onClick={() => openEdit(record)}>
                   {tr("编辑")}
                 </Button>
-                <Button size="small" danger onClick={() => handleDelete(record)}>
+                <Button size="small" variant="text" tone="danger" onClick={() => handleDelete(record)}>
                   {tr("删除")}
                 </Button>
               </Space>
@@ -290,28 +461,45 @@ export default function ExternalApisPage() {
             </Form.Item>
           </div>
 
-          <Form.Item name="headers" label={tr("请求头 JSON")}>
-            <TextArea rows={4} />
+          <div className="external-api-json-toolbar">
+            <span>{tr("JSON 参数与映射配置")}</span>
+            <Button size="small" icon={<CodeOutlined />} onClick={() => void handleFormatAllJson()}>
+              {tr("校验并格式化 JSON")}
+            </Button>
+          </div>
+
+          <Form.Item
+            name="headers"
+            label={tr("请求头 JSON")}
+            rules={[{ validator: createJsonValidator(tr("请求头 JSON"), 'object') }]}
+          >
+            <TextArea rows={4} className="external-api-json-input" />
           </Form.Item>
 
-          <Form.Item name="request_template" label={tr("默认请求体 JSON")}>
-            <TextArea rows={4} />
+          <Form.Item
+            name="request_template"
+            label={tr("默认请求体 JSON")}
+            rules={[{ validator: createJsonValidator(tr("默认请求体 JSON"), 'object') }]}
+          >
+            <TextArea rows={4} className="external-api-json-input" />
           </Form.Item>
 
           <Form.Item
             name="input_schema"
             label={tr("输入参数定义 JSON")}
             extra={tr("建议声明接口预期的字段，供节点配置时参考")}
+            rules={[{ validator: createJsonValidator(tr("输入参数定义 JSON"), 'object_or_array') }]}
           >
-            <TextArea rows={5} />
+            <TextArea rows={5} className="external-api-json-input" />
           </Form.Item>
 
           <Form.Item
             name="output_schema"
             label={tr("输出参数定义 JSON")}
             extra={tr("建议声明接口返回结构，便于维护")}
+            rules={[{ validator: createJsonValidator(tr("输出参数定义 JSON"), 'object_or_array') }]}
           >
-            <TextArea rows={5} />
+            <TextArea rows={5} className="external-api-json-input" />
           </Form.Item>
 
           <DetectionResponseContract />
@@ -320,8 +508,9 @@ export default function ExternalApisPage() {
             name="output_mapping"
             label={tr("输出映射 JSON")}
             extra={tr("用于把接口返回映射为工作流标准字段；嵌套返回时请确保 detections_path 指向目标数组")}
+            rules={[{ validator: createJsonValidator(tr("输出映射 JSON"), 'object') }]}
           >
-            <TextArea rows={5} />
+            <TextArea rows={5} className="external-api-json-input" />
           </Form.Item>
         </Form>
       </AppModal>

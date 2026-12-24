@@ -1,6 +1,6 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { history } from '@umijs/max';
+import { history, useLocation } from '@umijs/max';
 import { Progress, Space, Table, Typography, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
@@ -8,10 +8,11 @@ import {
   DeleteOutlined,
   DownloadOutlined,
   ExportOutlined,
+  ReloadOutlined,
   StopOutlined,
 } from '@ant-design/icons';
 import Button from '@/components/common/AppButton';
-import { PageHeader, StatusBadge, useAppConfirm } from '@/components/common';
+import { AppEmptyState, PageHeader, StatusBadge, useAppConfirm } from '@/components/common';
 import type { SemanticTone } from '@/components/common/AppButton';
 import {
   cancelAlertExport,
@@ -23,13 +24,13 @@ import {
 } from '@/services/api';
 import './index.css';
 
-const STATUS_META: Record<string, { label: string; tone: SemanticTone | 'muted' }> = {
+const getStatusMeta = (): Record<string, { label: string; tone: SemanticTone | 'muted' }> => ({
   pending: { label: tr("排队中"), tone: 'info' },
   running: { label: tr("进行中"), tone: 'info' },
   succeeded: { label: tr("已完成"), tone: 'success' },
   failed: { label: tr("失败"), tone: 'danger' },
   cancelled: { label: tr("已取消"), tone: 'muted' },
-};
+});
 
 function formatDateTime(value?: string | null) {
   if (!value) return '—';
@@ -48,6 +49,11 @@ function formatFileSize(bytes?: number | null) {
 }
 
 const AlertExportsPage: React.FC = () => {
+  const location = useLocation();
+  const returnSearch = useMemo(() => {
+    const raw = new URLSearchParams(location.search).get('from') || '';
+    return raw.startsWith('?') ? raw : '';
+  }, [location.search]);
   const [tasks, setTasks] = useState<AlertExportTask[]>([]);
   const [loading, setLoading] = useState(false);
   const [downloadingId, setDownloadingId] = useState<number | null>(null);
@@ -72,12 +78,26 @@ const AlertExportsPage: React.FC = () => {
         page: pagination.page,
         per_page: pagination.per_page,
       });
-      setTasks(response.data || []);
+      const rows = response.data || [];
+      const total = response.pagination?.total || 0;
+      const perPage = response.pagination?.per_page || pagination.per_page;
+      const responsePage = response.pagination?.page || pagination.page;
+      if (rows.length === 0 && total > 0 && responsePage > 1) {
+        const clampedPage = Math.max(1, Math.ceil(total / perPage));
+        setPagination((prev) => ({
+          ...prev,
+          total,
+          page: clampedPage,
+          per_page: perPage,
+        }));
+        return;
+      }
+      setTasks(rows);
       setPagination((prev) => ({
         ...prev,
-        total: response.pagination?.total || 0,
-        page: response.pagination?.page || prev.page,
-        per_page: response.pagination?.per_page || prev.per_page,
+        total,
+        page: responsePage,
+        per_page: perPage,
       }));
     } catch (error: any) {
       if (!silent) {
@@ -209,7 +229,7 @@ const AlertExportsPage: React.FC = () => {
       dataIndex: 'status',
       width: 110,
       render: (status: string) => {
-        const meta = STATUS_META[status] || { label: status, tone: 'muted' as const };
+        const meta = getStatusMeta()[status] || { label: status, tone: 'muted' as const };
         return (
           <StatusBadge
             status={status.toUpperCase()}
@@ -282,9 +302,14 @@ const AlertExportsPage: React.FC = () => {
         count={pagination.total}
         countLabel={tr("个任务")}
         extra={(
-          <Button icon={<ArrowLeftOutlined />} onClick={() => history.push('/alerts')}>
-            {tr("返回告警记录")}
-          </Button>
+          <Space size={10} wrap>
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => loadTasks()}>
+              {tr("刷新")}
+            </Button>
+            <Button icon={<ArrowLeftOutlined />} onClick={() => history.push(`/alerts${returnSearch}`)}>
+              {tr("返回告警记录")}
+            </Button>
+          </Space>
         )}
       />
 
@@ -294,7 +319,22 @@ const AlertExportsPage: React.FC = () => {
         columns={columns}
         dataSource={tasks}
         loading={loading}
-        pagination={{
+        scroll={{ x: 960 }}
+        locale={{
+          emptyText: (
+            <AppEmptyState
+              compact
+              title={tr("暂无导出任务")}
+              description={tr("在告警记录页面筛选后点击「导出」即可创建后台打包任务。")}
+              action={(
+                <Button onClick={() => history.push(`/alerts${returnSearch}`)}>
+                  {tr("返回告警记录")}
+                </Button>
+              )}
+            />
+          ),
+        }}
+        pagination={pagination.total > pagination.per_page || pagination.page > 1 ? {
           current: pagination.page,
           pageSize: pagination.per_page,
           total: pagination.total,
@@ -306,7 +346,7 @@ const AlertExportsPage: React.FC = () => {
               per_page: pageSize || prev.per_page,
             }));
           },
-        }}
+        } : false}
       />
     </div>
   );

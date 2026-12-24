@@ -125,7 +125,7 @@
 }
 
 .site-brand__version--mismatch .site-brand__version-dot {
-  background: #faad14;
+  background: var(--app-warning);
   box-shadow: 0 0 7px rgba(250, 173, 20, 0.55);
 }
 

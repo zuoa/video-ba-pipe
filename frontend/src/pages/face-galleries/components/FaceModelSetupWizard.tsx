@@ -9,7 +9,6 @@ import {
   Form,
   Input,
   InputNumber,
-  Modal,
   Progress,
   Radio,
   Result,
@@ -33,6 +32,7 @@ import {
   ScanOutlined,
 } from '@ant-design/icons';
 import AppButton from '@/components/common/AppButton';
+import { AppModal } from '@/components/common';
 import {
   createFaceModelBundle,
   getFaceRuntime,
@@ -471,7 +471,7 @@ const FaceModelSetupWizard: React.FC<FaceModelSetupWizardProps> = ({
   ) => {
     const detection = role === 'detection';
     return (
-      <Card className="face-model-wizard__upload" bordered={false}>
+      <Card className="face-model-wizard__upload" variant="borderless">
         <div className="face-model-wizard__role">
           <span>{detection ? '01' : '02'}</span>
           <div>
@@ -578,7 +578,7 @@ const FaceModelSetupWizard: React.FC<FaceModelSetupWizardProps> = ({
                 message={tr("推荐：InsightFace Buffalo L（SCRFD-10G + ResNet50）")}
                 description={tr("点击下载 ZIP，下载完成后不必解压，直接拖到下方即可。系统会自动提取 det_10g.onnx 和 w600k_r50.onnx。")}
               />
-              <Card className="face-model-wizard__package-upload" bordered={false}>
+              <Card className="face-model-wizard__package-upload" variant="borderless">
                 <div className="face-model-wizard__role">
                   <span>02</span>
                   <div>
@@ -760,7 +760,7 @@ const FaceModelSetupWizard: React.FC<FaceModelSetupWizardProps> = ({
           message={sourceMode === 'package' ? tr("将自动导入并检查两个模型") : tr("将并行上传并检查两个模型")}
           description={tr("完成后会立即验证当前平台是否具备可用的检测/特征制品组合。")}
         />
-        <Card className="face-model-wizard__progress" bordered={false}>
+        <Card className="face-model-wizard__progress" variant="borderless">
           <div className="face-model-wizard__progress-head">
             <strong>{submitting ? tr("正在配置，请勿关闭窗口") : completedTasks ? tr("配置进度") : tr("准备创建并检查")}</strong>
             <Progress percent={progressPercent} size="small" showInfo={false} />
@@ -808,14 +808,16 @@ const FaceModelSetupWizard: React.FC<FaceModelSetupWizardProps> = ({
       ];
 
   return (
-    <Modal
+    <AppModal
+      kind="form"
+      size="lg"
       className="face-model-wizard"
       title={repairBundle ? tr("继续配置人脸模型") : tr("快速配置人脸模型")}
       open={open}
-      width={900}
       footer={footer}
-      maskClosable={!submitting}
+      maskClosable={false}
       closable={!submitting}
+      keyboard={!submitting}
       destroyOnClose
       onCancel={submitting ? undefined : onCancel}
     >
@@ -842,7 +844,7 @@ const FaceModelSetupWizard: React.FC<FaceModelSetupWizardProps> = ({
           aria-live="assertive"
         />
       ) : null}
-    </Modal>
+    </AppModal>
   );
 };
 

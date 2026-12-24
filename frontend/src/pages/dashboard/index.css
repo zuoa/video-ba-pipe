@@ -2,6 +2,96 @@
   min-width: 0;
 }
 
+.dashboard-overview-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--app-line);
+  position: relative;
+}
+
+.dashboard-overview-bar::after {
+  position: absolute;
+  bottom: -1px;
+  left: 0;
+  width: 64px;
+  height: 1px;
+  background: var(--app-signal);
+  content: '';
+}
+
+.dashboard-overview-bar__left {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dashboard-overview-bar__eyebrow {
+  color: var(--app-info);
+  font-family: var(--app-font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  line-height: 1.2;
+}
+
+.dashboard-overview-bar__title-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.dashboard-overview-bar__title {
+  margin: 0;
+  color: var(--app-text);
+  font-size: clamp(20px, 1.8vw, 24px);
+  font-weight: 680;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
+}
+
+.dashboard-overview-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+}
+
+.dashboard-overview-bar__updated {
+  color: var(--app-text-muted);
+  font-family: var(--app-font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.dashboard-inline-alert-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border: 1px solid rgba(181, 71, 67, 0.34);
+  border-radius: 999px;
+  background: var(--app-danger-soft);
+  color: var(--app-danger);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition:
+    background-color var(--app-motion-fast) ease,
+    border-color var(--app-motion-fast) ease;
+}
+
+.dashboard-inline-alert-pill:hover {
+  border-color: var(--app-danger);
+  background: #f6dfdd;
+}
+
 .dashboard-stats-row,
 .dashboard-insights-row {
   margin-bottom: 22px;
@@ -17,6 +107,18 @@
 
 .dashboard-insights-row > .ant-col > * {
   width: 100%;
+}
+
+@media (max-width: 768px) {
+  .dashboard-overview-bar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .dashboard-overview-bar__actions {
+    width: 100%;
+  }
 }
 
 @media (max-width: 576px) {

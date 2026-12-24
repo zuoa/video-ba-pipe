@@ -1,48 +1,106 @@
-.video-sources-page .create-btn {
-  min-width: 120px;
+.video-sources-page {
+  min-width: 0;
 }
 
-.video-sources-page .import-btn {
-  min-width: 108px;
+.video-sources-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
 }
 
-/* 响应式设计 */
+.status-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: 999px;
+  background: var(--app-surface);
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--app-motion-fast) ease,
+    border-color var(--app-motion-fast) ease,
+    color var(--app-motion-fast) ease;
+}
+
+.status-filter-chip strong {
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--app-surface-muted);
+  color: var(--app-text);
+}
+
+.status-filter-chip:hover {
+  border-color: var(--app-line);
+  background: var(--app-surface-strong);
+  color: var(--app-text);
+}
+
+.status-filter-chip.is-active {
+  border-color: var(--app-accent);
+  background: var(--app-accent);
+  color: var(--app-on-solid);
+}
+
+.status-filter-chip.is-active strong {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--app-on-solid);
+}
+
+.status-filter-chip--danger:not(.is-active) strong {
+  background: var(--app-danger-soft);
+  color: var(--app-danger);
+}
+
+.status-filter-chip--success:not(.is-active) strong {
+  background: var(--app-success-soft);
+  color: var(--app-success);
+}
+
+.status-filter-chip--info:not(.is-active) strong {
+  background: var(--app-info-soft);
+  color: var(--app-info);
+}
+
+.video-sources-toolbar {
+  margin-bottom: 16px;
+}
+
+.video-sources-toolbar__controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.video-sources-toolbar__search {
+  width: 280px;
+  max-width: 100%;
+}
+
+.video-sources-toolbar__select {
+  width: 144px;
+}
+
 @media (max-width: 768px) {
-  .video-sources-page .create-btn,
-  .video-sources-page .import-btn {
+  .video-sources-toolbar__controls {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .video-sources-toolbar__search,
+  .video-sources-toolbar__select {
     width: 100%;
   }
-}
-
-/* 加载动画 */
-@keyframes fadeInUp {
-  from {
-    opacity: 0;
-    transform: translateY(20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-/* 滚动条美化 */
-.video-sources-page ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.video-sources-page ::-webkit-scrollbar-track {
-  background: var(--app-surface-muted);
-  border-radius: 4px;
-}
-
-.video-sources-page ::-webkit-scrollbar-thumb {
-  background: var(--app-line);
-  border-radius: 4px;
-  transition: background 0.3s;
-}
-
-.video-sources-page ::-webkit-scrollbar-thumb:hover {
-  background: var(--app-text-muted);
 }

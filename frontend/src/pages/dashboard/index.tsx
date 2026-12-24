@@ -1,10 +1,13 @@
-import { tr, trf } from '@/i18n/tr';
-import { useEffect, useRef, useState } from 'react';
+import { getDateLocale, tr, trf } from '@/i18n/tr';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Row, Col } from 'antd';
+import { history } from '@umijs/max';
 import {
   AlertOutlined,
   ApartmentOutlined,
   ExperimentOutlined,
+  ExclamationCircleOutlined,
+  SyncOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import {
@@ -16,6 +19,8 @@ import {
   getAlerts,
   getSystemMetrics,
 } from '@/services/api';
+import Button from '@/components/common/AppButton';
+import { StatusBadge } from '@/components/common';
 import StatCard from './components/StatCard';
 import ChannelAlertChart from './components/ChannelAlertChart';
 import AlertTrendChart from './components/AlertTrendChart';
@@ -35,6 +40,31 @@ interface NetworkCounterSample {
   scope?: string;
   interfacesKey: string;
 }
+
+const formatLocalDateTime = (date: Date) => {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+};
+
+const getTodayAlertsDrilldownUrl = (bounds?: { start: string; end: string } | null) => {
+  if (bounds?.start && bounds?.end) {
+    const params = new URLSearchParams({
+      time_range: 'custom',
+      start_time: bounds.start,
+      end_time: bounds.end,
+    });
+    return `/alerts?${params.toString()}`;
+  }
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+  const params = new URLSearchParams({
+    time_range: 'custom',
+    start_time: formatLocalDateTime(start),
+    end_time: formatLocalDateTime(end),
+  });
+  return `/alerts?${params.toString()}`;
+};
 
 const createNetworkCounterSample = (
   metrics: SystemMetrics,
@@ -87,28 +117,103 @@ export default function Dashboard() {
   const [stats, setStats] = useState({
     totalSources: 0,
     runningSources: 0,
+    errorSources: 0,
     totalWorkflows: 0,
     activeWorkflows: 0,
+    templateWorkflows: 0,
     totalAlgorithms: 0,
     totalModels: 0,
     todayAlerts: 0,
   });
+  const [todayBounds, setTodayBounds] = useState<{ start: string; end: string } | null>(null);
   const [alerts, setAlerts] = useState<AlertType[]>([]);
   const [tasks, setTasks] = useState<TaskType[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
   const [systemMetrics, setSystemMetrics] = useState<SystemMetrics | null>(null);
   const [systemMetricsLoading, setSystemMetricsLoading] = useState(true);
   const [systemMetricsError, setSystemMetricsError] = useState('');
   const networkSampleRef = useRef<NetworkCounterSample | null>(null);
 
+  const loadDashboardData = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    try {
+      if (!silent) {
+        setRefreshing(true);
+      }
+
+      const [
+        sources,
+        workflows,
+        algorithms,
+        modelsResponse,
+        alertsResponse,
+        todayAlertsResponse,
+      ] = await Promise.all([
+        getVideoSources(),
+        getWorkflows(),
+        getAlgorithms(),
+        getModels(),
+        getAlerts({ page: 1, per_page: 3 }),
+        getTodayAlertsCount(),
+      ]);
+
+      const sourceList = sources || [];
+      const runningSources = sourceList.filter(
+        (source) => source.status?.toUpperCase() === 'RUNNING',
+      ).length;
+      const errorSources = sourceList.filter(
+        (source) => source.status?.toUpperCase() === 'ERROR',
+      ).length;
+      const workflowList = workflows || [];
+      const runtimeWorkflows = workflowList.filter((workflow) => !workflow.is_template);
+      const templateWorkflows = workflowList.filter((workflow) => workflow.is_template);
+      const totalModels = Array.isArray(modelsResponse?.models)
+        ? modelsResponse.models.length
+        : Number(modelsResponse?.total) || 0;
+
+      setStats({
+        totalSources: sourceList.length,
+        runningSources,
+        errorSources,
+        totalWorkflows: runtimeWorkflows.length,
+        activeWorkflows: runtimeWorkflows.filter((workflow) => workflow.is_active).length,
+        templateWorkflows: templateWorkflows.length,
+        totalAlgorithms: algorithms?.length || 0,
+        totalModels,
+        todayAlerts: todayAlertsResponse?.count || 0,
+      });
+
+      if (todayAlertsResponse?.start && todayAlertsResponse?.end) {
+        setTodayBounds({
+          start: String(todayAlertsResponse.start),
+          end: String(todayAlertsResponse.end),
+        });
+      }
+
+      setTasks(sourceList);
+      setAlerts(alertsResponse?.data || []);
+      setLastUpdatedAt(new Date());
+    } catch (error) {
+      console.error('加载仪表盘数据失败:', error);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+
   useEffect(() => {
     loadDashboardData();
 
-    // 自动刷新（每30秒）
-    const interval = setInterval(loadDashboardData, 30000);
+    const interval = window.setInterval(() => {
+      if (!document.hidden) {
+        loadDashboardData({ silent: true });
+      }
+    }, 30000);
 
-    return () => clearInterval(interval);
-  }, []);
+    return () => window.clearInterval(interval);
+  }, [loadDashboardData]);
 
   useEffect(() => {
     let cancelled = false;
@@ -116,25 +221,27 @@ export default function Dashboard() {
 
     const loadSystemMetrics = async () => {
       try {
-        const response = await getSystemMetrics();
-        if (!cancelled) {
-          const nextMetrics = (response?.data || null) as SystemMetrics | null;
-          if (nextMetrics) {
-            const currentSample = createNetworkCounterSample(
-              nextMetrics,
-              performance.now(),
-            );
-            setSystemMetrics(applyMeasuredNetworkRates(
-              nextMetrics,
-              networkSampleRef.current,
-              currentSample,
-            ));
-            networkSampleRef.current = currentSample;
-          } else {
-            setSystemMetrics(null);
-            networkSampleRef.current = null;
+        if (!document.hidden) {
+          const response = await getSystemMetrics();
+          if (!cancelled) {
+            const nextMetrics = (response?.data || null) as SystemMetrics | null;
+            if (nextMetrics) {
+              const currentSample = createNetworkCounterSample(
+                nextMetrics,
+                performance.now(),
+              );
+              setSystemMetrics(applyMeasuredNetworkRates(
+                nextMetrics,
+                networkSampleRef.current,
+                currentSample,
+              ));
+              networkSampleRef.current = currentSample;
+            } else {
+              setSystemMetrics(null);
+              networkSampleRef.current = null;
+            }
+            setSystemMetricsError('');
           }
-          setSystemMetricsError('');
         }
       } catch (error) {
         console.error('加载系统状态失败:', error);
@@ -157,58 +264,66 @@ export default function Dashboard() {
     };
   }, []);
 
-  const loadDashboardData = async () => {
-    try {
-      setLoading(true);
-
-      // 并行加载数据
-      const [
-        sources,
-        workflows,
-        algorithms,
-        modelsResponse,
-        alertsResponse,
-        todayAlertsResponse,
-      ] =
-        await Promise.all([
-          getVideoSources(),
-          getWorkflows(),
-          getAlgorithms(),
-          getModels(),
-          getAlerts({ page: 1, per_page: 3 }),
-          getTodayAlertsCount(),
-        ]);
-
-      const runningSources = sources?.filter(
-        (source) => source.status?.toUpperCase() === 'RUNNING',
-      ).length || 0;
-      const runtimeWorkflows = workflows?.filter((workflow) => !workflow.is_template) || [];
-      const totalModels = Array.isArray(modelsResponse?.models)
-        ? modelsResponse.models.length
-        : Number(modelsResponse?.total) || 0;
-
-      setStats({
-        totalSources: sources?.length || 0,
-        runningSources,
-        totalWorkflows: runtimeWorkflows.length,
-        activeWorkflows: runtimeWorkflows.filter((workflow) => workflow.is_active).length,
-        totalAlgorithms: algorithms?.length || 0,
-        totalModels,
-        todayAlerts: todayAlertsResponse?.count || 0,
-      });
-
-      setTasks(sources || []);
-      setAlerts(alertsResponse?.data || []);
-    } catch (error) {
-      console.error('加载仪表盘数据失败:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const healthTone = stats.errorSources > 0
+    ? 'danger'
+    : stats.runningSources > 0
+      ? 'success'
+      : 'muted';
+  const healthLabel = stats.errorSources > 0
+    ? trf("__VAR0__ 路通道异常", [stats.errorSources])
+    : stats.totalSources === 0
+      ? tr("待接入视频源")
+      : stats.runningSources > 0
+        ? tr("运行链路正常")
+        : tr("通道待启动");
 
   return (
     <div className="dashboard-page">
-      {/* 资产概览 */}
+      <header className="dashboard-overview-bar">
+        <div className="dashboard-overview-bar__left">
+          <span className="dashboard-overview-bar__eyebrow">LIVE OPERATIONS</span>
+          <div className="dashboard-overview-bar__title-row">
+            <h1 className="dashboard-overview-bar__title">{tr("运行态势总览")}</h1>
+            <StatusBadge
+              status={stats.errorSources > 0 ? 'ERROR' : stats.runningSources > 0 ? 'RUNNING' : 'STOPPED'}
+              tone={healthTone}
+              size="small"
+              text={healthLabel}
+            />
+          </div>
+        </div>
+        <div className="dashboard-overview-bar__actions">
+          {lastUpdatedAt ? (
+            <span className="dashboard-overview-bar__updated">
+              {tr("更新于")}{' '}
+              <time dateTime={lastUpdatedAt.toISOString()}>
+                {lastUpdatedAt.toLocaleTimeString(getDateLocale(), { hour12: false })}
+              </time>
+            </span>
+          ) : null}
+          {stats.errorSources > 0 ? (
+            <Button
+              size="small"
+              tone="danger"
+              variant="outline"
+              icon={<ExclamationCircleOutlined />}
+              onClick={() => history.push('/video-sources?status=ERROR')}
+            >
+              {trf("排查异常通道 (__VAR0__)", [stats.errorSources])}
+            </Button>
+          ) : null}
+          <Button
+            size="small"
+            icon={<SyncOutlined spin={refreshing} />}
+            loading={refreshing}
+            onClick={() => loadDashboardData()}
+          >
+            {tr("刷新")}
+          </Button>
+        </div>
+      </header>
+
+      {/* 资产概览：所有核心指标卡支持下钻至对应业务视图 */}
       <Row gutter={[14, 14]} className="dashboard-stats-row">
         <Col xs={24} sm={12} lg={6}>
           <StatCard
@@ -216,16 +331,32 @@ export default function Dashboard() {
             title={tr("视频源")}
             value={`${stats.runningSources} / ${stats.totalSources}`}
             subtitle={tr("运行中 / 总数")}
-            iconBgColor="#14202b"
+            iconBgColor="var(--app-night)"
+            onClick={() => history.push('/video-sources')}
+            badge={stats.errorSources > 0 ? (
+              <button
+                type="button"
+                className="dashboard-inline-alert-pill"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  history.push('/video-sources?status=ERROR');
+                }}
+              >
+                {trf("__VAR0__ 异常", [stats.errorSources])}
+              </button>
+            ) : undefined}
           />
         </Col>
         <Col xs={24} sm={12} lg={6}>
           <StatCard
             icon={<ApartmentOutlined />}
-            title={tr("工作流")}
+            title={tr("算法编排")}
             value={`${stats.activeWorkflows} / ${stats.totalWorkflows}`}
-            subtitle={tr("启用中 / 总数")}
+            subtitle={stats.templateWorkflows > 0
+              ? trf("运行中 / 总数 · 模板 __VAR0__", [stats.templateWorkflows])
+              : tr("启用中 / 总数")}
             iconBgColor="#203b48"
+            onClick={() => history.push('/workflows')}
           />
         </Col>
         <Col xs={24} sm={12} lg={6}>
@@ -235,6 +366,7 @@ export default function Dashboard() {
             value={stats.totalAlgorithms + stats.totalModels}
             subtitle={trf("算法 __VAR0__ · 模型 __VAR1__", [stats.totalAlgorithms, stats.totalModels])}
             iconBgColor="#2f5f68"
+            onClick={() => history.push('/algorithms')}
           />
         </Col>
         <Col xs={24} sm={12} lg={6}>
@@ -243,7 +375,8 @@ export default function Dashboard() {
             title={tr("今日告警")}
             value={stats.todayAlerts}
             subtitle={tr("今日累计触发")}
-            iconBgColor="#b54743"
+            iconBgColor="var(--app-danger)"
+            onClick={() => history.push(getTodayAlertsDrilldownUrl(todayBounds))}
             footer={(
               <LatestAlertTicker
                 alerts={alerts}

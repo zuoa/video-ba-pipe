@@ -2,9 +2,10 @@ import { getDateLocale } from '@/i18n/tr';
 import { tr, trf } from '@/i18n/tr';
 import React, { useCallback, useEffect, useState } from 'react';
 import { history } from '@umijs/max';
-import { Alert, Form, Input, Modal, Space, Switch, Table, Tag, Typography, message } from 'antd';
+import { Alert, Form, Input, Space, Switch, Table, Typography, message } from 'antd';
 import { CopyOutlined, KeyOutlined, PlusOutlined, ReadOutlined } from '@ant-design/icons';
 import Button from '@/components/common/AppButton';
+import { AppEmptyState, AppModal, StatusBadge } from '@/components/common';
 import {
   createApiKey,
   getApiKeys,
@@ -106,7 +107,7 @@ const ApiKeySettingsCard: React.FC = () => {
           <Button icon={<ReadOutlined />} onClick={() => history.push('/api-docs')}>
             {tr("API 使用说明")}
           </Button>
-          <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+          <Button variant="solid" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
             {tr("生成 API Key")}
           </Button>
         </Space>
@@ -117,7 +118,16 @@ const ApiKeySettingsCard: React.FC = () => {
         loading={loading}
         dataSource={keys}
         pagination={false}
-        locale={{ emptyText: tr("尚未生成 API Key") }}
+        scroll={{ x: 680 }}
+        locale={{
+          emptyText: (
+            <AppEmptyState
+              compact
+              title={tr("尚未生成 API Key")}
+              description={tr("点击「生成 API Key」创建对外集成密钥。")}
+            />
+          ),
+        }}
         columns={[
           {
             title: tr("名称"),
@@ -133,7 +143,11 @@ const ApiKeySettingsCard: React.FC = () => {
             title: tr("状态"),
             dataIndex: 'enabled',
             render: (enabled: boolean) => (
-              <Tag color={enabled ? 'green' : 'default'}>{enabled ? tr("已启用") : tr("已禁用")}</Tag>
+              <StatusBadge
+                status={enabled ? 'ENABLED' : 'DISABLED'}
+                size="small"
+                text={enabled ? tr("已启用") : tr("已禁用")}
+              />
             ),
           },
           {
@@ -161,8 +175,11 @@ const ApiKeySettingsCard: React.FC = () => {
         ]}
       />
 
-      <Modal
+      <AppModal
+        kind="form"
+        size="sm"
         title={tr("生成 API Key")}
+        description={tr("为外部平台分配独立的 OpenAPI 访问密钥")}
         open={createOpen}
         confirmLoading={creating}
         okText={tr("生成")}
@@ -185,13 +202,15 @@ const ApiKeySettingsCard: React.FC = () => {
             <Input autoFocus placeholder={tr("例如：园区平台生产环境")} />
           </Form.Item>
         </Form>
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
+        kind="detail"
+        size="sm"
         title={tr("API Key 已生成")}
         open={Boolean(generatedKey)}
         footer={[
-          <Button key="copy" type="primary" icon={<CopyOutlined />} onClick={() => void handleCopy()}>
+          <Button key="copy" variant="solid" icon={<CopyOutlined />} onClick={() => void handleCopy()}>
             {tr("复制 API Key")}
           </Button>,
           <Button key="done" onClick={() => setGeneratedKey(null)}>{tr("我已保存")}</Button>,
@@ -211,7 +230,7 @@ const ApiKeySettingsCard: React.FC = () => {
           autoSize={{ minRows: 2, maxRows: 3 }}
           aria-label={tr("新生成的 API Key")}
         />
-      </Modal>
+      </AppModal>
     </div>
   );
 };

@@ -1,14 +1,19 @@
 .dashboard-stat-card {
   position: relative;
+  display: flex;
+  flex-direction: column;
   overflow: hidden;
-  padding: 19px;
+  padding: 18px 20px;
   border: 1px solid var(--app-line-soft);
   border-radius: 16px;
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--app-surface);
   box-shadow: var(--app-shadow-sm);
   height: 100%;
   cursor: default;
-  transition: border-color var(--app-motion-base) ease, box-shadow var(--app-motion-base) ease;
+  transition:
+    border-color var(--app-motion-fast) ease,
+    box-shadow var(--app-motion-base) ease,
+    background-color var(--app-motion-fast) ease;
 }
 
 .dashboard-stat-card.is-interactive {
@@ -16,25 +21,47 @@
 }
 
 .dashboard-stat-card.is-interactive:hover {
-  border-color: var(--app-line);
-  box-shadow: 0 12px 30px rgba(11, 23, 34, 0.065);
+  border-color: var(--app-control-hover-line);
+  background: var(--app-surface-strong);
+  box-shadow: 0 12px 28px rgba(11, 23, 34, 0.065);
+}
+
+.dashboard-stat-card.is-interactive:hover .stat-card-chevron {
+  color: var(--app-text);
+  transform: translateX(2px);
 }
 
 .stat-card-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 13px;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.stat-card-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.stat-card-chevron {
+  font-size: 11px;
+  color: var(--app-text-muted);
+  transition:
+    color var(--app-motion-fast) ease,
+    transform var(--app-motion-fast) ease;
 }
 
 .stat-card-icon {
   width: 38px;
   height: 38px;
+  flex: 0 0 38px;
   border-radius: 11px;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: white;
+  color: var(--app-on-solid);
   font-size: 15px;
   box-shadow: none;
 }
@@ -42,8 +69,8 @@
 .stat-card-label {
   font-size: 12px;
   font-weight: 600;
-  color: var(--app-text-muted);
-  letter-spacing: 0.06em;
+  color: var(--app-text-secondary);
+  letter-spacing: 0.04em;
 }
 
 .stat-card-body {
@@ -54,26 +81,40 @@
 
 .stat-card-info {
   flex: 1;
+  min-width: 0;
+}
+
+.stat-card-value-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
 .stat-card-value {
-  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 26px;
   font-weight: 700;
   color: var(--app-text);
   line-height: 1.2;
-  letter-spacing: -0.04em;
+  letter-spacing: -0.03em;
   margin: 0;
+}
+
+.stat-card-badge {
+  flex: 0 0 auto;
 }
 
 .stat-card-subtitle {
   font-size: 13px;
   color: var(--app-text-muted);
-  margin: 4px 0 0 0;
+  margin: 5px 0 0 0;
 }
 
 .stat-card-footer {
-  margin-top: 14px;
-  padding-top: 10px;
+  margin-top: auto;
+  padding-top: 12px;
   border-top: 1px solid var(--app-line-soft);
 }

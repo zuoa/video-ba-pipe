@@ -4,7 +4,7 @@ import { App } from 'antd';
 import type { ModalFuncProps } from 'antd';
 
 export interface AppConfirmOptions {
-  tone?: 'danger' | 'info';
+  tone?: 'danger' | 'warning' | 'info';
   title: React.ReactNode;
   objectName?: React.ReactNode;
   description?: React.ReactNode;
@@ -35,7 +35,11 @@ export function useAppConfirm() {
       ),
       okText: confirmText ?? (tone === 'danger' ? tr("确认删除") : tr("确认")),
       cancelText,
-      okButtonProps: tone === 'danger' ? { danger: true } : undefined,
+      okButtonProps: tone === 'danger'
+        ? { danger: true }
+        : tone === 'warning'
+          ? { className: 'app-confirm-modal__warning-ok' }
+          : undefined,
       centered: true,
       className: `app-confirm-modal app-confirm-modal--${tone}`,
       autoFocusButton: 'cancel',

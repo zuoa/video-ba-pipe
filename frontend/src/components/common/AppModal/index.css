@@ -172,6 +172,21 @@
   word-break: break-word;
 }
 
+.app-confirm-modal--warning .ant-modal-confirm-body > .anticon {
+  color: var(--app-warning);
+}
+
+.app-confirm-modal--warning .app-confirm-modal__warning-ok.ant-btn-primary {
+  border-color: var(--app-warning) !important;
+  background: var(--app-warning) !important;
+  color: var(--app-on-solid) !important;
+}
+
+.app-confirm-modal--warning .app-confirm-modal__warning-ok.ant-btn-primary:hover {
+  border-color: var(--app-warning-hover) !important;
+  background: var(--app-warning-hover) !important;
+}
+
 /* Keep legacy page-level Ant Design overrides from changing the shared shell. */
 body .app-modal .ant-modal-content {
   padding: 0 !important;

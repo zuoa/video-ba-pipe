@@ -589,12 +589,16 @@ const AlertWallPage: React.FC = () => {
     loadFast();
     loadSlow();
 
-    const fastInterval = setInterval(loadFast, 5000);
-    const slowInterval = setInterval(loadSlow, 60000);
+    const fastInterval = window.setInterval(() => {
+      if (!document.hidden) loadFast();
+    }, 5000);
+    const slowInterval = window.setInterval(() => {
+      if (!document.hidden) loadSlow();
+    }, 60000);
 
     return () => {
-      clearInterval(fastInterval);
-      clearInterval(slowInterval);
+      window.clearInterval(fastInterval);
+      window.clearInterval(slowInterval);
     };
   }, [loadFast, loadSlow]);
 
@@ -728,6 +732,26 @@ const AlertWallPage: React.FC = () => {
           </div>
 
           <div className="header-right">
+            <a
+              href="/dashboard"
+              className="wall-console-link"
+              aria-label={tr("返回控制台")}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                height: 30,
+                padding: '0 10px',
+                borderRadius: 8,
+                border: '1px solid rgba(255,255,255,0.18)',
+                color: 'rgba(255,255,255,0.86)',
+                fontSize: 12,
+                textDecoration: 'none',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {tr("返回控制台")}
+            </a>
             <LanguageSwitch className="wall-language-switch" />
             <div className="live-badge">
               <div className="status-dot" />
@@ -1017,12 +1041,18 @@ const TrendChart: React.FC<{ data: Array<{ date: string; count: number }> }> = (
 // 粒子效果组件
 const ParticlesEffect: React.FC = () => {
   useEffect(() => {
-    const container = document.querySelector('.particles-container');
-    if (!container) return;
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReducedMotion) return undefined;
 
+    const container = document.querySelector('.particles-container');
+    if (!container) return undefined;
+
+    let disposed = false;
+    const timers = new Set<number>();
     const particleCount = 30;
 
     const createParticle = () => {
+      if (disposed) return;
       const particle = document.createElement('div');
       particle.className = 'particle';
 
@@ -1041,10 +1071,14 @@ const ParticlesEffect: React.FC = () => {
 
       container.appendChild(particle);
 
-      setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        timers.delete(timer);
         particle.remove();
-        createParticle();
+        if (!disposed) {
+          createParticle();
+        }
       }, (duration + delay) * 1000);
+      timers.add(timer);
     };
 
     for (let i = 0; i < particleCount; i++) {
@@ -1052,6 +1086,9 @@ const ParticlesEffect: React.FC = () => {
     }
 
     return () => {
+      disposed = true;
+      timers.forEach((timer) => window.clearTimeout(timer));
+      timers.clear();
       if (container) container.innerHTML = '';
     };
   }, []);

@@ -1,15 +1,15 @@
 import { getDateLocale, tr, trf } from '@/i18n/tr';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert, Card, Col, Collapse, Descriptions, Form, Input, InputNumber,
-  List, Modal, Row, Segmented, Select, Space, Switch, Tag, Tooltip, Upload, message,
+  List, Row, Segmented, Select, Space, Spin, Switch, Tag, Tooltip, Upload, message,
 } from 'antd';
 import {
   CloudDownloadOutlined, DeleteOutlined, EditOutlined, IdcardOutlined, InboxOutlined, PlusOutlined,
-  UploadOutlined,
+  ReloadOutlined, SearchOutlined, UploadOutlined,
 } from '@ant-design/icons';
 import Button from '@/components/common/AppButton';
-import { PageHeader, useAppConfirm } from '@/components/common';
+import { AppEmptyState, AppModal, AppToolbar, PageHeader, useAppConfirm } from '@/components/common';
 import {
   ReIdCatalogModel,
   ReIdImportJob,
@@ -66,7 +66,7 @@ const ONNX_COMPATIBLE_RUNTIMES = new Set([
   'tensorrt',
 ]);
 
-const RUNTIME_OPTIONS = [
+const getRuntimeOptions = () => [
   { value: 'auto', label: tr("按文件格式自动选择") },
   ...RUNTIMES,
 ];
@@ -684,6 +684,30 @@ const ReIdModelsPage: React.FC = () => {
     }
   };
 
+  const [searchText, setSearchText] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const runtimeOptions = getRuntimeOptions();
+  const filteredBundles = useMemo(() => {
+    const query = searchText.trim().toLowerCase();
+    return bundles.filter((bundle) => {
+      const validationStatus = bundle.validation_status || 'unvalidated';
+      if (statusFilter !== 'all' && validationStatus !== statusFilter) return false;
+      if (query) {
+        const haystack = [
+          bundle.name,
+          bundle.description,
+          ...bundle.artifacts.map((a) => `${a.filename} ${a.runtime}`),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    });
+  }, [bundles, searchText, statusFilter]);
+  const hasActiveFilters = Boolean(searchText.trim() || statusFilter !== 'all');
+
   return (
     <div className="reid-page">
       <PageHeader
@@ -693,7 +717,7 @@ const ReIdModelsPage: React.FC = () => {
         subtitle={tr("添加行人模型，确认能运行后，在目标追踪算法中选择它。")}
         count={bundles.length}
         countLabel={tr("个行人模型")}
-        extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>{tr("添加模型")}</Button>}
+        extra={<Button variant="solid" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>{tr("添加模型")}</Button>}
       />
       <ol className="reid-page__steps" aria-label={tr("使用步骤")}>
         <li><span>1</span><div><strong>{tr("添加模型")}</strong><small>{tr("下载推荐模型或上传文件")}</small></div></li>
@@ -718,8 +742,85 @@ const ReIdModelsPage: React.FC = () => {
         <RecommendedModels models={catalog} bundles={bundles} runtime={runtime}
           loadingBundles={loading} pending={pendingInstalls} onInstall={installCatalogModel} />
       ) : null}
+
+      <AppToolbar
+        className="reid-toolbar"
+        summary={
+          hasActiveFilters
+            ? trf("显示 __VAR0__ / __VAR1__ 个模型包", [filteredBundles.length, bundles.length])
+            : trf("共 __VAR0__ 个模型包", [bundles.length])
+        }
+        actions={
+          <Space size={8}>
+            {hasActiveFilters ? (
+              <Button
+                variant="text"
+                onClick={() => {
+                  setSearchText('');
+                  setStatusFilter('all');
+                }}
+              >
+                {tr("清空筛选")}
+              </Button>
+            ) : null}
+            <Button icon={<ReloadOutlined />} loading={loading} onClick={() => void load()}>
+              {tr("刷新")}
+            </Button>
+          </Space>
+        }
+      >
+        <Space size={10} wrap>
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            aria-label={tr("搜索行人模型")}
+            placeholder={tr("搜索模型名称、备注或文件名")}
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+            style={{ width: 260 }}
+          />
+          <Select
+            aria-label={tr("按校验状态筛选")}
+            value={statusFilter}
+            onChange={setStatusFilter}
+            style={{ width: 152 }}
+            options={[
+              { value: 'all', label: tr("全部校验状态") },
+              { value: 'passed', label: tr("检查通过") },
+              { value: 'unvalidated', label: tr("待检查") },
+              { value: 'failed', label: tr("检查失败") },
+            ]}
+          />
+        </Space>
+      </AppToolbar>
+
+      {loading && bundles.length === 0 ? (
+        <div className="reid-loading-state">
+          <Spin size="large" />
+        </div>
+      ) : filteredBundles.length === 0 ? (
+        <AppEmptyState
+          title={hasActiveFilters ? tr("没有符合条件的行人模型") : tr("暂无行人 ReID 模型")}
+          description={
+            hasActiveFilters
+              ? tr("调整搜索关键词或校验状态筛选后重试。")
+              : tr("可从上方推荐模型一键安装，或手动上传 ONNX / TensorRT / RKNN 特征模型。")
+          }
+          action={
+            hasActiveFilters ? (
+              <Button onClick={() => { setSearchText(''); setStatusFilter('all'); }}>
+                {tr("清空筛选")}
+              </Button>
+            ) : (
+              <Button variant="solid" icon={<PlusOutlined />} onClick={() => setCreateOpen(true)}>
+                {tr("添加模型")}
+              </Button>
+            )
+          }
+        />
+      ) : (
       <Row gutter={[16, 16]}>
-        {bundles.map((bundle) => {
+        {filteredBundles.map((bundle) => {
           const readiness = runtime?.bundles.find((item) => item.bundle_id === bundle.id);
           const validationStatus = bundle.validation_status || 'unvalidated';
           const catalogImportActive = bundle.import_jobs.some((job) => job.is_catalog_install && isActiveImport(job));
@@ -867,8 +968,11 @@ const ReIdModelsPage: React.FC = () => {
           );
         })}
       </Row>
+      )}
 
-      <Modal
+      <AppModal
+        kind="form"
+        size="md"
         title={tr("添加行人 ReID 模型")}
         open={createOpen}
         onCancel={closeCreate}
@@ -877,10 +981,10 @@ const ReIdModelsPage: React.FC = () => {
         cancelText={tr("取消")}
         cancelButtonProps={{ disabled: saving }}
         confirmLoading={saving}
-        maskClosable={!saving}
+        maskClosable={false}
         closable={!saving}
+        keyboard={!saving}
         destroyOnClose
-        width={600}
       >
         <p className="reid-modal__intro">{tr("给模型起个名字，再添加行人 ReID 特征模型文件。普通目标检测模型不能用于这里；模型有特殊参数时再展开高级设置。")}</p>
         <Form form={createForm} layout="vertical" initialValues={DEFAULT_MODEL}>
@@ -933,7 +1037,7 @@ const ReIdModelsPage: React.FC = () => {
                 </Col>
                 <Col xs={24} sm={12}>
                   <Form.Item name="runtime" label={tr("推理方式")}>
-                    <Select options={RUNTIME_OPTIONS} />
+                    <Select options={runtimeOptions} />
                   </Form.Item>
                 </Col>
               </Row>
@@ -946,9 +1050,11 @@ const ReIdModelsPage: React.FC = () => {
             </>,
           }]} />
         </Form>
-      </Modal>
+      </AppModal>
 
-      <Modal
+      <AppModal
+        kind="form"
+        size="md"
         title={trf("为“__VAR0__”添加模型文件", [artifactBundle?.name || ''])}
         open={!!artifactBundle}
         onCancel={closeArtifact}
@@ -957,10 +1063,10 @@ const ReIdModelsPage: React.FC = () => {
         cancelText={tr("取消")}
         cancelButtonProps={{ disabled: saving }}
         confirmLoading={saving}
-        maskClosable={!saving}
+        maskClosable={false}
         closable={!saving}
+        keyboard={!saving}
         destroyOnClose
-        width={600}
       >
         <p className="reid-modal__intro">{tr("如果是另一台设备使用的版本，请确保它由同一个源模型导出，且输入尺寸和输出维度相同。")}</p>
         <Form form={artifactForm} layout="vertical" initialValues={{ runtime: 'auto', architecture: 'any', device: 'any', batch_size: 1, dynamic_batch: false }}>
@@ -974,7 +1080,7 @@ const ReIdModelsPage: React.FC = () => {
           <Collapse className="reid-modal__advanced" ghost items={[{
             key: 'settings', label: tr("设备与批处理设置（高级设置）"), forceRender: true,
             children: <>
-          <Form.Item name="runtime" label={tr("推理方式")}><Select options={RUNTIME_OPTIONS} /></Form.Item>
+          <Form.Item name="runtime" label={tr("推理方式")}><Select options={runtimeOptions} /></Form.Item>
               <Row gutter={12}>
                 <Col xs={24} sm={12}><Form.Item name="architecture" label={tr("处理器架构")}><Input placeholder="any" /></Form.Item></Col>
                 <Col xs={24} sm={12}><Form.Item name="device" label={tr("设备标签")}><Input placeholder="any" /></Form.Item></Col>
@@ -987,8 +1093,10 @@ const ReIdModelsPage: React.FC = () => {
             </>,
           }]} />
         </Form>
-      </Modal>
-      <Modal
+      </AppModal>
+      <AppModal
+        kind="form"
+        size="sm"
         title={trf("编辑模型包：__VAR0__", [editingBundle?.name || ''])}
         open={!!editingBundle}
         onCancel={closeEdit}
@@ -997,10 +1105,10 @@ const ReIdModelsPage: React.FC = () => {
         cancelText={tr("取消")}
         cancelButtonProps={{ disabled: saving }}
         confirmLoading={saving}
-        maskClosable={!saving}
+        maskClosable={false}
         closable={!saving}
+        keyboard={!saving}
         destroyOnClose
-        width={540}
       >
         <Form form={editForm} layout="vertical">
           <Form.Item name="description" label={tr("备注说明")}>
@@ -1038,7 +1146,7 @@ const ReIdModelsPage: React.FC = () => {
             <Switch />
           </Form.Item>
         </Form>
-      </Modal>
+      </AppModal>
     </div>
   );
 };

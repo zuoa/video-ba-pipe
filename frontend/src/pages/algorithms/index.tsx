@@ -1,55 +1,88 @@
 import { tr, trf } from '@/i18n/tr';
-import { useState, useEffect, useCallback } from 'react';
-import { message } from 'antd';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Input, Select, Space, message } from 'antd';
 import Button from '@/components/common/AppButton';
-import { useNavigate } from '@umijs/max';
+import { useLocation, useNavigate } from '@umijs/max';
 import {
-  PlusOutlined,
   ExperimentOutlined,
   BulbOutlined,
+  SearchOutlined,
+  SyncOutlined,
 } from '@ant-design/icons';
 import {
   getAlgorithms,
-  getPluginModules,
   deleteAlgorithm,
   getReIdModelBundles,
   type ReIdModelBundle,
 } from '@/services/api';
-import { PageHeader, useAppConfirm } from '@/components/common';
+import { AppToolbar, PageHeader, useAppConfirm } from '@/components/common';
 import AlgorithmTable from './components/AlgorithmTable';
 import TestModal from './components/TestModal';
 import type { Algorithm } from './components/AlgorithmTable';
 import './index.css';
 
+const parseAlgorithmsStateFromSearch = (search: string) => {
+  const query = new URLSearchParams(search);
+  return {
+    searchText: query.get('q') || '',
+    typeFilter: query.get('type') || 'all',
+  };
+};
+
+const buildAlgorithmsSearch = (searchText: string, typeFilter: string) => {
+  const params = new URLSearchParams();
+  if (searchText.trim()) params.set('q', searchText.trim());
+  if (typeFilter !== 'all') params.set('type', typeFilter);
+  return params.toString() ? `?${params.toString()}` : '';
+};
+
 export default function Algorithms() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const initialState = useMemo(() => parseAlgorithmsStateFromSearch(location.search), []);
+  const lastSyncedSearchRef = useRef(location.search);
+
   const [algorithms, setAlgorithms] = useState<Algorithm[]>([]);
   const [reidBundles, setReIdBundles] = useState<ReIdModelBundle[]>([]);
-  const [pluginModules, setPluginModules] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [searchText, setSearchText] = useState(initialState.searchText);
+  const [typeFilter, setTypeFilter] = useState<string>(initialState.typeFilter);
   const [testModalVisible, setTestModalVisible] = useState(false);
   const [testingAlgorithm, setTestingAlgorithm] = useState<Algorithm | null>(null);
   const confirmAction = useAppConfirm();
 
-  const loadAlgorithms = useCallback(async () => {
-    setLoading(true);
+  useEffect(() => {
+    if (location.search === lastSyncedSearchRef.current) return;
+    const next = parseAlgorithmsStateFromSearch(location.search);
+    const canonical = buildAlgorithmsSearch(next.searchText, next.typeFilter);
+    lastSyncedSearchRef.current = canonical;
+    setSearchText(next.searchText);
+    setTypeFilter(next.typeFilter);
+    if (canonical !== location.search) {
+      navigate(`${location.pathname}${canonical}`, { replace: true });
+    }
+  }, [location.pathname, location.search, navigate]);
+
+  useEffect(() => {
+    const nextSearch = buildAlgorithmsSearch(searchText, typeFilter);
+    if (nextSearch !== lastSyncedSearchRef.current) {
+      lastSyncedSearchRef.current = nextSearch;
+      navigate(`${location.pathname}${nextSearch}`, { replace: true });
+    }
+  }, [searchText, typeFilter, location.pathname, navigate]);
+
+  const loadAlgorithms = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) setRefreshing(true);
     try {
       const data = await getAlgorithms();
       setAlgorithms(data || []);
-    } catch (error) {
-      message.error(tr("加载算法列表失败"));
+    } catch {
+      if (!silent) message.error(tr("加载算法列表失败"));
     } finally {
       setLoading(false);
-    }
-  }, []);
-
-  const loadPluginModules = useCallback(async () => {
-    try {
-      const data = await getPluginModules();
-      setPluginModules(Array.isArray(data.modules) ? data.modules : []);
-    } catch (error) {
-      console.error('加载插件模块失败:', error);
-      setPluginModules(['script_algorithm']);
+      if (!silent) setRefreshing(false);
     }
   }, []);
 
@@ -64,12 +97,37 @@ export default function Algorithms() {
 
   useEffect(() => {
     loadAlgorithms();
-    loadPluginModules();
     loadReIdBundles();
-  }, [loadAlgorithms, loadPluginModules, loadReIdBundles]);
+  }, [loadAlgorithms, loadReIdBundles]);
 
-  const handleCreate = () => {
-    navigate('/algorithms/wizard');
+  const filteredAlgorithms = useMemo(() => {
+    const query = searchText.trim().toLowerCase();
+    return algorithms.filter((item) => {
+      const normalizedType = item.algorithm_type || 'script';
+      if (typeFilter !== 'all') {
+        if (typeFilter === 'script') {
+          if (normalizedType === 'cascade' || normalizedType === 'vl' || normalizedType === 'ocr') {
+            return false;
+          }
+        } else if (normalizedType !== typeFilter) {
+          return false;
+        }
+      }
+      if (query) {
+        const haystack = [item.name, item.script_path, item.label_name, item.algorithm_type]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!haystack.includes(query)) return false;
+      }
+      return true;
+    });
+  }, [algorithms, searchText, typeFilter]);
+
+  const hasActiveFilters = Boolean(searchText.trim() || typeFilter !== 'all');
+  const clearFilters = () => {
+    setSearchText('');
+    setTypeFilter('all');
   };
 
   const handleEdit = (algorithm: Algorithm) => {
@@ -86,14 +144,13 @@ export default function Algorithms() {
         try {
           await deleteAlgorithm(id);
           message.success(tr("算法删除成功"));
-          loadAlgorithms();
-        } catch (error) {
+          loadAlgorithms({ silent: true });
+        } catch {
           message.error(tr("删除失败"));
         }
       },
     });
   };
-
 
   const handleTest = (algorithm: Algorithm) => {
     setTestingAlgorithm(algorithm);
@@ -114,28 +171,77 @@ export default function Algorithms() {
         count={algorithms.length}
         countLabel={tr("个算法")}
         extra={
-          <div className="header-actions">
-            <Button
-              type="primary"
-              icon={<BulbOutlined />}
-              onClick={handleOpenWizard}
-              className="app-primary-button wizard-btn"
-            >
-              {tr("配置向导")}
-            </Button>
-          </div>
+          <Button
+            variant="solid"
+            icon={<BulbOutlined />}
+            onClick={handleOpenWizard}
+          >
+            {tr("配置向导")}
+          </Button>
         }
       />
 
+      <AppToolbar
+        className="algorithms-toolbar"
+        summary={
+          hasActiveFilters
+            ? trf("显示 __VAR0__ / __VAR1__ 个算法", [filteredAlgorithms.length, algorithms.length])
+            : trf("共 __VAR0__ 个算法", [algorithms.length])
+        }
+        actions={
+          <Space size={8}>
+            {hasActiveFilters ? (
+              <Button variant="text" onClick={clearFilters}>
+                {tr("清空筛选")}
+              </Button>
+            ) : null}
+            <Button
+              icon={<SyncOutlined spin={refreshing} />}
+              loading={refreshing}
+              onClick={() => loadAlgorithms()}
+            >
+              {tr("刷新")}
+            </Button>
+          </Space>
+        }
+      >
+        <Space size={10} wrap>
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            placeholder={tr("搜索算法名称、标签或脚本路径")}
+            aria-label={tr("搜索算法")}
+            value={searchText}
+            onChange={(event) => setSearchText(event.target.value)}
+            style={{ width: 260 }}
+          />
+          <Select
+            aria-label={tr("按算法类型筛选")}
+            value={typeFilter}
+            onChange={setTypeFilter}
+            style={{ width: 156 }}
+            options={[
+              { value: 'all', label: tr("全部类型") },
+              { value: 'script', label: tr("脚本算法") },
+              { value: 'cascade', label: tr("组合检测") },
+              { value: 'vl', label: tr("VL 算法") },
+              { value: 'ocr', label: tr("OCR 算法") },
+            ]}
+          />
+        </Space>
+      </AppToolbar>
+
       <AlgorithmTable
-        algorithms={algorithms}
+        algorithms={filteredAlgorithms}
         reidBundles={reidBundles}
         loading={loading}
+        hasActiveFilters={hasActiveFilters}
+        onClearFilters={clearFilters}
+        onOpenWizard={handleOpenWizard}
         onEdit={handleEdit}
         onDelete={handleDelete}
         onTest={handleTest}
       />
-
 
       <TestModal
         visible={testModalVisible}
@@ -143,6 +249,5 @@ export default function Algorithms() {
         onCancel={() => setTestModalVisible(false)}
       />
     </div>
-
   );
 }

@@ -2,11 +2,9 @@ import { useEffect, useState } from 'react';
 import { Link } from '@umijs/max';
 import {
   Alert,
-  Button,
   Collapse,
   Form,
   InputNumber,
-  Popconfirm,
   Select,
   Slider,
   Switch,
@@ -14,7 +12,7 @@ import {
   message,
 } from 'antd';
 import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
-import AppModal from '@/components/common/AppModal';
+import { AppButton as Button, AppModal, useAppConfirm } from '@/components/common';
 import { tr, trf } from '@/i18n/tr';
 import { getReIdModelBundles, type ReIdModelBundle } from '@/services/api';
 import {
@@ -63,6 +61,7 @@ export default function DedupSettingsModal({
   onRecomputed: () => void;
 }) {
   const [form] = Form.useForm<DedupFormValues>();
+  const confirmAction = useAppConfirm();
   const [bundles, setBundles] = useState<ReIdModelBundle[]>([]);
   const [bundlesLoaded, setBundlesLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -371,22 +370,20 @@ export default function DedupSettingsModal({
             <strong>{trf('重算 __VAR0__ 去重结果', [date])}</strong>
             <p>{tr('调整模型或阈值后，可按当前配置重新回放当日抓拍记录并更新 UV 统计')}</p>
           </div>
-          <Popconfirm
-            title={trf('确认重新计算 __VAR0__ 的客流去重？', [date])}
-            description={tr('将清空当日已有访客归属并由后台按时间顺序重新计算')}
-            okText={tr('确认重算')}
-            cancelText={tr('取消')}
-            onConfirm={handleRecompute}
+          <Button
+            icon={<ReloadOutlined />}
+            loading={recomputing}
             disabled={saving || recomputing}
+            onClick={() => confirmAction({
+              tone: 'danger',
+              title: trf('确认重新计算 __VAR0__ 的客流去重？', [date]),
+              description: tr('将清空当日已有访客归属并由后台按时间顺序重新计算'),
+              confirmText: tr('确认重算'),
+              onConfirm: handleRecompute,
+            })}
           >
-            <Button
-              icon={<ReloadOutlined />}
-              loading={recomputing}
-              disabled={saving}
-            >
-              {tr('重新计算当日去重')}
-            </Button>
-          </Popconfirm>
+            {tr('重新计算当日去重')}
+          </Button>
         </div>
       </div>
     </AppModal>

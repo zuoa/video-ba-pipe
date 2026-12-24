@@ -2118,7 +2118,11 @@ def get_today_alerts_count():
         (Alert.alert_time <= end_of_day)
     ).count()
 
-    return jsonify({'count': count})
+    return jsonify({
+        'count': count,
+        'start': start_of_day.strftime('%Y-%m-%d %H:%M:%S'),
+        'end': end_of_day.strftime('%Y-%m-%d %H:%M:%S'),
+    })
 
 @app.route('/api/alerts/trend', methods=['GET'])
 @require_auth

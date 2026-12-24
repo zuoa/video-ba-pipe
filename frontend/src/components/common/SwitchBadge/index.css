@@ -1,6 +1,8 @@
 .switch-badge {
-  padding: 0;
+  padding: 4px 6px;
+  margin: -4px -6px;
   border: 0;
+  border-radius: 999px;
   background: transparent;
   color: inherit;
   font: inherit;
@@ -8,7 +10,56 @@
   align-items: center;
   gap: 8px;
   cursor: pointer;
-  transition: opacity var(--app-motion-fast) ease;
+  transition:
+    opacity var(--app-motion-fast) ease,
+    background-color var(--app-motion-fast) ease;
+}
+
+button.switch-badge:not(:disabled):hover {
+  background: var(--app-surface-muted);
+}
+
+.switch-badge.switch-readonly {
+  cursor: default;
+  padding: 0;
+  margin: 0;
+}
+
+.switch-badge .switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 40px;
+  height: 22px;
+  padding: 2px;
+  background: var(--app-switch-off);
+  border-radius: 999px;
+  transition: background-color var(--app-motion-base) cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.switch-badge .switch-thumb {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  background: var(--app-surface-strong);
+  border-radius: 50%;
+  box-shadow: 0 2px 4px rgba(11, 23, 34, 0.2);
+  transition: transform var(--app-motion-base) cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.switch-badge.switch-checked .switch-thumb,
+.switch-badge .thumb-checked {
+  transform: translateX(18px);
+}
+
+.switch-badge .switch-text {
+  font-size: 13px;
+  font-weight: 500;
+  transition: color var(--app-motion-fast) ease;
+  user-select: none;
+  white-space: nowrap;
 }
 
 .switch-badge-small .switch-track {
@@ -30,25 +81,6 @@
   font-size: 12px;
 }
 
-.switch-badge .switch-track {
-  width: 40px;
-  height: 22px;
-}
-
-.switch-badge .switch-thumb {
-  width: 18px;
-  height: 18px;
-}
-
-.switch-badge.switch-checked .switch-thumb,
-.switch-badge .thumb-checked {
-  transform: translateX(18px);
-}
-
-.switch-badge .switch-text {
-  font-size: 13px;
-}
-
 .switch-badge-large .switch-track {
   width: 48px;
   height: 26px;
@@ -68,29 +100,13 @@
   font-size: 14px;
 }
 
-.switch-track {
-  position: relative;
-  background: var(--app-switch-off);
-  border-radius: 11px;
-  transition: background-color var(--app-motion-base) cubic-bezier(0.4, 0, 0.2, 1);
-  padding: 2px;
-}
-
 .switch-track.switch-checked {
   background: var(--app-success);
 }
 
-.switch-thumb {
-  background: var(--app-surface-strong);
-  border-radius: 50%;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.2);
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.switch-text {
-  font-weight: 500;
-  transition: color var(--app-motion-fast) ease;
-  user-select: none;
+.switch-thumb-spinner {
+  font-size: 9px;
+  color: var(--app-text-secondary);
 }
 
 .switch-text.text-checked {
@@ -102,7 +118,7 @@
 }
 
 .switch-disabled {
-  opacity: 0.5;
+  opacity: 0.58;
   cursor: not-allowed;
 }
 
@@ -112,4 +128,8 @@
 
 .switch-disabled .switch-thumb {
   box-shadow: none;
+}
+
+.switch-loading {
+  cursor: wait;
 }

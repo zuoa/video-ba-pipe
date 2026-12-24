@@ -20,11 +20,13 @@ import {
   Tag,
 } from 'antd';
 import Button from '@/components/common/AppButton';
+import { PageHeader } from '@/components/common';
 import {
   CheckOutlined,
   ArrowLeftOutlined,
   ArrowRightOutlined,
   ApiOutlined,
+  BulbOutlined,
   CodeOutlined,
   UploadOutlined,
   InfoCircleOutlined,
@@ -215,7 +217,7 @@ interface SelectedDetector {
   configSchema?: ConfigSchema;
 }
 
-export default function AlgorithmWizard() {
+function AlgorithmWizardInner() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const editId = searchParams.get('edit');
@@ -1913,10 +1915,19 @@ export default function AlgorithmWizard() {
   return (
     <Spin spinning={loading}>
       <div className="algorithm-wizard-page">
-        <div className="wizard-header">
-          <h1>{editingAlgorithm ? tr("编辑算法") : tr("创建算法")}</h1>
-          <Button onClick={handleCancel}>{tr("返回")}</Button>
-        </div>
+        <PageHeader
+          icon={<BulbOutlined />}
+          eyebrow="ALGORITHM WIZARD"
+          title={editingAlgorithm ? tr("编辑算法") : tr("创建算法")}
+          subtitle={editingAlgorithm
+            ? tr("修改算法参数与执行策略，保存后立即生效")
+            : tr("按步骤选择算法类型、模型参数与执行策略")}
+          extra={(
+            <Button icon={<ArrowLeftOutlined />} onClick={handleCancel}>
+              {tr("返回算法列表")}
+            </Button>
+          )}
+        />
 
         <Steps
           current={currentStep}
@@ -1928,18 +1939,30 @@ export default function AlgorithmWizard() {
           className="wizard-steps"
         />
 
+        <div className="wizard-body">
+          {currentStep === 0 && renderStep1()}
+          {currentStep === 1 && renderStep2()}
+          {currentStep === 2 && renderStep3()}
+        </div>
+
         <div className="wizard-footer">
-          <Button
-            icon={<ArrowLeftOutlined />}
-            onClick={handlePrev}
-            disabled={currentStep === 0}
-          >
-            {tr("上一步")}
-          </Button>
-          <Space>
+          <div className="wizard-footer__left">
+            <Button
+              icon={<ArrowLeftOutlined />}
+              onClick={handlePrev}
+              disabled={currentStep === 0}
+            >
+              {tr("上一步")}
+            </Button>
+            <span className="wizard-footer__progress">
+              {trf("步骤 __VAR0__ / __VAR1__", [currentStep + 1, steps.length])} · {steps[currentStep]?.title}
+            </span>
+          </div>
+          <Space size={10}>
+            <Button onClick={handleCancel}>{tr("取消")}</Button>
             {currentStep < 2 ? (
               <Button
-                type="primary"
+                variant="solid"
                 icon={<ArrowRightOutlined />}
                 onClick={handleNext}
               >
@@ -1947,7 +1970,7 @@ export default function AlgorithmWizard() {
               </Button>
             ) : (
               <Button
-                type="primary"
+                variant="solid"
                 icon={<CheckOutlined />}
                 onClick={handleSubmit}
               >
@@ -1956,11 +1979,16 @@ export default function AlgorithmWizard() {
             )}
           </Space>
         </div>
-
-        {currentStep === 0 && renderStep1()}
-        {currentStep === 1 && renderStep2()}
-        {currentStep === 2 && renderStep3()}
       </div>
     </Spin>
   );
+}
+
+export default function AlgorithmWizard() {
+  const [searchParams] = useSearchParams();
+  const editId = searchParams.get('edit') || '';
+  const requestedPreset = searchParams.get('preset') || '';
+  const requestedGalleryId = searchParams.get('gallery_id') || '';
+  const wizardKey = `${editId || 'create'}:${requestedPreset}:${requestedGalleryId}`;
+  return <AlgorithmWizardInner key={wizardKey} />;
 }

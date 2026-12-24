@@ -48,6 +48,17 @@
   font-size: 11px;
 }
 
+.reid-toolbar {
+  margin-bottom: 16px;
+}
+
+.reid-loading-state {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 220px;
+}
+
 .reid-catalog {
   margin-bottom: 24px;
 }
