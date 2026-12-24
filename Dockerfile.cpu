@@ -3,8 +3,8 @@
 # 适用于无GPU的测试和开发环境
 # ============================================
 
-# 使用官方Python 3.10 slim镜像
-FROM python:3.10-slim-bullseye AS runtime-base
+# 使用官方Python 3.11 slim镜像（Debian 12 bookworm，与 Dockerfile.control / Dockerfile.rk 一致）
+FROM python:3.11-slim-bookworm AS runtime-base
 
 # 设置环境变量
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -26,18 +26,23 @@ WORKDIR /app
 ARG DEBIAN_MIRROR=
 RUN set -eux; \
     if [ -n "${DEBIAN_MIRROR}" ]; then \
-      sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g; s|security.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list; \
+      for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do \
+        if [ -f "$f" ]; then \
+          sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g; s|security.debian.org|${DEBIAN_MIRROR}|g" "$f"; \
+        fi; \
+      done; \
     fi; \
     echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries; \
     echo 'Acquire::http::Pipeline-Depth "0";' >> /etc/apt/apt.conf.d/80-retries; \
     i=0; \
     until apt-get update && apt-get install -y --no-install-recommends --fix-missing \
+        ca-certificates \
         libglib2.0-0 \
         libsm6 \
         libxext6 \
         libxrender-dev \
         libgomp1 \
-        libgl1-mesa-glx \
+        libgl1 \
         fonts-wqy-zenhei \
         ffmpeg \
         libavcodec-dev \
