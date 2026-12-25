@@ -1,13 +1,13 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useMemo } from 'react';
-import { Badge, Tag, Space, Descriptions, Image } from 'antd';
-import Button from '@/components/common/AppButton';
+import { Alert, Tag, Space, Descriptions, Image } from 'antd';
+import { AppButton as Button, AppModal, StatusBadge } from '@/components/common';
+import { appPalette } from '@/theme';
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
   ClockCircleOutlined,
   MinusCircleOutlined,
-  LoadingOutlined,
   CloseOutlined,
 } from '@ant-design/icons';
 import ReactFlow, {
@@ -23,12 +23,10 @@ import ReactFlow, {
   MarkerType,
   Handle,
   getBezierPath,
-  EdgeLabelRenderer,
   EdgeText,
 } from 'reactflow';
 import 'reactflow/dist/style.css';
 import './TestResultModal.css';
-import AppModal from '@/components/common/AppModal';
 
 export interface TestResultModalProps {
   visible: boolean;
@@ -77,7 +75,7 @@ const SkippedEdge = ({
           y={(sourceY + targetY) / 2}
           className="edge-skipped-mark"
         >
-          <CloseOutlined style={{ fontSize: 16, color: '#ff4d4f' }} />
+          <CloseOutlined style={{ fontSize: 14, color: 'var(--app-on-solid)' }} />
         </EdgeText>
       )}
     </>
@@ -111,12 +109,16 @@ const TestResultNode = ({ data, selected }: { data: any; selected?: boolean }) =
   };
 
   const getStatusBadge = () => {
-    if (isGateSkipped) return <Tag color="default">{tr("跳过")}</Tag>;
-    if (isAbsent || !testResult) return <Tag color="default">{tr("未执行")}</Tag>;
-    if (testResult.success) {
-      return <Tag color="success">{tr("成功")}</Tag>;
+    if (isGateSkipped) {
+      return <Tag color="default" icon={<MinusCircleOutlined />}>{tr("跳过")}</Tag>;
     }
-    return <Tag color="error">{tr("失败")}</Tag>;
+    if (isAbsent || !testResult) {
+      return <Tag color="default" icon={<CloseCircleOutlined />}>{tr("未执行")}</Tag>;
+    }
+    if (testResult.success) {
+      return <Tag color="success" icon={<CheckCircleOutlined />}>{tr("成功")}</Tag>;
+    }
+    return <Tag color="error" icon={<CloseCircleOutlined />}>{tr("失败")}</Tag>;
   };
 
   return (
@@ -135,95 +137,95 @@ const TestResultNode = ({ data, selected }: { data: any; selected?: boolean }) =
       <div className="node-header">
         {getStatusIcon()}
         <span className="node-label">{label}</span>
-        <span className="node-type-tag">{nodeType}</span>
+        <Tag>{nodeType}</Tag>
       </div>
 
-      {testResult && (
-        <div className="node-body">
-          {!isGateSkipped && <div className="node-status">{getStatusBadge()}</div>}
+      <div className="node-body">
+        <div className="node-status">{getStatusBadge()}</div>
 
-          {testResult.execution_time !== undefined && (
-            <div className="node-metric">
-              <ClockCircleOutlined />
-              <span>{testResult.execution_time}ms</span>
-            </div>
-          )}
+        {testResult && (
+          <>
+            {testResult.execution_time !== undefined && (
+              <div className="node-metric">
+                <ClockCircleOutlined />
+                <span>{testResult.execution_time}ms</span>
+              </div>
+            )}
 
-          {testResult.data?.detection_count !== undefined && (
-            <div className="node-metric">
-              <span>{tr("检测:")} {testResult.data.detection_count} {tr("个")}</span>
-            </div>
-          )}
+            {testResult.data?.detection_count !== undefined && (
+              <div className="node-metric">
+                <span>{tr("检测:")} {testResult.data.detection_count} {tr("个")}</span>
+              </div>
+            )}
 
-          {/* ROI 过滤提示 */}
-          {testResult.data?.debug_info?.roi_filter_enabled && (
-            <div className="node-metric" style={{ color: 'var(--app-warning)', fontSize: '11px' }}>
-              <span>ROI: {testResult.data.debug_info.detections_before_roi} → {testResult.data.detection_count}</span>
-            </div>
-          )}
+            {/* ROI 过滤提示 */}
+            {testResult.data?.debug_info?.roi_filter_enabled && (
+              <div className="node-metric" style={{ color: 'var(--app-warning)', fontSize: '11px' }}>
+                <span>ROI: {testResult.data.debug_info.detections_before_roi} → {testResult.data.detection_count}</span>
+              </div>
+            )}
 
-          {/* 追踪与 ReID 状态徽标 */}
-          {testResult.data?.debug_info?.backend && (
-            <div className="node-metric" style={{ fontSize: '11px', gap: 4, flexWrap: 'wrap' }}>
-              <Tag
-                color={testResult.data.debug_info.backend === 'botsort_reid' ? 'cyan' : 'default'}
-                style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}
-              >
-                {testResult.data.debug_info.backend === 'botsort_reid' ? 'ReID' : testResult.data.debug_info.backend}
-              </Tag>
-              {testResult.data.debug_info.reid_degraded_reason ? (
-                <Tag color="warning" style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>
-                  {tr("已降级")}
+            {/* 追踪与 ReID 状态徽标 */}
+            {testResult.data?.debug_info?.backend && (
+              <div className="node-metric" style={{ fontSize: '11px', gap: 4, flexWrap: 'wrap' }}>
+                <Tag
+                  color={testResult.data.debug_info.backend === 'botsort_reid' ? 'cyan' : 'default'}
+                  style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}
+                >
+                  {testResult.data.debug_info.backend === 'botsort_reid' ? 'ReID' : testResult.data.debug_info.backend}
                 </Tag>
-              ) : testResult.data.debug_info.backend === 'botsort_reid' ? (
-                <Tag color="success" style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>
-                  {tr("正常")}
-                </Tag>
-              ) : null}
-            </div>
-          )}
+                {testResult.data.debug_info.reid_degraded_reason ? (
+                  <Tag color="warning" style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>
+                    {tr("已降级")}
+                  </Tag>
+                ) : testResult.data.debug_info.backend === 'botsort_reid' ? (
+                  <Tag color="success" style={{ marginInlineEnd: 0, fontSize: 10, lineHeight: '16px', paddingInline: 5 }}>
+                    {tr("正常")}
+                  </Tag>
+                ) : null}
+              </div>
+            )}
 
-          {/* 条件节点结果提示 */}
-          {nodeType === 'condition' && testResult.data?.debug_info && (
-            <div className="node-metric" style={{ color: testResult.data.condition_passed ? '#52c41a' : '#ff4d4f', fontSize: '11px' }}>
-              <span>{testResult.data.condition_passed ? tr("通过") : tr("未通过")}</span>
-            </div>
-          )}
+            {/* 条件节点结果提示 */}
+            {nodeType === 'condition' && testResult.data?.debug_info && (
+              <div className="node-metric" style={{ color: testResult.data.condition_passed ? 'var(--app-success)' : 'var(--app-danger)', fontSize: '11px' }}>
+                <span>{testResult.data.condition_passed ? tr("通过") : tr("未通过")}</span>
+              </div>
+            )}
 
-          {(nodeType === 'http_request' || nodeType === 'httpRequest') && (
-            <div className="node-metric" style={{ color: testResult.data?.request_success ? '#13c2c2' : '#ff4d4f', fontSize: '11px' }}>
-              <span>{testResult.data?.status_code || tr("请求失败")} · {testResult.data?.duration_ms ?? '-'}ms</span>
-            </div>
-          )}
+            {(nodeType === 'http_request' || nodeType === 'httpRequest') && (
+              <div className="node-metric" style={{ color: testResult.data?.request_success ? 'var(--app-info)' : 'var(--app-danger)', fontSize: '11px' }}>
+                <span>{testResult.data?.status_code || tr("请求失败")} · {testResult.data?.duration_ms ?? '-'}ms</span>
+              </div>
+            )}
 
-          {/* 告警节点触发提示 */}
-          {(nodeType === 'alert' || nodeType === 'output') && testResult.data?.debug_info && (
-            <div className="node-metric" style={{ color: testResult.data.debug_info.alert_triggered ? '#52c41a' : '#8c8c8c', fontSize: '11px' }}>
-              <span>{testResult.data.debug_info.alert_triggered ? tr("✓ 触发告警") : tr("✗ 未触发")}</span>
-            </div>
-          )}
+            {/* 告警节点触发提示 */}
+            {(nodeType === 'alert' || nodeType === 'output') && testResult.data?.debug_info && (
+              <div className="node-metric" style={{ color: testResult.data.debug_info.alert_triggered ? 'var(--app-success)' : 'var(--app-text-muted)', fontSize: '11px' }}>
+                <span>{testResult.data.debug_info.alert_triggered ? tr("✓ 触发告警") : tr("✗ 未触发")}</span>
+              </div>
+            )}
 
-          {nodeType === 'webhook' && testResult.data?.delivery_status && (
-            <div className="node-metric" style={{ color: testResult.data.delivery_status === 'preview' ? '#13c2c2' : '#8c8c8c', fontSize: '11px' }}>
-              <span>{testResult.data.delivery_status === 'preview' ? tr("✓ 已生成推送预览") : tr("未推送")}</span>
-            </div>
-          )}
+            {nodeType === 'webhook' && testResult.data?.delivery_status && (
+              <div className="node-metric" style={{ color: testResult.data.delivery_status === 'preview' ? 'var(--app-info)' : 'var(--app-text-muted)', fontSize: '11px' }}>
+                <span>{testResult.data.delivery_status === 'preview' ? tr("✓ 已生成推送预览") : tr("未推送")}</span>
+              </div>
+            )}
 
-          {testResult.data?.message && (
-            <div className="node-message">{testResult.data.message}</div>
-          )}
-        </div>
-      )}
-
-      {(isGateSkipped || isAbsent) && (
-        <div className="node-skipped-badge">
-          {isGateSkipped ? <MinusCircleOutlined /> : <CloseCircleOutlined />}
-          {isGateSkipped ? tr(" 跳过") : tr(" 未执行")}
-        </div>
-      )}
+            {testResult.data?.message && (
+              <div className="node-message">{testResult.data.message}</div>
+            )}
+          </>
+        )}
+      </div>
 
       {testResult?.error && (
-        <div className="node-error">{testResult.error}</div>
+        <Alert
+          className="node-error"
+          type="error"
+          showIcon
+          message={testResult.error}
+        />
       )}
 
       {/* 连接点 - Output Handle */}
@@ -366,9 +368,11 @@ const TestResultModal: React.FC<TestResultModalProps> = ({
               <span className="title-metric">
                 {tr("执行节点:")} <strong>{testResult.nodes?.length || 0}</strong> {tr("个")}
               </span>
-              <span className={`title-status ${testResult.success ? 'success' : 'error'}`}>
-                {testResult.success ? tr("测试通过") : tr("测试失败")}
-              </span>
+              <StatusBadge
+                tone={testResult.success ? 'success' : 'danger'}
+                size="small"
+                text={testResult.success ? tr("测试通过") : tr("测试失败")}
+              />
             </Space>
           )}
         </div>
@@ -391,10 +395,10 @@ const TestResultModal: React.FC<TestResultModalProps> = ({
             <MiniMap
               nodeColor={(node) => {
                 const testResult = node.data?.testResult;
-                if (node.data?.isGateSkipped || node.data?.isAbsent) return '#d9d9d9';
-                if (!testResult) return '#d9d9d9';
-                if (testResult.success) return '#52c41a';
-                return '#ff4d4f';
+                if (node.data?.isGateSkipped || node.data?.isAbsent) return appPalette.line;
+                if (!testResult) return appPalette.line;
+                if (testResult.success) return appPalette.success;
+                return appPalette.danger;
               }}
             />
           </ReactFlow>
@@ -406,11 +410,12 @@ const TestResultModal: React.FC<TestResultModalProps> = ({
             <div className="detail-header">
               <h3>{tr("节点详情")}</h3>
               <Button
-                type="text"
+                variant="text"
                 size="small"
+                iconOnly
+                aria-label={tr("关闭")}
                 icon={<CloseOutlined />}
                 onClick={() => setSelectedNode(null)}
-                className="detail-close-btn"
               />
             </div>
             <div className="detail-content">
@@ -439,7 +444,7 @@ const TestResultModal: React.FC<TestResultModalProps> = ({
 
                     {selectedNode.data.testResult.error ? (
                       <Descriptions.Item label={tr("错误信息")}>
-                        <span style={{ color: '#ff4d4f' }}>
+                        <span style={{ color: 'var(--app-danger)' }}>
                           {selectedNode.data.testResult.error}
                         </span>
                       </Descriptions.Item>
@@ -453,22 +458,22 @@ const TestResultModal: React.FC<TestResultModalProps> = ({
 
                         {/* ROI 过滤调试信息 */}
                         {selectedNode.data.testResult.data?.debug_info?.roi_filter_enabled && (
-                          <Descriptions.Item label={<span style={{ color: '#faad14', fontWeight: 500 }}>{tr("🔍 ROI 过滤详情")}</span>}>
+                          <Descriptions.Item label={<span style={{ color: 'var(--app-warning)', fontWeight: 500 }}>{tr("🔍 ROI 过滤详情")}</span>}>
                             <Space direction="vertical" size="small" style={{ width: '100%' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: '#8c8c8c' }}>{tr("过滤前:")}</span>
+                                <span style={{ color: 'var(--app-text-muted)' }}>{tr("过滤前:")}</span>
                                 <Tag color="orange" style={{ margin: 0 }}>
                                   {selectedNode.data.testResult.data.debug_info.detections_before_roi} {tr("个")}
                                 </Tag>
                               </div>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: '#8c8c8c' }}>{tr("过滤后:")}</span>
+                                <span style={{ color: 'var(--app-text-muted)' }}>{tr("过滤后:")}</span>
                                 <Tag color="green" style={{ margin: 0 }}>
                                   {selectedNode.data.testResult.data.detection_count} {tr("个")}
                                 </Tag>
                               </div>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: '#8c8c8c' }}>{tr("过滤掉:")}</span>
+                                <span style={{ color: 'var(--app-text-muted)' }}>{tr("过滤掉:")}</span>
                                 <Tag color="red" style={{ margin: 0 }}>
                                   {selectedNode.data.testResult.data.debug_info.roi_filtered_count} {tr("个")}
                                 </Tag>
@@ -479,22 +484,22 @@ const TestResultModal: React.FC<TestResultModalProps> = ({
 
                         {/* 条件节点调试信息 */}
                         {selectedNode.data?.nodeType === 'condition' && selectedNode.data.testResult.data?.debug_info?.condition_kind !== 'http_value' && (
-                          <Descriptions.Item label={<span style={{ color: '#1890ff', fontWeight: 500 }}>{tr("⚖️ 条件判断详情")}</span>}>
+                          <Descriptions.Item label={<span style={{ color: 'var(--app-info)', fontWeight: 500 }}>{tr("⚖️ 条件判断详情")}</span>}>
                             <Space direction="vertical" size="small" style={{ width: '100%' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: '#8c8c8c' }}>{tr("检测数量:")}</span>
+                                <span style={{ color: 'var(--app-text-muted)' }}>{tr("检测数量:")}</span>
                                 <Tag color="blue" style={{ margin: 0 }}>
                                   {selectedNode.data.testResult.data.debug_info.detection_count} {tr("个")}
                                 </Tag>
                               </div>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: '#8c8c8c' }}>{tr("判断条件:")}</span>
+                                <span style={{ color: 'var(--app-text-muted)' }}>{tr("判断条件:")}</span>
                                 <Tag color="purple" style={{ margin: 0 }}>
                                   {selectedNode.data.testResult.data.debug_info.comparison_type} {selectedNode.data.testResult.data.debug_info.target_count}
                                 </Tag>
                               </div>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: '#8c8c8c' }}>{tr("判断结果:")}</span>
+                                <span style={{ color: 'var(--app-text-muted)' }}>{tr("判断结果:")}</span>
                                 <Tag color={selectedNode.data.testResult.data.debug_info.condition_result === '通过' ? 'success' : 'error'} style={{ margin: 0 }}>
                                   {tr(selectedNode.data.testResult.data.debug_info.condition_result)}
                                 </Tag>
@@ -530,7 +535,7 @@ const TestResultModal: React.FC<TestResultModalProps> = ({
                             </Descriptions.Item>
                             {selectedNode.data.testResult.data?.error ? (
                               <Descriptions.Item label={tr("请求错误")}>
-                                <pre style={{ margin: 0, whiteSpace: 'pre-wrap', color: '#ff4d4f' }}>
+                                <pre style={{ margin: 0, whiteSpace: 'pre-wrap', color: 'var(--app-danger)' }}>
                                   {JSON.stringify(selectedNode.data.testResult.data.error, null, 2)}
                                 </pre>
                               </Descriptions.Item>
@@ -540,22 +545,22 @@ const TestResultModal: React.FC<TestResultModalProps> = ({
 
                         {/* 告警节点调试信息 */}
                         {(selectedNode.data?.nodeType === 'alert' || selectedNode.data?.nodeType === 'output') && selectedNode.data.testResult.data?.debug_info && (
-                          <Descriptions.Item label={<span style={{ color: '#52c41a', fontWeight: 500 }}>{tr("🚨 告警触发详情")}</span>}>
+                          <Descriptions.Item label={<span style={{ color: 'var(--app-success)', fontWeight: 500 }}>{tr("🚨 告警触发详情")}</span>}>
                             <Space direction="vertical" size="small" style={{ width: '100%' }}>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: '#8c8c8c' }}>{tr("检测数量:")}</span>
+                                <span style={{ color: 'var(--app-text-muted)' }}>{tr("检测数量:")}</span>
                                 <Tag color="blue" style={{ margin: 0 }}>
                                   {selectedNode.data.testResult.data.debug_info.detection_count} {tr("个")}
                                 </Tag>
                               </div>
                               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <span style={{ color: '#8c8c8c' }}>{tr("触发状态:")}</span>
+                                <span style={{ color: 'var(--app-text-muted)' }}>{tr("触发状态:")}</span>
                                 <Tag color={selectedNode.data.testResult.data.debug_info.alert_triggered ? 'success' : 'default'} style={{ margin: 0 }}>
                                   {selectedNode.data.testResult.data.debug_info.trigger_reason}
                                 </Tag>
                               </div>
                               {selectedNode.data.testResult.data.debug_info.upstream_node_id && (
-                                <div style={{ fontSize: '12px', color: '#8c8c8c' }}>
+                                <div style={{ fontSize: '12px', color: 'var(--app-text-muted)' }}>
                                   {tr("上游节点:")} {selectedNode.data.testResult.data.debug_info.upstream_node_id}
                                 </div>
                               )}

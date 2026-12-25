@@ -547,7 +547,7 @@ const FaceGalleriesPage: React.FC = () => {
         return (
           <div className="template-health">
             <div><span>{ready} {tr("张可用")}</span><span>{tr("建议 3–5 张")}</span></div>
-            <Progress percent={percent} showInfo={false} size="small" strokeColor="#0f766e" />
+            <Progress percent={percent} showInfo={false} size="small" strokeColor="var(--app-success)" />
           </div>
         );
       },
@@ -1160,6 +1160,7 @@ const FaceGalleriesPage: React.FC = () => {
         kind="form"
         size="sm"
         title={tr("添加人员")}
+        description={tr("录入人员编号与姓名后即可上传人脸特征照片")}
         open={personModalOpen}
         onCancel={() => setPersonModalOpen(false)}
         onOk={submitPerson}
@@ -1177,6 +1178,7 @@ const FaceGalleriesPage: React.FC = () => {
         kind="form"
         size="md"
         title={trf("录入人脸 · __VAR0__", [templatePerson?.name || ''])}
+        description={tr("选择清晰正脸照片")}
         open={Boolean(templatePerson)}
         onCancel={() => { setTemplatePerson(undefined); setTemplateFiles([]); }}
         onOk={submitTemplate}
@@ -1240,6 +1242,7 @@ const FaceGalleriesPage: React.FC = () => {
         kind="form"
         size="md"
         title={tr("新建逻辑模型包")}
+        description={tr("定义跨平台人脸模型的契约与输出维度")}
         open={bundleModalOpen}
         onCancel={() => setBundleModalOpen(false)}
         onOk={submitBundle}
@@ -1332,6 +1335,7 @@ const FaceGalleriesPage: React.FC = () => {
         kind="inspect"
         size="md"
         title={tr("阈值离线评估")}
+        description={tr("基于库内正负样本对估计推荐匹配阈值")}
         open={Boolean(calibration)}
         onCancel={() => setCalibration(undefined)}
         onOk={applyCalibration}

@@ -42,12 +42,12 @@
 }
 
 .workflow-debug-modal__stats label {
-  color: var(--app-text-subtle);
+  color: var(--app-text-muted);
 }
 
 .workflow-debug-modal__stats strong {
   color: var(--app-text);
-  font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-family: var(--app-font-mono);
   font-weight: 600;
 }
 
@@ -57,19 +57,6 @@
   gap: 8px;
   font-size: 12px;
   color: var(--app-text-muted);
-}
-
-.workflow-debug-modal__notice {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  border: 1px solid rgba(180, 83, 9, 0.22);
-  border-radius: var(--app-radius-s);
-  background: var(--app-warning-soft);
-  color: var(--app-warning);
-  font-size: 12px;
-  line-height: 1.5;
 }
 
 .workflow-debug-modal__toolbar {
@@ -105,7 +92,7 @@
 
 .workflow-debug-level-chip em {
   font-style: normal;
-  font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-family: var(--app-font-mono);
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   opacity: 0.85;
@@ -195,7 +182,7 @@
 }
 
 .workflow-debug-log-list {
-  font-family: SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-family: var(--app-font-mono);
   font-size: 12px;
   line-height: 1.55;
   font-variant-numeric: tabular-nums;
@@ -215,16 +202,16 @@
 }
 
 .workflow-debug-log-row--warning {
-  background: rgba(180, 83, 9, 0.04);
+  background: color-mix(in srgb, var(--app-warning) 6%, transparent);
 }
 
 .workflow-debug-log-row--error {
-  background: rgba(190, 18, 60, 0.05);
+  background: color-mix(in srgb, var(--app-danger) 6%, transparent);
 }
 
 .workflow-debug-log-row__seq {
   flex: 0 0 46px;
-  color: var(--app-text-subtle);
+  color: var(--app-text-muted);
   text-align: right;
   user-select: none;
 }

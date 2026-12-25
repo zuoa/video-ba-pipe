@@ -1,11 +1,11 @@
 import { tr } from '@/i18n/tr';
 import React, { useState } from 'react';
-import { Alert, Button as AntButton, Form, Input, Select, Row, Col, message, Upload, Radio, Switch } from 'antd';
+import { Alert, Form, Input, Select, Row, Col, message, Upload, Radio, Switch } from 'antd';
 import { InboxOutlined } from '@ant-design/icons';
 import { useNavigate } from '@umijs/max';
 import { uploadModel, importModelFromSource } from '@/services/api';
 import type { RcFile, UploadFile } from 'antd/es/upload/interface';
-import AppModal from '@/components/common/AppModal';
+import { AppButton, AppModal } from '@/components/common';
 
 const { TextArea } = Input;
 const { Dragger } = Upload;
@@ -167,6 +167,7 @@ const UploadModal: React.FC<UploadModalProps> = ({ visible, onCancel, onSuccess 
 
   return (
     <AppModal
+      kind="form"
       title={tr("导入模型")}
       description={tr("从本地、URL 或 Hugging Face 添加可供算法使用的模型")}
       open={visible}
@@ -184,19 +185,19 @@ const UploadModal: React.FC<UploadModalProps> = ({ visible, onCancel, onSuccess 
       <Alert
         type="info"
         showIcon
-        style={{ marginTop: 12 }}
         message={tr("行人 ReID 特征模型请在“行人 ReID”页面单独上传并校验，以便按平台自动选择 ONNX / TensorRT / RKNN 制品。")}
         action={
-          <AntButton
+          <AppButton
             size="small"
-            type="link"
+            variant="text"
+            tone="info"
             onClick={() => {
               handleCancel();
               navigate('/reid-models');
             }}
           >
             {tr("前往行人 ReID")}
-          </AntButton>
+          </AppButton>
         }
       />
       <Form
@@ -349,7 +350,7 @@ const UploadModal: React.FC<UploadModalProps> = ({ visible, onCancel, onSuccess 
           <Form.Item label={tr("模型文件")} required>
             <Dragger {...uploadProps} style={{ padding: '20px 0' }}>
               <p className="ant-upload-drag-icon">
-                <InboxOutlined style={{ fontSize: 48, color: '#d9d9d9' }} />
+                <InboxOutlined style={{ fontSize: 48, color: 'var(--app-text-muted)' }} />
               </p>
               <p className="ant-upload-text">{tr("点击或拖拽文件到此区域上传")}</p>
               <p className="ant-upload-hint">

@@ -36,7 +36,7 @@
 .transfer-device-rail strong {
   overflow: hidden;
   color: var(--app-text);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--app-font-mono);
   font-size: 15px;
   text-overflow: ellipsis;
   white-space: nowrap;

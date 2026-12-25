@@ -6,7 +6,6 @@ import Button from '@/components/common/AppButton';
 import {
   LeftOutlined,
   RightOutlined,
-  VideoCameraOutlined,
   PlayCircleOutlined,
   FileImageOutlined,
   ApartmentOutlined,
@@ -19,10 +18,38 @@ import {
 } from '@ant-design/icons';
 import { Alert, Task, DetectionImage, WindowStats, getAlertTypeConfig } from '../types';
 import { buildAlertVideoUrls } from '@/utils/media';
-import AppModal from '@/components/common/AppModal';
+import { AppEmptyState, AppModal, StatusBadge } from '@/components/common';
+import type { SemanticTone } from '@/components/common/AppButton';
 import './AlertDetailModal.css';
 
 const { Text } = Typography;
+
+const getAlertDetailTheme = (alertType: string): {
+  tone: SemanticTone;
+  accent: string;
+  accentSoft: string;
+} => {
+  const lower = String(alertType || '').toLowerCase();
+  if (lower === 'error' || lower === 'critical') {
+    return {
+      tone: 'danger',
+      accent: 'var(--app-danger)',
+      accentSoft: 'var(--app-danger-soft)',
+    };
+  }
+  if (lower === 'warning' || lower === 'phone_detection_2stage') {
+    return {
+      tone: 'warning',
+      accent: 'var(--app-warning)',
+      accentSoft: 'var(--app-warning-soft)',
+    };
+  }
+  return {
+    tone: 'info',
+    accent: 'var(--app-info)',
+    accentSoft: 'var(--app-info-soft)',
+  };
+};
 
 interface AlertDetailModalProps {
   visible: boolean;
@@ -115,29 +142,39 @@ const VideoPreview: React.FC<{
 
   if (!currentSrc) {
     return (
-      <div className={`alertDetail__videoFallback ${compact ? 'is-compact' : ''}`}>
-        <VideoCameraOutlined />
-        <strong>{trf("__VAR0__暂不可用", [title])}</strong>
-        <span>{tr("未生成可播放的视频地址。")}</span>
+      <div className={`alertDetail__videoState ${compact ? 'is-compact' : ''}`}>
+        <AppEmptyState
+          compact
+          title={trf("__VAR0__暂不可用", [title])}
+          description={tr("未生成可播放的视频地址。")}
+        />
       </div>
     );
   }
 
   if (failed) {
     return (
-      <div className={`alertDetail__videoFallback ${compact ? 'is-compact' : ''}`}>
-        <VideoCameraOutlined />
-        <strong>{trf("__VAR0__无法播放", [title])}</strong>
-        <span>{tr("文件已返回，但浏览器无法解码该编码。告警录像需要 H.264。")}</span>
-        <span className="alertDetail__videoFallbackPath">{rawPath}</span>
-        <div className="alertDetail__videoFallbackActions">
-          <Button size="small" icon={<ReloadOutlined />} onClick={handleRetry}>
-            {tr("重试")}
-          </Button>
-          <Button size="small" type="link" icon={<LinkOutlined />} href={currentSrc} target="_blank">
-            {tr("新窗口打开")}
-          </Button>
-        </div>
+      <div className={`alertDetail__videoState ${compact ? 'is-compact' : ''}`}>
+        <AppEmptyState
+          compact
+          title={trf("__VAR0__无法播放", [title])}
+          description={
+            <div className="alertDetail__videoStateDesc">
+              <span>{tr("文件已返回，但浏览器无法解码该编码。告警录像需要 H.264。")}</span>
+              {rawPath ? <span className="alertDetail__videoFallbackPath">{rawPath}</span> : null}
+            </div>
+          }
+          action={
+            <Space size={8} wrap>
+              <Button size="small" variant="outline" tone="info" icon={<ReloadOutlined />} onClick={handleRetry}>
+                {tr("重试")}
+              </Button>
+              <Button size="small" variant="text" tone="info" icon={<LinkOutlined />} href={currentSrc} target="_blank">
+                {tr("新窗口打开")}
+              </Button>
+            </Space>
+          }
+        />
       </div>
     );
   }
@@ -197,6 +234,7 @@ const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
   const task = tasks.find(t => t.id === alert.task_id);
   const taskName = task?.name || trf("任务 #__VAR0__", [alert.task_id]);
   const alertTypeConfig = getAlertTypeConfig(alert.alert_type);
+  const alertTheme = getAlertDetailTheme(alert.alert_type);
   const windowStats = safeParseJson<Partial<WindowStats> & {
     reid_summary?: {
       backend?: string;
@@ -300,7 +338,7 @@ const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
       footer={null}
       kind="detail"
       size="xl"
-      bodyMode="canvas"
+      bodyMode="scroll"
       className="alertDetailModal"
       title={
         <div className="alertDetailModal__toolbar">
@@ -315,6 +353,7 @@ const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
           </div>
           <Space className="alertDetailModal__toolbarActions" size="small">
             <Button
+              size="small"
               icon={<LeftOutlined />}
               onClick={() => onNavigate('prev')}
               disabled={currentIndex === 0}
@@ -322,6 +361,7 @@ const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
               {tr("上一条")}
             </Button>
             <Button
+              size="small"
               icon={<RightOutlined />}
               onClick={() => onNavigate('next')}
               disabled={currentIndex === total - 1}
@@ -335,20 +375,24 @@ const AlertDetailModal: React.FC<AlertDetailModalProps> = ({
       <div
         className="alertDetail"
         style={{
-          ['--alert-accent' as string]: alertTypeConfig.color,
-          ['--alert-accent-soft' as string]: alertTypeConfig.bgColor,
-          ['--alert-accent-border' as string]: alertTypeConfig.borderColor,
+          ['--alert-accent' as string]: alertTheme.accent,
+          ['--alert-accent-soft' as string]: alertTheme.accentSoft,
         }}
       >
         <section className="alertDetail__header">
           <div className="alertDetail__headerMain">
             <div className="alertDetail__headerTags">
-              <span className="alertDetail__typePill">{alertTypeConfig.label}</span>
+              <StatusBadge
+                status="ALERT_TYPE"
+                tone={alertTheme.tone}
+                size="small"
+                showIcon={false}
+                text={alertTypeConfig.label}
+              />
               {alert.workflow_id && (
-                <span className="alertDetail__workflowPill">
-                  <ApartmentOutlined />
-                  <span>{alert.workflow_name || trf("流程编排 #__VAR0__", [alert.workflow_id])}</span>
-                </span>
+                <Tag icon={<ApartmentOutlined />} className="alertDetail__workflowTag">
+                  {alert.workflow_name || trf("流程编排 #__VAR0__", [alert.workflow_id])}
+                </Tag>
               )}
             </div>
             <p className="alertDetail__headerMessage">

@@ -273,5 +273,6 @@ export const uiTemplatesEnglish: Record<string, string> = {
   "（记录 #__VAR0__）": "(Record #__VAR0__)",
   "，__VAR0__ 个失败": ", __VAR0__ failed",
   "已解锁账号 __VAR0__": "Unlocked account __VAR0__",
-  "锁定至 __VAR0__": "Locked until __VAR0__"
+  "锁定至 __VAR0__": "Locked until __VAR0__",
+  "__VAR0__ 测试失败: __VAR1__": "__VAR0__ test failed: __VAR1__"
 };

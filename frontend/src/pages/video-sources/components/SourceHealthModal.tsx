@@ -38,9 +38,9 @@ interface SourceHealthModalProps {
 
 function frameColor(t: number | null | undefined): string {
   if (typeof t !== 'number') return 'inherit';
-  if (t > NO_FRAME_CRITICAL) return '#cf1322';
-  if (t > NO_FRAME_WARNING) return '#d48806';
-  return '#389e0d';
+  if (t > NO_FRAME_CRITICAL) return 'var(--app-danger)';
+  if (t > NO_FRAME_WARNING) return 'var(--app-warning)';
+  return 'var(--app-success)';
 }
 
 function healthBadge(detail: SourceHealthDetail): {
@@ -103,7 +103,7 @@ const SourceHealthModal: React.FC<SourceHealthModalProps> = ({
             <span style={{ color, fontWeight: 600 }}>
               {typeof t === 'number' ? trf("__VAR0__ 秒", [t.toFixed(1)]) : '—'}
             </span>
-            <span style={{ color: '#999', marginLeft: 8, fontSize: 12 }}>
+            <span style={{ color: 'var(--app-text-muted)', marginLeft: 8, fontSize: 12 }}>
               {trf("（>__VAR0__s 预警，>__VAR1__s 危险）", [NO_FRAME_WARNING, NO_FRAME_CRITICAL])}
             </span>
           </Descriptions.Item>
@@ -123,7 +123,7 @@ const SourceHealthModal: React.FC<SourceHealthModalProps> = ({
           )}
           {detail.error && (
             <Descriptions.Item label={tr("异常信息")} span={2}>
-              <span style={{ color: '#cf1322' }}>{detail.error}</span>
+              <span style={{ color: 'var(--app-danger)' }}>{detail.error}</span>
             </Descriptions.Item>
           )}
         </Descriptions>

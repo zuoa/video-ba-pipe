@@ -1,8 +1,8 @@
 import { tr } from '@/i18n/tr';
 import React, { useState, useEffect, useRef } from 'react';
-import { Button, Tooltip } from 'antd';
-import { ReloadOutlined, CloseOutlined, WarningOutlined, CameraOutlined } from '@ant-design/icons';
-import AppModal from '@/components/common/AppModal';
+import { Spin, Tooltip } from 'antd';
+import { ReloadOutlined, CameraOutlined } from '@ant-design/icons';
+import { AppButton, AppEmptyState, AppModal, StatusBadge } from '@/components/common';
 import './DetectionFrameModal.css';
 
 export interface DetectionFrameModalProps {
@@ -50,7 +50,6 @@ const DetectionFrameModal: React.FC<DetectionFrameModalProps> = ({ open, sourceC
   }, [open]);
 
   const handlePrimaryError = () => {
-    // 检测帧不存在/过期 -> 回退原始快照
     if (!triedFallbackRef.current) {
       triedFallbackRef.current = true;
       setPhase('fallback');
@@ -67,49 +66,66 @@ const DetectionFrameModal: React.FC<DetectionFrameModalProps> = ({ open, sourceC
       onCancel={onClose}
       footer={null}
       kind="media"
-      size="full"
+      size="xl"
       centered
       width="min(1200px, calc(100vw - 40px))"
       className="detection-frame-modal"
       title={
         <span className="df-title">
           <CameraOutlined />
-          {tr("最新检测帧")}{name ? ` · ${name}` : ''}
+          <span>{tr("最新检测帧")}{name ? ` · ${name}` : ''}</span>
         </span>
       }
-      closeIcon={
-        <div className="df-close-btn">
-          <CloseOutlined />
-        </div>
-      }
+      description={tr("每 4 秒自动刷新检测快照，无检测结果时自动回退至原始画面")}
     >
       <div className="df-container">
         <div className="df-toolbar">
           <div className="df-info">
-            {phase === 'detection' && <span className="df-badge df-badge-ok">{tr("检测帧")}</span>}
-            {phase === 'fallback' && (
-              <span className="df-badge df-badge-warn">{tr("暂无检测 · 显示原始画面")}</span>
+            {phase === 'detection' && (
+              <StatusBadge status="RUNNING" tone="success" size="small" text={tr("检测帧")} />
             )}
-            {phase === 'loading' && <span className="df-badge df-badge-muted">{tr("加载中…")}</span>}
+            {phase === 'fallback' && (
+              <StatusBadge status="DRAINING" tone="warning" size="small" text={tr("暂无检测 · 显示原始画面")} />
+            )}
+            {phase === 'loading' && (
+              <StatusBadge status="STARTING" tone="info" size="small" text={tr("加载中…")} />
+            )}
+            {phase === 'error' && (
+              <StatusBadge status="ERROR" tone="danger" size="small" text={tr("画面不可用")} />
+            )}
           </div>
           <Tooltip title={tr("立即刷新")}>
-            <Button
+            <AppButton
               size="small"
+              variant="outline"
+              tone="info"
               icon={<ReloadOutlined />}
               onClick={refresh}
               className="df-refresh-btn"
             >
               {tr("刷新")}
-            </Button>
+            </AppButton>
           </Tooltip>
         </div>
 
-        <div className="df-image-wrapper">
+        <div className={`df-image-wrapper ${phase === 'error' ? 'df-image-wrapper--empty' : ''}`}>
           {phase === 'error' ? (
-            <div className="df-error">
-              <WarningOutlined className="error-icon" />
-              <div className="error-text">{tr("无法加载画面")}</div>
-            </div>
+            <AppEmptyState
+              compact
+              title={tr("无法加载画面")}
+              description={tr("请确认视频源在线且检测任务已生成快照")}
+              action={
+                <AppButton
+                  size="small"
+                  variant="outline"
+                  tone="info"
+                  icon={<ReloadOutlined />}
+                  onClick={refresh}
+                >
+                  {tr("重试")}
+                </AppButton>
+              }
+            />
           ) : (
             <img
               key={src}
@@ -126,8 +142,9 @@ const DetectionFrameModal: React.FC<DetectionFrameModalProps> = ({ open, sourceC
           )}
           {phase === 'loading' && (
             <div className="df-loading">
-              <div className="loading-spinner" />
-              <div className="loading-text">{tr("加载中...")}</div>
+              <Spin size="large" tip={tr("加载中...")}>
+                <div className="df-loading__placeholder" />
+              </Spin>
             </div>
           )}
         </div>

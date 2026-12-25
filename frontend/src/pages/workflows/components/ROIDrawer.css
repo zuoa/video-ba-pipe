@@ -11,70 +11,148 @@
   padding: 16px;
 }
 
-.roi-controls {
-  width: 260px;
+.roi-drawer-modal .roi-controls {
+  width: 280px;
   flex-shrink: 0;
   padding: 16px;
-  background: #fafafa;
-  border-radius: 8px;
+  background: var(--app-surface-muted);
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
   overflow-y: auto;
 }
 
-.control-divider {
-  height: 1px;
-  background: #e8e8e8;
-  margin: 12px 0;
+.roi-drawer-modal .roi-divider {
+  margin: 8px 0;
 }
 
-.stats {
+.roi-drawer-modal .roi-region-config {
+  background: var(--app-surface-strong);
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-xs);
   padding: 12px;
-  background: #fff;
-  border-radius: 6px;
+}
+
+.roi-drawer-modal .roi-region-config__title {
+  margin-bottom: 8px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.roi-drawer-modal .roi-region-config__label {
+  display: block;
+  margin-top: 10px;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.roi-drawer-modal .roi-saved-title {
+  margin-bottom: 8px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.roi-drawer-modal .roi-saved-list {
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+.roi-drawer-modal .roi-saved-item {
+  background: var(--app-surface-strong);
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-xs);
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+
+.roi-drawer-modal .roi-saved-item--editing {
+  background: var(--app-info-soft);
+  border-color: var(--app-info);
+}
+
+.roi-drawer-modal .roi-saved-item__row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.roi-drawer-modal .roi-saved-item__meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.roi-drawer-modal .roi-saved-item__name {
+  font-weight: 600;
   font-size: 13px;
-  color: #595959;
+  color: var(--app-text);
+  margin-bottom: 4px;
+}
+
+.roi-drawer-modal .roi-saved-item__count {
+  font-size: 11px;
+  color: var(--app-text-muted);
+  margin-top: 4px;
+}
+
+.roi-drawer-modal .stats {
+  padding: 10px 12px;
+  background: var(--app-surface-strong);
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-xs);
+  font-size: 13px;
+  color: var(--app-text-secondary);
   line-height: 1.8;
 }
 
-.roi-canvas-wrapper {
+.roi-drawer-modal .roi-canvas-wrapper {
   flex: 1;
+  min-width: 0;
   position: relative;
-  background: #000;
-  border-radius: 8px;
+  background: var(--app-night);
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.roi-canvas {
+.roi-drawer-modal .roi-canvas-wrapper--empty {
+  background: var(--app-surface-muted);
+}
+
+.roi-drawer-modal .roi-canvas {
   max-width: 100%;
   max-height: 100%;
   cursor: crosshair;
   display: block;
 }
 
-.canvas-loading,
-.canvas-empty {
+.roi-drawer-modal .canvas-loading,
+.roi-drawer-modal .canvas-empty {
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  inset: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  background: #000;
-  color: #fff;
+  padding: 24px;
 }
 
-.canvas-empty p {
-  margin-top: 16px;
-  font-size: 14px;
-  color: #8c8c8c;
+.roi-drawer-modal .canvas-loading {
+  background: var(--app-night);
+  color: var(--app-on-solid);
 }
 
-/* 响应式调整 */
+.roi-drawer-modal .canvas-loading .ant-spin .ant-spin-dot-item {
+  background: var(--app-signal-bright);
+}
+
+.roi-drawer-modal .canvas-loading .ant-spin-text {
+  color: color-mix(in srgb, var(--app-on-solid) 82%, transparent);
+}
+
 @media (max-width: 768px) {
   .roi-drawer-modal .roi-drawer-container {
     flex-direction: column;

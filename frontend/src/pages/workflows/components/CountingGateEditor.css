@@ -7,12 +7,14 @@
   display: grid;
   place-items: center;
   overflow: hidden;
-  border-radius: 8px;
-  background: #18222b;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-night);
 }
 
 .counting-gate-preview-empty {
-  min-height: 130px;
+  min-height: 180px;
+  background: var(--app-surface-muted);
 }
 
 .counting-gate-preview img {
@@ -34,6 +36,8 @@
 
 .counting-gate-instructions {
   margin: 10px 0 14px;
+  color: var(--app-text-secondary);
+  font-size: 13px;
 }
 
 .counting-gate-list {

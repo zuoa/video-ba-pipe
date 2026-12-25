@@ -1,6 +1,7 @@
 import React from 'react';
 import { Modal } from 'antd';
 import type { ModalProps } from 'antd';
+import '../AppButton/index.css';
 import './index.css';
 
 export type AppModalKind = 'form' | 'detail' | 'inspect' | 'media' | 'fullscreen';
@@ -33,6 +34,8 @@ const AppModal: React.FC<AppModalProps> = ({
   centered,
   maskClosable,
   keyboard = true,
+  okButtonProps,
+  cancelButtonProps,
   ...props
 }) => {
   const resolvedTitle = title ? (
@@ -45,6 +48,26 @@ const AppModal: React.FC<AppModalProps> = ({
     </div>
   ) : undefined;
 
+  const resolvedOkButtonProps = {
+    ...okButtonProps,
+    className: [
+      'app-button',
+      okButtonProps?.danger ? 'app-button--danger' : 'app-button--neutral',
+      'app-button--solid',
+      okButtonProps?.className,
+    ].filter(Boolean).join(' '),
+  };
+
+  const resolvedCancelButtonProps = {
+    ...cancelButtonProps,
+    className: [
+      'app-button',
+      'app-button--neutral',
+      'app-button--outline',
+      cancelButtonProps?.className,
+    ].filter(Boolean).join(' '),
+  };
+
   return (
     <Modal
       {...props}
@@ -53,6 +76,8 @@ const AppModal: React.FC<AppModalProps> = ({
       centered={centered ?? kind !== 'fullscreen'}
       maskClosable={maskClosable ?? (kind === 'detail' || kind === 'media')}
       keyboard={keyboard}
+      okButtonProps={resolvedOkButtonProps}
+      cancelButtonProps={resolvedCancelButtonProps}
       className={[
         'app-modal',
         `app-modal--${kind}`,

@@ -974,6 +974,7 @@ const ReIdModelsPage: React.FC = () => {
         kind="form"
         size="md"
         title={tr("添加行人 ReID 模型")}
+        description={tr("上传或下载行人 ReID 特征模型并完成校验")}
         open={createOpen}
         onCancel={closeCreate}
         onOk={createBundle}
@@ -1056,6 +1057,7 @@ const ReIdModelsPage: React.FC = () => {
         kind="form"
         size="md"
         title={trf("为“__VAR0__”添加模型文件", [artifactBundle?.name || ''])}
+        description={tr("为当前逻辑模型包追加目标硬件平台的推理制品")}
         open={!!artifactBundle}
         onCancel={closeArtifact}
         onOk={submitArtifact}
@@ -1098,6 +1100,7 @@ const ReIdModelsPage: React.FC = () => {
         kind="form"
         size="sm"
         title={trf("编辑模型包：__VAR0__", [editingBundle?.name || ''])}
+        description={tr("调整模型包说明、默认相似度阈值与启用状态")}
         open={!!editingBundle}
         onCancel={closeEdit}
         onOk={submitEdit}

@@ -1,33 +1,13 @@
-/* 验证模态框标题 */
-.validation-modal-title {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.validation-icon {
-  width: 36px;
-  height: 36px;
-  background: var(--app-night);
-  border-radius: 9px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--app-signal-bright);
-  font-size: 17px;
-}
-
 /* 验证内容 */
 .validation-content {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 8px 0;
+  gap: 10px;
 }
 
 .validation-item {
   background: var(--app-surface-muted);
-  border-radius: 10px;
+  border-radius: var(--app-radius-control);
   padding: 12px 16px;
   border: 1px solid var(--app-line-soft);
   transition: border-color var(--app-motion-fast) ease;
@@ -65,36 +45,18 @@
   color: var(--app-text-muted);
 }
 
-.validation-error {
+.validation-item-alert {
   margin-top: 8px;
-  padding: 8px 12px;
-  background: var(--app-danger-soft);
-  border-left: 3px solid var(--app-danger);
-  border-radius: 6px;
-  font-size: 13px;
-  color: var(--app-danger);
 }
 
 /* 编辑器包装器 */
 .code-editor-wrapper {
-  border-radius: 8px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-xs);
   overflow: hidden;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-}
-
-/* 模态框样式 */
-.upload-modal .ant-modal-header,
-.edit-modal .ant-modal-header {
-  border-bottom: 1px solid #f0f0f0;
-  padding: 20px 24px;
-}
-
-.upload-modal .ant-modal-body,
-.edit-modal .ant-modal-body {
-  padding: 24px;
 }
 
 .upload-modal .ant-form-item,
 .edit-modal .ant-form-item {
-  margin-bottom: 20px;
+  margin-bottom: 18px;
 }

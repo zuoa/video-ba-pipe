@@ -275,6 +275,7 @@ export default function Users() {
       />
 
       <AppModal
+        kind="form"
         title={editingUser ? tr("编辑用户") : tr("新增用户")}
         description={editingUser ? trf("更新 __VAR0__ 的账号信息", [editingUser.username]) : tr("创建新的系统登录账号")}
         open={modalVisible}

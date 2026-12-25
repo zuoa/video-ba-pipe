@@ -1,10 +1,8 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, Checkbox, Input, Select, Tag } from 'antd';
-import { CheckOutlined, CopyOutlined, FileTextOutlined, VideoCameraOutlined } from '@ant-design/icons';
-import Button from '@/components/common/AppButton';
-import AppEmptyState from '@/components/common/AppEmptyState';
-import AppModal from '@/components/common/AppModal';
+import { Alert, Checkbox, Input, Select } from 'antd';
+import { CopyOutlined, FileTextOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import { AppButton as Button, AppEmptyState, AppModal, StatusBadge } from '@/components/common';
 import type { VideoSource, Workflow } from '@/services/api';
 import './CopyWorkflowModal.css';
 
@@ -113,6 +111,7 @@ const CopyWorkflowModal: React.FC<CopyWorkflowModalProps> = ({
 
   return (
     <AppModal
+      kind="form"
       title={tr("将模板应用到视频源")}
       description={tr("每个选中的视频源都会创建一个可独立配置和调度的运行编排")}
       open={visible}
@@ -121,22 +120,25 @@ const CopyWorkflowModal: React.FC<CopyWorkflowModalProps> = ({
       className="copy-workflow-modal"
       closable={!loading}
       keyboard={!loading}
-      footer={[
-        <span key="summary" className="copy-workflow-footer__summary">
-          {tr("已选择")} <strong>{selectedSourceIds.length}</strong> {tr("个视频源")}
-        </span>,
-        <Button key="cancel" onClick={onCancel} disabled={loading}>{tr("取消")}</Button>,
-        <Button
-          key="copy"
-          type="primary"
-          icon={<CopyOutlined />}
-          onClick={handleCopy}
-          disabled={!selectedSourceIds.length || loading}
-          loading={loading}
-        >
-          {tr("创建")} {selectedSourceIds.length} {tr("个运行编排")}
-        </Button>,
-      ]}
+      footer={
+        <div className="copy-workflow-footer">
+          <span className="copy-workflow-footer__summary">
+            {tr("已选择")} <strong>{selectedSourceIds.length}</strong> {tr("个视频源")}
+          </span>
+          <div className="copy-workflow-footer__actions">
+            <Button onClick={onCancel} disabled={loading}>{tr("取消")}</Button>
+            <Button
+              type="primary"
+              icon={<CopyOutlined />}
+              onClick={handleCopy}
+              disabled={!selectedSourceIds.length || loading}
+              loading={loading}
+            >
+              {tr("创建")} {selectedSourceIds.length} {tr("个运行编排")}
+            </Button>
+          </div>
+        </div>
+      }
     >
       <div className="copy-workflow-modal-content">
         <div className="copy-template-context">
@@ -236,11 +238,11 @@ const CopyWorkflowModal: React.FC<CopyWorkflowModalProps> = ({
                 </span>
                 <span className="copy-video-source__status">
                   {existingWorkflow ? (
-                    <Tag>{tr("已创建")}</Tag>
+                    <StatusBadge status="STOPPED" tone="muted" size="small" text={tr("已创建")} />
                   ) : source.status === 'RUNNING' ? (
-                    <Tag color="success" icon={<CheckOutlined />}>{tr("运行中")}</Tag>
+                    <StatusBadge status="RUNNING" tone="success" size="small" text={tr("运行中")} />
                   ) : (
-                    <Tag>{tr("非运行中")}</Tag>
+                    <StatusBadge status="STOPPED" tone="muted" size="small" text={tr("非运行中")} />
                   )}
                 </span>
               </label>

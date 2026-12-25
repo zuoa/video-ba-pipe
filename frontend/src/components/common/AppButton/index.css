@@ -50,37 +50,37 @@
   --app-button-soft-bg: var(--app-danger-soft);
 }
 
-body .app-button.app-button--outline {
+body .app-button.app-button--outline:not(:disabled):not(.ant-btn-disabled) {
   border-color: var(--app-button-border) !important;
   background: var(--app-button-bg) !important;
   color: var(--app-button-color) !important;
 }
 
-body .app-button.app-button--outline:not(:disabled):hover {
+body .app-button.app-button--outline:not(:disabled):not(.ant-btn-disabled):hover {
   border-color: var(--app-button-hover-border) !important;
   background: var(--app-button-soft-bg) !important;
   color: var(--app-button-color) !important;
 }
 
-body .app-button.app-button--solid {
+body .app-button.app-button--solid:not(:disabled):not(.ant-btn-disabled) {
   border-color: var(--app-button-solid-bg) !important;
   background: var(--app-button-solid-bg) !important;
   color: var(--app-on-solid) !important;
 }
 
-body .app-button.app-button--solid:not(:disabled):hover {
+body .app-button.app-button--solid:not(:disabled):not(.ant-btn-disabled):hover {
   border-color: var(--app-button-solid-hover) !important;
   background: var(--app-button-solid-hover) !important;
   color: var(--app-on-solid) !important;
 }
 
-body .app-button.app-button--text {
+body .app-button.app-button--text:not(:disabled):not(.ant-btn-disabled) {
   border-color: transparent !important;
   background: transparent !important;
   color: var(--app-button-color) !important;
 }
 
-body .app-button.app-button--text:not(:disabled):hover {
+body .app-button.app-button--text:not(:disabled):not(.ant-btn-disabled):hover {
   border-color: transparent !important;
   background: var(--app-button-soft-bg) !important;
   color: var(--app-button-color) !important;
@@ -102,9 +102,18 @@ body .app-button.app-button--text:not(:disabled):hover {
   min-width: 44px;
 }
 
-.app-button:disabled {
+body .app-button:disabled,
+body .app-button.ant-btn-disabled {
   color: var(--app-control-disabled-text) !important;
   border-color: var(--app-line-soft) !important;
   background: var(--app-control-disabled-bg) !important;
   box-shadow: none !important;
+  cursor: not-allowed;
+}
+
+body .app-button.app-button--text:disabled,
+body .app-button.app-button--text.ant-btn-disabled {
+  border-color: transparent !important;
+  background: transparent !important;
+  color: var(--app-control-disabled-text) !important;
 }

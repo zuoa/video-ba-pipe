@@ -560,6 +560,7 @@ export default function VideoSources() {
       />
 
       <AppModal
+        kind="form"
         open={switchDecisionVisible}
         title={tr("流地址已变化")}
         description={tr("请选择视频源何时使用新地址")}

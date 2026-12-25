@@ -1,8 +1,8 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useState, useEffect, useRef } from 'react';
-import { Button, Tooltip } from 'antd';
-import { ReloadOutlined, CloseOutlined, VideoCameraOutlined } from '@ant-design/icons';
-import AppModal from '@/components/common/AppModal';
+import { Spin, Tooltip } from 'antd';
+import { ReloadOutlined, VideoCameraOutlined } from '@ant-design/icons';
+import { AppButton, AppEmptyState, AppModal, StatusBadge } from '@/components/common';
 import './WebRtcPreviewModal.css';
 
 export interface WebRtcPreviewModalProps {
@@ -80,7 +80,6 @@ const WebRtcPreviewModal: React.FC<WebRtcPreviewModalProps> = ({
         if (pc.iceGatheringState === 'complete') finish();
       };
       pc.addEventListener('icegatheringstatechange', check);
-      // 兜底：部分环境 ICE gather 不返回 complete，超时后用已收集的候选发送
       setTimeout(finish, ICE_GATHER_TIMEOUT_MS);
     });
   };
@@ -106,7 +105,7 @@ const WebRtcPreviewModal: React.FC<WebRtcPreviewModalProps> = ({
     try {
       pc = new RTCPeerConnection({ iceServers: [] });
       pcRef.current = pc;
-    } catch (e: any) {
+    } catch {
       setPhase('failed');
       setErrorText(tr("创建 WebRTC 连接失败"));
       return;
@@ -126,7 +125,6 @@ const WebRtcPreviewModal: React.FC<WebRtcPreviewModalProps> = ({
       if (state === 'connected') {
         setPhase('playing');
       } else if (state === 'failed' || state === 'disconnected' || state === 'closed') {
-        // 关闭由 teardown 触发的 'closed' 不算失败
         if (state !== 'closed') {
           setPhase('failed');
           setErrorText(tr("实时连接中断，请重试"));
@@ -152,7 +150,6 @@ const WebRtcPreviewModal: React.FC<WebRtcPreviewModalProps> = ({
       }
       const answerSdp = await resp.text();
       await pc.setRemoteDescription({ type: 'answer', sdp: answerSdp });
-      // 进入 connected 由 onconnectionstatechange 设置
     } catch (e: any) {
       if (pcRef.current === pc) {
         setPhase('failed');
@@ -179,27 +176,27 @@ const WebRtcPreviewModal: React.FC<WebRtcPreviewModalProps> = ({
       onCancel={onClose}
       footer={null}
       kind="media"
-      size="full"
+      size="xl"
       centered
       width="min(1200px, calc(100vw - 40px))"
       className="webrtc-preview-modal"
       title={
         <span className="wr-title">
           <VideoCameraOutlined />
-          {tr("实时预览")}{titleName}
-          <span className="wr-live-tag">
-            <span className="wr-live-dot" /> LIVE
-          </span>
+          <span>{tr("实时预览")}{titleName}</span>
+          {phase === 'playing' ? (
+            <StatusBadge status="RUNNING" tone="success" size="small" text="LIVE" />
+          ) : phase === 'failed' ? (
+            <StatusBadge status="ERROR" tone="danger" size="small" text={tr("连接失败")} />
+          ) : (
+            <StatusBadge status="STARTING" tone="info" size="small" text={tr("连接中")} />
+          )}
         </span>
       }
-      closeIcon={
-        <div className="wr-close-btn">
-          <CloseOutlined />
-        </div>
-      }
+      description={tr("WebRTC 按需实时拉流，关闭窗口后自动停止")}
     >
       <div className="wr-container">
-        <div className="wr-stage">
+        <div className={`wr-stage ${phase === 'failed' ? 'wr-stage--failed' : ''}`}>
           <video
             ref={videoRef}
             autoPlay
@@ -208,29 +205,32 @@ const WebRtcPreviewModal: React.FC<WebRtcPreviewModalProps> = ({
             className={`wr-video ${phase === 'playing' ? 'visible' : ''}`}
           />
 
-          {phase !== 'playing' && (
+          {phase === 'connecting' && (
             <div className="wr-overlay">
-              {phase === 'connecting' && (
-                <>
-                  <div className="wr-spinner" />
-                  <div className="wr-overlay-text">{tr("正在建立 WebRTC 连接…")}</div>
-                  <div className="wr-overlay-sub">{tr("按需拉流，首次连接可能需要数秒")}</div>
-                </>
-              )}
-              {phase === 'failed' && (
-                <>
-                  <div className="wr-overlay-text wr-error-text">{tr("实时连接失败")}</div>
-                  <div className="wr-overlay-sub">{errorText || tr("请检查 MediaMTX 服务与网络配置")}</div>
-                  <Button
+              <Spin size="large" />
+              <div className="wr-overlay-text">{tr("正在建立 WebRTC 连接…")}</div>
+              <div className="wr-overlay-sub">{tr("按需拉流，首次连接可能需要数秒")}</div>
+            </div>
+          )}
+
+          {phase === 'failed' && (
+            <div className="wr-error-state">
+              <AppEmptyState
+                compact
+                title={tr("实时连接失败")}
+                description={errorText || tr("请检查 MediaMTX 服务与网络配置")}
+                action={
+                  <AppButton
                     size="small"
+                    tone="info"
+                    variant="outline"
                     icon={<ReloadOutlined />}
                     onClick={start}
-                    className="wr-retry-btn"
                   >
                     {tr("重试")}
-                  </Button>
-                </>
-              )}
+                  </AppButton>
+                }
+              />
             </div>
           )}
         </div>
@@ -239,15 +239,15 @@ const WebRtcPreviewModal: React.FC<WebRtcPreviewModalProps> = ({
           <div className="wr-footer">
             <span className="wr-hint">{tr("WebRTC 实时画面 · 关闭窗口即停止拉流")}</span>
             <Tooltip title={tr("重新连接")}>
-              <Button
+              <AppButton
                 size="small"
-                type="text"
+                variant="text"
+                tone="info"
                 icon={<ReloadOutlined />}
                 onClick={start}
-                className="wr-reconnect-btn"
               >
                 {tr("重连")}
-              </Button>
+              </AppButton>
             </Tooltip>
           </div>
         )}

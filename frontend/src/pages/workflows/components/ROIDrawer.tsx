@@ -1,7 +1,7 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useState, useRef, useEffect } from 'react';
-import { Space, message, Spin, Alert, Input, Select, List, Tag, Divider } from 'antd';
-import Button from '@/components/common/AppButton';
+import { Space, message, Spin, Alert, Input, Select, Tag, Divider } from 'antd';
+import { AppButton as Button, AppEmptyState, AppModal } from '@/components/common';
 import {
   ClearOutlined,
   SaveOutlined,
@@ -9,13 +9,10 @@ import {
   InfoCircleOutlined,
   DeleteOutlined,
   EditOutlined,
-  PlusOutlined,
 } from '@ant-design/icons';
 import { captureFrame } from '../../../services/api';
 import './ROIDrawer.css';
-import AppModal from '@/components/common/AppModal';
 
-const { TextArea } = Input;
 const { Option } = Select;
 
 export interface Point {
@@ -288,10 +285,14 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
     ctx.stroke();
 
     // 绘制顶点
+    const firstVertexColor =
+      typeof window !== 'undefined'
+        ? getComputedStyle(document.documentElement).getPropertyValue('--app-success').trim() || '#2f6b4f'
+        : '#2f6b4f';
     polygon.forEach((point, index) => {
       ctx.beginPath();
       ctx.arc(point.x, point.y, 6, 0, Math.PI * 2);
-      ctx.fillStyle = index === 0 ? '#52c41a' : '#ffffff';
+      ctx.fillStyle = index === 0 ? firstVertexColor : '#ffffff';
       ctx.fill();
       ctx.strokeStyle = strokeColor;
       ctx.lineWidth = 2;
@@ -514,7 +515,7 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
               {tr("重新加载帧")}
             </Button>
 
-            <div className="control-divider" />
+            <Divider className="roi-divider" />
 
             <Alert
               message={tr("操作说明")}
@@ -532,11 +533,11 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
               showIcon
             />
 
-            <div className="control-divider" />
+            <Divider className="roi-divider" />
 
             {/* 当前区域配置 */}
-            <div style={{ background: '#f5f5f5', padding: 12, borderRadius: 4 }}>
-              <div style={{ marginBottom: 8, fontWeight: 'bold' }}>
+            <div className="roi-region-config">
+              <div className="roi-region-config__title">
                 {editingIndex >= 0 ? tr("编辑区域") : tr("新区域配置")}
               </div>
               <Input
@@ -559,7 +560,7 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
                   </Select>
                   <label
                     htmlFor="roi-anchor-select"
-                    style={{ display: 'block', marginTop: 10, marginBottom: 4, color: '#595959' }}
+                    className="roi-region-config__label"
                   >
                     {tr("目标框判定点")}
                   </label>
@@ -586,7 +587,7 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
               ) : null}
             </div>
 
-            <div className="control-divider" />
+            <Divider className="roi-divider" />
 
             <Button
               icon={<ClearOutlined />}
@@ -616,40 +617,34 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
               {tr("清除所有区域")}
             </Button>
 
-            <div className="control-divider" />
+            <Divider className="roi-divider" />
 
             {/* 已保存的区域列表 */}
             {savedRegions.length > 0 && (
               <>
-                <div style={{ marginBottom: 8, fontWeight: 'bold' }}>
+                <div className="roi-saved-title">
                   {tr("已保存区域 (")}{savedRegions.length})
                 </div>
-                <div style={{ maxHeight: 200, overflow: 'auto' }}>
+                <div className="roi-saved-list">
                   {savedRegions.map((region, index) => (
                     <div
                       key={index}
-                      style={{
-                        background: editingIndex === index ? '#e6f7ff' : '#fafafa',
-                        border: editingIndex === index ? '1px solid #1890ff' : '1px solid #d9d9d9',
-                        borderRadius: 4,
-                        padding: 8,
-                        marginBottom: 8,
-                      }}
+                      className={`roi-saved-item ${editingIndex === index ? 'roi-saved-item--editing' : ''}`}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                        <div style={{ flex: 1 }}>
-                          <div style={{ fontWeight: 'bold', fontSize: 13 }}>
+                      <div className="roi-saved-item__row">
+                        <div className="roi-saved-item__meta">
+                          <div className="roi-saved-item__name">
                             {region.name}
                           </div>
                           {!geometryOnly ? (
-                            <>
+                            <Space size={4} wrap>
                               <Tag color={region.mode === 'pre_mask' ? 'blue' : 'green'}>
                                 {region.mode === 'pre_mask' ? tr("前置掩码") : tr("后置过滤")}
                               </Tag>
                               {region.mode === 'post_filter' ? <Tag>{getROIAnchorLabel(region.anchor)}</Tag> : null}
-                            </>
+                            </Space>
                           ) : null}
-                          <div style={{ fontSize: 11, color: '#8c8c8c', marginTop: 4 }}>
+                          <div className="roi-saved-item__count">
                             {region.polygon.length} {tr("个顶点")}
                           </div>
                         </div>
@@ -676,7 +671,7 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
                   ))}
                 </div>
 
-                <div className="control-divider" />
+                <Divider className="roi-divider" />
               </>
             )}
 
@@ -685,7 +680,7 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
               <div>{tr("当前顶点:")} {currentPolygon.length} {tr("个")}</div>
             </div>
 
-            <div className="control-divider" />
+            <Divider className="roi-divider" />
 
             <Button
               type="primary"
@@ -700,7 +695,7 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
           </Space>
         </div>
 
-        <div className="roi-canvas-wrapper">
+        <div className={`roi-canvas-wrapper ${!loading && !imageData ? 'roi-canvas-wrapper--empty' : ''}`}>
           {loading ? (
             <div className="canvas-loading">
               <Spin tip={tr("加载视频帧中...")} />
@@ -714,8 +709,10 @@ const ROIDrawer: React.FC<ROIDrawerProps> = ({
             />
           ) : (
             <div className="canvas-empty">
-              <InfoCircleOutlined style={{ fontSize: 48, color: '#d9d9d9' }} />
-              <p>{tr("点击\"重新加载帧\"按钮加载视频帧")}</p>
+              <AppEmptyState
+                compact
+                title={tr("点击\"重新加载帧\"按钮加载视频帧")}
+              />
             </div>
           )}
 

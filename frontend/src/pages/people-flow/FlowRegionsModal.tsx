@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { Alert, Button, Form, Input, message, Select } from 'antd';
+import { Alert, Form, Input, message, Select } from 'antd';
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
-import AppModal from '@/components/common/AppModal';
+import { AppButton as Button, AppEmptyState, AppModal } from '@/components/common';
 import { tr } from '@/i18n/tr';
 import {
   updateFlowRegions,
@@ -9,6 +9,7 @@ import {
   type FlowRegionSettings,
   type FlowWorkflow,
 } from '@/services/people-flow';
+import './modals.css';
 
 type RegionForm = { regions: FlowRegionDraft[] };
 
@@ -51,7 +52,10 @@ export default function FlowRegionsModal({
   return (
     <AppModal
       open
+      kind="form"
+      size="md"
       title={tr('区域管理')}
+      description={tr('添加区域后，可按区域查看客流数据。')}
       onOk={() => form.submit()}
       okText={tr('保存')}
       cancelText={tr('取消')}
@@ -78,7 +82,12 @@ export default function FlowRegionsModal({
         <Form.List name="regions">
           {(fields, { add, remove }) => (
             <>
-              {!fields.length && <p className="people-flow__region-empty">{tr('添加区域后，可按区域查看客流数据。')}</p>}
+              {!fields.length && (
+                <AppEmptyState
+                  compact
+                  title={tr('添加区域后，可按区域查看客流数据。')}
+                />
+              )}
               {fields.map(({ key, name }) => (
                 <div className="people-flow__region-row" key={key}>
                   <Form.Item name={[name, 'id']} hidden><Input /></Form.Item>
@@ -100,8 +109,9 @@ export default function FlowRegionsModal({
                   </Form.Item>
                   <Button
                     className="people-flow__region-remove"
-                    type="text"
-                    danger
+                    variant="text"
+                    tone="danger"
+                    iconOnly
                     icon={<DeleteOutlined />}
                     aria-label={tr('删除区域')}
                     title={tr('删除区域')}
@@ -109,7 +119,7 @@ export default function FlowRegionsModal({
                   />
                 </div>
               ))}
-              <Button type="dashed" block icon={<PlusOutlined />} onClick={() => add({ name: '', workflow_ids: [] })}>
+              <Button variant="outline" block icon={<PlusOutlined />} onClick={() => add({ name: '', workflow_ids: [] })}>
                 {tr('添加区域')}
               </Button>
             </>

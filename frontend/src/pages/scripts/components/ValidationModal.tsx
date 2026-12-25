@@ -1,5 +1,6 @@
 import { tr } from '@/i18n/tr';
 import React from 'react';
+import { Alert } from 'antd';
 import {
   CheckCircleOutlined,
   CloseCircleOutlined,
@@ -60,9 +61,16 @@ const ValidationModal: React.FC<ValidationModalProps> = ({
               </span>
             </div>
             {item.error && !item.passed && (
-              <div className="validation-error">
-                {tr("第")} {item.error.line} {tr("行:")} {item.error.message}
-              </div>
+              <Alert
+                className="validation-item-alert"
+                type="error"
+                showIcon
+                message={
+                  <>
+                    {tr("第")} {item.error.line} {tr("行:")} {item.error.message}
+                  </>
+                }
+              />
             )}
           </div>
         ))}

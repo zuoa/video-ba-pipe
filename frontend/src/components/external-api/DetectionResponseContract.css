@@ -1,10 +1,10 @@
 .detection-response-contract {
   margin-bottom: 18px;
   overflow: hidden;
-  border: 1px solid #bfdce6;
-  border-radius: 12px;
-  background: #f5fbfd;
-  color: #29434d;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-info-soft);
+  color: var(--app-text-secondary);
 }
 
 .detection-response-contract__heading {
@@ -21,21 +21,22 @@
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 8px;
-  background: #d8eef4;
-  color: #236b80;
+  border-radius: var(--app-radius-xs);
+  background: var(--app-surface-strong);
+  border: 1px solid var(--app-line-soft);
+  color: var(--app-info);
   font-size: 16px;
 }
 
 .detection-response-contract__title {
-  color: #163f4c;
+  color: var(--app-text);
   font-weight: 650;
   line-height: 1.5;
 }
 
 .detection-response-contract__intro {
   margin-top: 2px;
-  color: #52717b;
+  color: var(--app-text-secondary);
   font-size: 13px;
   line-height: 1.65;
 }
@@ -66,29 +67,30 @@
 
 .detection-response-contract__requirements .anticon {
   margin-top: 5px;
-  color: #2f8499;
+  color: var(--app-info);
   font-size: 11px;
 }
 
 .detection-response-contract code {
   padding: 1px 4px;
-  border-radius: 4px;
-  background: rgba(35, 107, 128, 0.09);
-  color: #18566a;
+  border-radius: var(--app-radius-xs);
+  background: color-mix(in srgb, var(--app-info) 10%, transparent);
+  color: var(--app-info-hover);
+  font-family: var(--app-font-mono);
   font-size: 12px;
 }
 
 .detection-response-contract__example {
   overflow: hidden;
-  border: 1px solid #d4e6eb;
-  border-radius: 9px;
-  background: #fff;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-control);
+  background: var(--app-surface-strong);
 }
 
 .detection-response-contract__example-label {
   padding: 7px 10px;
-  border-bottom: 1px solid #e2edf0;
-  color: #627d86;
+  border-bottom: 1px solid var(--app-line-soft);
+  color: var(--app-text-muted);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.04em;
@@ -98,7 +100,8 @@
   margin: 0;
   padding: 10px;
   overflow-x: auto;
-  color: #24434d;
+  color: var(--app-text);
+  font-family: var(--app-font-mono);
   font-size: 11px;
   line-height: 1.55;
   white-space: pre;
@@ -106,9 +109,9 @@
 
 .detection-response-contract__aliases {
   padding: 10px 16px;
-  border-top: 1px solid #d8e9ed;
-  background: rgba(219, 239, 244, 0.38);
-  color: #5a747d;
+  border-top: 1px solid var(--app-line-soft);
+  background: color-mix(in srgb, var(--app-surface-strong) 65%, transparent);
+  color: var(--app-text-secondary);
   font-size: 12px;
   line-height: 1.7;
 }

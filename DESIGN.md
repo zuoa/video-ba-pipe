@@ -172,7 +172,7 @@ Video BA Pipe 是面向视频分析运维人员、算法工程师和系统管理
 
 | 对象 | 推荐圆角 |
 | --- | --- |
-| 小标签、局部节点 | `4–8px` |
+| 小标签、局部节点 | `--app-radius-xs: 6px`（或 `4–8px`） |
 | 输入框、按钮、页码 | `--app-radius-control: 10px` |
 | 小卡片、警告、移动端弹窗 | `--app-radius-s: 12px` |
 | 标准卡片、表格、弹窗、顶栏 | `--app-radius-m: 18px`，紧凑区可用 `14–16px` |
@@ -302,23 +302,23 @@ Video BA Pipe 是面向视频分析运维人员、算法工程师和系统管理
 - “停止”用静态方点以区别运行中的圆点。
 - 状态文字使用业务语言，如“检测中”“等待中”“异常”，不只显示内部枚举。
 
-### 8.7 弹窗 `AppModal`
+### 8.7 弹窗 `AppModal` 与抽屉 `AppDrawer`
 
 根据任务选择类型和尺寸：
 
-| 类型 | 用途 | 常用尺寸 |
-| --- | --- | --- |
-| `form` | 新建、编辑 | `sm / md / lg` |
-| `detail` | 查看对象详情 | `md / lg` |
-| `inspect` | 检测、验证、诊断 | `lg / xl` |
-| `media` | 图片或视频证据 | `lg / xl` |
-| `fullscreen` | 复杂编辑与沉浸式任务 | `full` |
+| 类型 | 用途 | 常用尺寸 | 信号条令牌 |
+| --- | --- | --- | --- |
+| `form` | 新建、编辑 | `sm / md / lg` | `--app-accent` |
+| `detail` | 查看对象详情 | `md / lg` | `--app-info` |
+| `inspect` | 检测、验证、诊断 | `lg / xl` | `--app-success` |
+| `media` | 图片或视频证据 | `lg / xl` | `--app-signal` |
+| `fullscreen` | 复杂编辑与沉浸式任务 | `full` | `--app-night` |
 
-- 标题区使用 3px 语义信号条、标题和可选说明。
-- 表单弹窗默认不可点击遮罩误关；查看型或媒体型可以关闭。
-- 正文默认可滚动，头部和底部保持稳定。
+- 标题区使用 3px 语义信号条、标题和可选说明；侧边抽屉统一使用 `AppDrawer`（支持 `form / detail / inspect` 与 `sm / md / lg / xl`），复用同一套信号条、圆角、边框、关闭按钮与底部栏规范。
+- 表单弹窗/抽屉默认不可点击遮罩误关；查看型、诊断型或媒体型可以关闭。遮罩统一使用 `--app-mask-bg`。
+- 正文默认可滚动，头部和底部保持稳定；不使用自定义 closeIcon 或 CSS loading spinner，统一使用公共壳关闭按钮与 AntD `Spin`。
 - 底部按钮从左到右遵循“取消/返回 → 次级 → 主操作”，危险确认清楚说明对象与后果。
-- 不在页面 CSS 中重新定义公共弹窗壳。
+- 不在页面 CSS 中重新定义 `.ant-modal-*` / `.ant-drawer-*` 公共弹层壳（`/alert-wall` 大屏受控例外除外）。
 
 ### 8.8 空、加载、错误与确认
 
@@ -447,7 +447,7 @@ Video BA Pipe 是面向视频分析运维人员、算法工程师和系统管理
 ### 14.1 必须执行
 
 - 使用 `appTheme` 配置 Ant Design，使用 `--app-*` 变量写页面 CSS。
-- 公共交互优先使用 `AppButton`、`AppModal`、`AppToolbar`、`AppEmptyState`、`StatusBadge`、`SwitchBadge`、`PageHeader` 与 `useAppConfirm`。
+- 公共交互优先使用 `AppButton`、`AppModal`、`AppDrawer`、`AppToolbar`、`AppEmptyState`、`StatusBadge`、`SwitchBadge`、`PageHeader` 与 `useAppConfirm`。
 - 页面样式以页面根类作用域开头，复杂组件采用 BEM 风格命名。
 - 组件处理 `min-width: 0`、文本溢出、加载、空、错误、禁用和移动端状态。
 - 样式文件与组件就近存放；全局规则和令牌只进入 `global.css` 或 `theme/index.ts`。

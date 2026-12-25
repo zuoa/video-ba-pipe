@@ -1,117 +1,40 @@
-.preview-container {
+.image-preview-modal .preview-container {
   position: relative;
 }
 
-.preview-title {
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--app-text);
-  margin-bottom: 16px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--app-line-soft);
-}
-
-.preview-image-wrapper {
+.image-preview-modal .preview-image-wrapper {
   position: relative;
-  min-height: 200px;
+  min-height: 240px;
   display: flex;
   align-items: center;
   justify-content: center;
   background: var(--app-surface-muted);
+  border: 1px solid var(--app-line-soft);
   border-radius: var(--app-radius-s);
   overflow: hidden;
 }
 
-.preview-image {
+.image-preview-modal .preview-image {
   width: 100%;
   max-height: 70vh;
   object-fit: contain;
-  animation: fadeIn 0.3s ease-out;
+  transition: opacity var(--app-motion-base) ease;
 }
 
-.preview-image.loading {
+.image-preview-modal .preview-image.loading {
   opacity: 0;
 }
 
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: scale(0.95);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.preview-loading {
+.image-preview-modal .preview-loading {
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  background: var(--app-surface-muted);
-}
-
-.loading-spinner {
-  width: 40px;
-  height: 40px;
-  border: 3px solid var(--app-line-soft);
-  border-top-color: var(--app-accent);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.loading-text {
-  font-size: 14px;
-  color: var(--app-text-muted);
-}
-
-.preview-error {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 40px;
-}
-
-.error-icon {
-  font-size: 48px;
-  color: var(--app-warning);
-}
-
-.error-text {
-  font-size: 14px;
-  color: var(--app-text-muted);
-}
-
-.preview-close-btn {
-  width: 32px;
-  height: 32px;
-  background: var(--app-surface-strong);
-  border-radius: 50%;
+  inset: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
-  cursor: pointer;
-  transition: all 0.3s;
-  font-size: 18px;
-  color: var(--app-text-muted);
+  background: var(--app-surface-muted);
 }
 
-.preview-close-btn:hover {
-  background: var(--app-surface-muted);
-  color: var(--app-text);
+.image-preview-modal .preview-loading__placeholder {
+  width: 120px;
+  height: 48px;
 }

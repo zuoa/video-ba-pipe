@@ -621,12 +621,13 @@ const FaceModelSetupWizard: React.FC<FaceModelSetupWizardProps> = ({
                 <Col xs={24} md={12}>{uploadCard('detection', detectionFiles, setDetectionFiles)}</Col>
                 <Col xs={24} md={12}>{uploadCard('embedding', embeddingFiles, setEmbeddingFiles)}</Col>
               </Row>
-              <div className="face-model-wizard__contract-hint">
-                <SafetyCertificateOutlined />
-                <span>
-                  {tr("已支持 SCRFD 官方多尺度原始输出；特征模型固定接收 112×112 对齐人脸并输出 512 维特征。")}
-                </span>
-              </div>
+              <Alert
+                className="face-model-wizard__contract-alert"
+                type="warning"
+                showIcon
+                icon={<SafetyCertificateOutlined />}
+                message={tr("已支持 SCRFD 官方多尺度原始输出；特征模型固定接收 112×112 对齐人脸并输出 512 维特征。")}
+              />
             </>
           )}
         </>
@@ -813,6 +814,7 @@ const FaceModelSetupWizard: React.FC<FaceModelSetupWizardProps> = ({
       size="lg"
       className="face-model-wizard"
       title={repairBundle ? tr("继续配置人脸模型") : tr("快速配置人脸模型")}
+      description={tr("按当前硬件平台上传检测与特征制品并完成校验")}
       open={open}
       footer={footer}
       maskClosable={false}

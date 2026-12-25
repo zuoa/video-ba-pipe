@@ -1,96 +1,19 @@
-.workflow-form-modal .modal-title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.workflow-form-modal .modal-title-icon {
-  font-size: 18px;
-  color: #000000;
-}
-
 .workflow-form-footer {
   display: flex;
   justify-content: flex-end;
-  gap: 12px;
+  gap: 8px;
 }
 
-/* 表单样式 */
 .workflow-form {
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
 }
 
 .workflow-form .ant-form-item {
   margin-bottom: 0;
 }
 
-.workflow-form .ant-form-item-label > label {
-  font-size: 14px;
-  font-weight: 500;
-  color: #262626;
-  height: auto;
-}
-
-.workflow-form .ant-form-item-required::before {
-  color: #f5222d;
-}
-
-.workflow-form .ant-input,
-.workflow-form .ant-input-number,
-.workflow-form .ant-select-selector {
-  font-size: 14px;
-  border-radius: 6px;
-  border-color: #d9d9d9;
-}
-
-.workflow-form .ant-input:focus,
-.workflow-form .ant-input-number:focus,
-.workflow-form .ant-select-focused .ant-select-selector {
-  border-color: #000000;
-  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.1);
-}
-
-.workflow-form .ant-input::placeholder,
-.workflow-form .ant-input-number::placeholder {
-  color: #bfbfbf;
-}
-
-.workflow-form .ant-select-dropdown {
-  border-radius: 6px;
-}
-
-.workflow-form .ant-select-item {
-  font-size: 14px;
-}
-
-.workflow-form .ant-select-item-option-selected {
-  background: #fafafa;
-  color: #000000;
-}
-
-.workflow-form textarea.ant-input {
-  padding: 10px 12px;
-  line-height: 1.5;
-}
-
-/* 错误状态 */
-.workflow-form .ant-form-item-has-error .ant-input,
-.workflow-form .ant-form-item-has-error .ant-select-selector {
-  border-color: #f5222d;
-}
-
-.workflow-form .ant-form-item-has-error .ant-input:focus,
-.workflow-form .ant-form-item-has-error .ant-select-focused .ant-select-selector {
-  border-color: #f5222d;
-  box-shadow: 0 0 0 2px rgba(245, 34, 45, 0.1);
-}
-
-.workflow-form .ant-form-item-explain-error {
-  font-size: 12px;
-  color: #f5222d;
-}
 .workflow-type-alert {
   margin-bottom: 2px;
 }
@@ -134,7 +57,7 @@
   border-color: var(--app-info) !important;
   color: var(--app-text);
   background: var(--app-info-soft);
-  box-shadow: 0 0 0 3px rgba(53, 106, 146, 0.1) !important;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--app-info) 10%, transparent) !important;
 }
 
 .workflow-type-option__icon {
@@ -143,7 +66,7 @@
   width: 38px;
   height: 38px;
   place-items: center;
-  border-radius: 10px;
+  border-radius: var(--app-radius-control);
   color: var(--app-text-secondary);
   background: var(--app-surface-muted);
   font-size: 17px;

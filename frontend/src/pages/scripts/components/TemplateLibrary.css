@@ -1,53 +1,39 @@
-/* 模板库模态框 */
-.template-library-modal .ant-modal-body {
-  padding: 24px;
-  max-height: 600px;
-  overflow-y: auto;
-}
-
-.template-icon {
-  background: var(--app-night);
-  color: var(--app-signal-bright);
-}
-
-/* 模板网格 */
-.templates-grid {
+.template-library-modal .templates-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
   gap: 16px;
-  padding: 8px 0;
 }
 
-/* 模板卡片 */
-.template-card {
+.template-library-modal .template-card {
   background: var(--app-surface-strong);
   border: 1px solid var(--app-line-soft);
   border-radius: var(--app-radius-s);
   padding: 16px;
+  min-width: 0;
   transition:
     border-color var(--app-motion-fast) ease,
     box-shadow var(--app-motion-fast) ease;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
-.template-card:hover {
+.template-library-modal .template-card:hover {
   border-color: var(--app-control-hover-line);
   box-shadow: var(--app-shadow-sm);
 }
 
-.template-header {
+.template-library-modal .template-header {
   display: flex;
   gap: 12px;
 }
 
-.template-header .template-icon {
+.template-library-modal .template-header .template-icon {
   width: 40px;
   height: 40px;
   background: var(--app-night);
-  border: 1px solid rgba(98, 212, 187, 0.16);
-  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--app-signal-bright) 16%, transparent);
+  border-radius: var(--app-radius-control);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -56,110 +42,119 @@
   flex-shrink: 0;
 }
 
-.template-info {
+.template-library-modal .template-info {
   flex: 1;
   min-width: 0;
 }
 
-.template-name {
+.template-library-modal .template-name {
   font-size: 15px;
   font-weight: 600;
   color: var(--app-text);
   margin-bottom: 4px;
 }
 
-.template-path {
+.template-library-modal .template-path {
   font-size: 12px;
   color: var(--app-text-muted);
 }
 
-.template-path code {
+.template-library-modal .template-path code {
+  display: inline-block;
+  max-width: 100%;
   background: var(--app-surface-muted);
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--app-radius-xs);
   font-family: var(--app-font-mono);
   font-size: 11px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
-.template-actions {
+.template-library-modal .template-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .template-library-modal .action-btn {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
-/* 查看模板模态框 */
-.view-template-modal .ant-modal-body {
-  padding: 0;
+@media (max-width: 576px) {
+  .template-library-modal .template-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .template-library-modal .action-btn {
+    width: 100%;
+  }
 }
 
-.template-content {
-  padding: 24px;
-  background: #1e1e1e;
+.view-template-modal__footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.code-preview {
+@media (max-width: 576px) {
+  .view-template-modal__footer {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    width: 100%;
+  }
+
+  .view-template-modal .view-template-modal__footer .view-template-modal__action {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    min-height: var(--app-control-md);
+    padding-block: 6px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.35;
+  }
+
+  .view-template-modal .view-template-modal__footer .view-template-modal__action--close {
+    min-width: 72px;
+  }
+
+  .view-template-modal .view-template-modal__footer .view-template-modal__action--primary {
+    grid-column: 1 / -1;
+  }
+}
+
+.view-template-modal .template-content {
+  background: var(--app-night);
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  overflow: hidden;
+}
+
+.view-template-modal .code-preview {
   margin: 0;
-  padding: 16px;
-  background: #1e1e1e;
-  border-radius: 8px;
+  padding: 18px;
+  background: var(--app-night);
   overflow: auto;
-  max-height: 500px;
-  color: #d4d4d4;
+  max-height: 520px;
+  color: var(--app-on-solid);
   font-size: 13px;
   line-height: 1.6;
-  font-family: 'Courier New', monospace;
+  font-family: var(--app-font-mono);
 }
 
-.code-preview code {
+.view-template-modal .code-preview code {
   color: inherit;
 }
 
-/* 空状态 */
-.empty-templates {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 60px 0;
-}
-
-.empty-templates__icon {
+.template-library-modal .empty-templates__icon {
   color: var(--app-line);
   font-size: 48px;
-}
-
-/* 滚动条美化 */
-.template-library-modal .ant-modal-body::-webkit-scrollbar,
-.code-preview::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.template-library-modal .ant-modal-body::-webkit-scrollbar-track,
-.code-preview::-webkit-scrollbar-track {
-  background: #f0f0f0;
-  border-radius: 4px;
-}
-
-.template-library-modal .ant-modal-body::-webkit-scrollbar-thumb {
-  background: #bfbfbf;
-  border-radius: 4px;
-}
-
-.template-library-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
-  background: #999;
-}
-
-.code-preview::-webkit-scrollbar-track {
-  background: #2d2d2d;
-}
-
-.code-preview::-webkit-scrollbar-thumb {
-  background: #555;
-}
-
-.code-preview::-webkit-scrollbar-thumb:hover {
-  background: #777;
 }

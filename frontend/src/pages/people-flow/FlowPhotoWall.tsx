@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CameraOutlined,
-  ExportOutlined,
-  ImportOutlined,
   UserOutlined,
 } from '@ant-design/icons';
 import { Segmented, Spin } from 'antd';
-import { AppButton, AppModal } from '@/components/common';
+import { AppButton, AppEmptyState, AppModal, StatusBadge } from '@/components/common';
+import './modals.css';
 import { getDateLocale, tr, trf } from '@/i18n/tr';
 import {
   getFlowEventCrop,
@@ -282,7 +281,7 @@ export function formatVisitorCode(seq?: number | null, visitorId?: string | null
 
 function getVisitorBadge(item: FlowCrossingEvent): {
   label: string;
-  tone: 'is-first' | 'is-repeat' | 'is-pending' | 'is-skipped';
+  tone: 'success' | 'warning' | 'info' | 'muted';
   title: string;
 } | null {
   if (item.visitor_id) {
@@ -295,27 +294,27 @@ function getVisitorBadge(item: FlowCrossingEvent): {
     if (seq <= 1) {
       return {
         label: tr('首次'),
-        tone: 'is-first',
+        tone: 'success',
         title: [code, tr('首次到访'), sim].filter(Boolean).join(' · '),
       };
     }
     return {
       label: `x${seq}`,
-      tone: 'is-repeat',
+      tone: 'warning',
       title: [code, trf('第 __VAR0__ 次到访', [String(seq)]), sim].filter(Boolean).join(' · '),
     };
   }
   if (item.dedup_status === 'pending') {
     return {
       label: tr('去重中'),
-      tone: 'is-pending',
+      tone: 'info',
       title: tr('正在异步提取特征并执行去重'),
     };
   }
   if (item.dedup_status === 'skipped_low_quality') {
     return {
       label: tr('画质不足'),
-      tone: 'is-skipped',
+      tone: 'muted',
       title: tr('行人框过小或模糊，未计入去重特征库'),
     };
   }
@@ -355,25 +354,42 @@ export function FlowCaptureCard({ item, workflow, timeLabel, cropUrl, cropFailed
     >
       {cropUrl ? (
         <img src={cropUrl} alt={`${directionLabel} · ${gateLabel}`} loading="lazy" />
+      ) : !item.has_crop || cropFailed ? (
+        <AppEmptyState
+          compact
+          className="people-flow__capture-empty"
+          image={<UserOutlined />}
+          title={tr('无抓拍')}
+        />
       ) : (
-        <div className="people-flow__capture-placeholder" aria-hidden="true">
-          <UserOutlined />
-          {(!item.has_crop || cropFailed) && <span>{tr('无抓拍')}</span>}
-        </div>
-      )}
-      <span className="people-flow__capture-badge">
-        {isIn ? <ImportOutlined /> : <ExportOutlined />}
-        {directionLabel}
-      </span>
-      {visitorBadge && (
-        <span className={`people-flow__capture-visitor ${visitorBadge.tone}`} title={visitorBadge.title}>
-          {visitorBadge.label}
+        <span className="people-flow__capture-loading" aria-hidden="true">
+          <Spin size="small" />
         </span>
       )}
-      <div className="people-flow__capture-meta">
+      <span className="people-flow__capture-badges">
+        <StatusBadge
+          status={isIn ? 'FLOW_IN' : 'FLOW_OUT'}
+          tone={isIn ? 'info' : 'success'}
+          size="small"
+          showIcon={false}
+          text={directionLabel}
+        />
+        {visitorBadge && (
+          <span className="people-flow__capture-visitor-tag" title={visitorBadge.title}>
+            <StatusBadge
+              status="VISITOR_STATE"
+              tone={visitorBadge.tone}
+              size="small"
+              showIcon={false}
+              text={visitorBadge.label}
+            />
+          </span>
+        )}
+      </span>
+      <span className="people-flow__capture-meta">
         <time>{timeLabel}</time>
         <span>{gateLabel}</span>
-      </div>
+      </span>
     </Tile>
   );
 }
@@ -626,7 +642,15 @@ export default function FlowPhotoWall({
       >
         {previewEvent && (
           <div className="people-flow__capture-detail">
-            <div className="people-flow__capture-stage">
+            <div
+              className={`people-flow__capture-stage${
+                (previewEvent.has_frame
+                  ? !previewFrame.url && !previewFrame.loading && !previewCropUrl
+                  : !previewCropUrl)
+                  ? ' is-empty'
+                  : ''
+              }`}
+            >
               {previewEvent.has_frame ? (
                 previewFrame.url ? (
                   <div className="people-flow__frame-canvas">
@@ -664,10 +688,7 @@ export default function FlowPhotoWall({
                     <span className="people-flow__stage-note">{tr('原帧大图加载失败，当前显示目标小图')}</span>
                   </>
                 ) : (
-                  <div className="people-flow__capture-placeholder">
-                    <UserOutlined />
-                    <span>{tr('原帧大图加载失败')}</span>
-                  </div>
+                  <AppEmptyState compact title={tr('原帧大图加载失败')} />
                 )
               ) : previewCropUrl ? (
                 <>
@@ -678,10 +699,7 @@ export default function FlowPhotoWall({
                   <span className="people-flow__stage-note">{tr('历史记录仅保存目标小图')}</span>
                 </>
               ) : (
-                <div className="people-flow__capture-placeholder">
-                  <UserOutlined />
-                  <span>{tr('该条客流记录未保存抓拍图像')}</span>
-                </div>
+                <AppEmptyState compact title={tr('该条客流记录未保存抓拍图像')} />
               )}
             </div>
             {previewFrame.overlay ? (
@@ -697,9 +715,13 @@ export default function FlowPhotoWall({
               <div>
                 <dt>{tr('方向')}</dt>
                 <dd>
-                  <span className={`people-flow__capture-pill ${previewDirectionClass}`}>
-                    {previewEvent.direction === 'in' ? tr('进入') : tr('离开')}
-                  </span>
+                  <StatusBadge
+                    status={previewEvent.direction === 'in' ? 'FLOW_IN' : 'FLOW_OUT'}
+                    tone={previewEvent.direction === 'in' ? 'info' : 'success'}
+                    size="small"
+                    showIcon={false}
+                    text={previewEvent.direction === 'in' ? tr('进入') : tr('离开')}
+                  />
                 </dd>
               </div>
               <div>
@@ -789,8 +811,14 @@ export default function FlowPhotoWall({
                             ) : (
                               <UserOutlined />
                             )}
-                            <span className="people-flow__timeline-dir">
-                              {relIsIn ? tr('进') : tr('出')}
+                            <span className="people-flow__timeline-dir-wrap">
+                              <StatusBadge
+                                status={relIsIn ? 'FLOW_IN' : 'FLOW_OUT'}
+                                tone={relIsIn ? 'info' : 'success'}
+                                size="small"
+                                showIcon={false}
+                                text={relIsIn ? tr('进') : tr('出')}
+                              />
                             </span>
                           </div>
                           <time>{formatTime.format(rel.occurred_at * 1000)}</time>

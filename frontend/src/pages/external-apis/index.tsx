@@ -406,6 +406,7 @@ export default function ExternalApisPage() {
       />
 
       <AppModal
+        kind="form"
         title={editingItem ? tr("编辑外部 API") : tr("新建外部 API")}
         description={tr("配置工作流可调用的第三方算法接口")}
         open={visible}

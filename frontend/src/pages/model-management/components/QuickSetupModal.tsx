@@ -9,8 +9,7 @@ import {
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import { useNavigate } from '@umijs/max';
-import AppButton from '@/components/common/AppButton';
-import AppModal from '@/components/common/AppModal';
+import { AppButton, AppModal, StatusBadge } from '@/components/common';
 import {
   createModelQuickSetup,
   getModelQuickSetup,
@@ -143,6 +142,7 @@ const QuickSetupModal: React.FC<QuickSetupModalProps> = ({
 
   return (
     <AppModal
+      kind="form"
       title={tr("从模型快速创建")}
       description={model ? trf("为「__VAR0__」生成可复制的告警编排", [model.name]) : undefined}
       open={visible}
@@ -166,16 +166,20 @@ const QuickSetupModal: React.FC<QuickSetupModalProps> = ({
             <div>
               <span>{tr("算法")}</span>
               <strong>{result.algorithm.name}</strong>
-              <Tag color={result.algorithm.created ? 'green' : 'blue'}>
-                {result.algorithm.created ? tr("已创建") : tr("已复用")}
-              </Tag>
+              <StatusBadge
+                size="small"
+                tone={result.algorithm.created ? 'success' : 'info'}
+                text={result.algorithm.created ? tr("已创建") : tr("已复用")}
+              />
             </div>
             <div>
               <span>{tr("编排模板")}</span>
               <strong>{result.workflow_template.name}</strong>
-              <Tag color={result.workflow_template.created ? 'green' : 'blue'}>
-                {result.workflow_template.created ? tr("已创建") : tr("已复用")}
-              </Tag>
+              <StatusBadge
+                size="small"
+                tone={result.workflow_template.created ? 'success' : 'info'}
+                text={result.workflow_template.created ? tr("已创建") : tr("已复用")}
+              />
             </div>
           </div>
         </div>

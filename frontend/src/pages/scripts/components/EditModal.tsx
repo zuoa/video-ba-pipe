@@ -94,6 +94,7 @@ const EditModal: React.FC<EditModalProps> = ({
   return (
     <>
       <AppModal
+        kind="form"
         title={tr("编辑脚本")}
         description={script?.path}
         size="xl"

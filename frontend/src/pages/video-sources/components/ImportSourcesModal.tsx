@@ -8,12 +8,10 @@ import {
   Select,
   Space,
   Table,
-  Tag,
   message,
 } from 'antd';
-import Button from '@/components/common/AppButton';
+import { AppButton as Button, AppModal, StatusBadge } from '@/components/common';
 import {
-  ApiOutlined,
   CloudDownloadOutlined,
   ReloadOutlined,
 } from '@ant-design/icons';
@@ -22,7 +20,6 @@ import {
   discoverImportChannels,
   getSourceImportProviders,
 } from '@/services/api';
-import AppModal from '@/components/common/AppModal';
 import './ImportSourcesModal.css';
 
 interface ImportSourcesModalProps {
@@ -218,7 +215,9 @@ export default function ImportSourcesModal({
       dataIndex: 'online',
       width: 100,
       render: (value: boolean) =>
-        value ? <Tag color="success">{tr("在线")}</Tag> : <Tag color="default">{tr("离线")}</Tag>,
+        value
+          ? <StatusBadge status="ACTIVE" tone="success" size="small" text={tr("在线")} />
+          : <StatusBadge status="STOPPED" tone="muted" size="small" text={tr("离线")} />,
     },
   ];
 
@@ -256,17 +255,12 @@ export default function ImportSourcesModal({
       }
     >
       <div className="import-modal-layout">
-        <div className="import-hero">
-          <div className="import-hero-icon">
-            <ApiOutlined />
-          </div>
-          <div>
-            <div className="import-hero-title">{tr("从设备 API 批量发现并导入通道")}</div>
-            <div className="import-hero-subtitle">
-              {tr("当前支持海康 NVR。后续扩展其他 NVR 或平台时复用同一入口。")}
-            </div>
-          </div>
-        </div>
+        <Alert
+          type="info"
+          showIcon
+          message={tr("从设备 API 批量发现并导入通道")}
+          description={tr("当前支持海康 NVR。后续扩展其他 NVR 或平台时复用同一入口。")}
+        />
 
         <Form form={form} layout="vertical" className="import-config-form">
           <div className="import-grid">

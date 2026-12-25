@@ -30,6 +30,7 @@ export const appTheme = {
     colorBorderSecondary: appPalette.lineSoft,
     colorBgLayout: appPalette.canvas,
     colorBgContainer: appPalette.surface,
+    colorBgMask: 'rgba(11, 23, 34, 0.48)',
     colorFillAlter: appPalette.canvasSoft,
     colorLink: appPalette.info,
     colorLinkHover: '#305f70',
@@ -62,6 +63,11 @@ export const appTheme = {
     Checkbox: {
       borderRadiusSM: 4,
     },
+    Drawer: {
+      colorBgElevated: appPalette.surface,
+      footerPaddingBlock: 14,
+      footerPaddingInline: 24,
+    },
     Input: {
       activeBorderColor: '#b8c0cc',
       hoverBorderColor: '#b8c0cc',
@@ -75,6 +81,8 @@ export const appTheme = {
     Modal: {
       contentBg: appPalette.surface,
       headerBg: 'transparent',
+      footerBg: 'transparent',
+      titleColor: appPalette.ink,
       titleFontSize: 17,
     },
     Pagination: {

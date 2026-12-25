@@ -12,7 +12,7 @@ import {
   message,
 } from 'antd';
 import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
-import { AppButton as Button, AppModal, useAppConfirm } from '@/components/common';
+import { AppButton as Button, AppModal, StatusBadge, useAppConfirm } from '@/components/common';
 import { tr, trf } from '@/i18n/tr';
 import { getReIdModelBundles, type ReIdModelBundle } from '@/services/api';
 import {
@@ -22,6 +22,7 @@ import {
   type FlowDedupRuntime,
   type FlowSettings,
 } from '@/services/people-flow';
+import './modals.css';
 
 const DEFAULT_DEDUP_CONFIG: FlowDedupConfig = {
   enabled: false,
@@ -173,6 +174,7 @@ export default function DedupSettingsModal({
   return (
     <AppModal
       open
+      kind="form"
       size="md"
       title={tr('客流去重设置')}
       description={tr('基于全局人体 ReID 的自然日独立访客（UV）去重与跨点位归并')}
@@ -188,8 +190,12 @@ export default function DedupSettingsModal({
       <div className="people-flow__dedup-modal">
         <div className="people-flow__dedup-status">
           <div className="people-flow__dedup-status-row">
-            <span className={`people-flow__dedup-dot${runtimeOnline ? ' is-online' : ''}`} />
-            <strong>{runtimeOnline ? tr('去重工作线程运行中') : tr('去重工作线程未汇报心跳')}</strong>
+            <StatusBadge
+              status={runtimeOnline ? 'RUNNING' : 'STOPPED'}
+              tone={runtimeOnline ? 'success' : 'muted'}
+              size="small"
+              text={runtimeOnline ? tr('去重工作线程运行中') : tr('去重工作线程未汇报心跳')}
+            />
             {runtime?.active_bundle_name && (
               <Tag color="blue">{runtime.active_bundle_name}</Tag>
             )}

@@ -11,12 +11,17 @@
   --app-modal-accent: var(--app-success);
 }
 
-.app-modal--media,
+.app-modal--media {
+  --app-modal-accent: var(--app-signal);
+}
+
 .app-modal--fullscreen {
-  --app-modal-accent: var(--app-text-muted);
+  --app-modal-accent: var(--app-night);
 }
 
 .app-modal .ant-modal-content {
+  display: flex;
+  flex-direction: column;
   max-height: calc(100dvh - 40px);
   padding: 0;
   overflow: hidden;
@@ -27,6 +32,7 @@
 }
 
 .app-modal .ant-modal-header {
+  flex: 0 0 auto;
   min-height: 72px;
   margin: 0;
   padding: 18px 64px 16px 24px;
@@ -89,11 +95,31 @@
 }
 
 .app-modal .ant-modal-body {
-  max-height: calc(100dvh - 200px);
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
   padding: 24px;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
+}
+
+.app-modal .ant-modal-body::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.app-modal .ant-modal-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.app-modal .ant-modal-body::-webkit-scrollbar-thumb {
+  background: var(--app-line);
+  border-radius: 999px;
+}
+
+.app-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
+  background: var(--app-control-hover-line);
 }
 
 .app-modal--body-compact .ant-modal-body {
@@ -108,6 +134,7 @@
 .app-modal .ant-modal-footer {
   position: relative;
   z-index: 1;
+  flex: 0 0 auto;
   min-height: 70px;
   margin: 0;
   padding: 14px 24px;
@@ -138,11 +165,12 @@
 
 .app-modal--fullscreen .ant-modal-content {
   height: calc(100dvh - 40px);
-  max-height: none;
+  max-height: calc(100dvh - 40px);
 }
 
 .app-modal--fullscreen .ant-modal-body {
-  height: calc(100dvh - 113px);
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: none;
 }
 
@@ -172,23 +200,38 @@
   word-break: break-word;
 }
 
+.app-confirm-modal--danger .ant-modal-confirm-body > .anticon {
+  color: var(--app-danger);
+}
+
+.app-confirm-modal--info .ant-modal-confirm-body > .anticon {
+  color: var(--app-info);
+}
+
 .app-confirm-modal--warning .ant-modal-confirm-body > .anticon {
   color: var(--app-warning);
 }
 
-.app-confirm-modal--warning .app-confirm-modal__warning-ok.ant-btn-primary {
+.app-confirm-modal .ant-modal-confirm-btns .ant-btn {
+  min-width: 84px;
+}
+
+.app-confirm-modal--warning .app-confirm-modal__warning-ok.ant-btn-primary:not(:disabled):not(.ant-btn-disabled) {
   border-color: var(--app-warning) !important;
   background: var(--app-warning) !important;
   color: var(--app-on-solid) !important;
 }
 
-.app-confirm-modal--warning .app-confirm-modal__warning-ok.ant-btn-primary:hover {
+.app-confirm-modal--warning .app-confirm-modal__warning-ok.ant-btn-primary:not(:disabled):not(.ant-btn-disabled):hover {
   border-color: var(--app-warning-hover) !important;
   background: var(--app-warning-hover) !important;
 }
 
 /* Keep legacy page-level Ant Design overrides from changing the shared shell. */
 body .app-modal .ant-modal-content {
+  display: flex !important;
+  flex-direction: column !important;
+  max-height: calc(100dvh - 40px) !important;
   padding: 0 !important;
   overflow: hidden !important;
   border: 1px solid var(--app-line) !important;
@@ -197,7 +240,13 @@ body .app-modal .ant-modal-content {
   box-shadow: var(--app-shadow-lg) !important;
 }
 
+body .app-modal--fullscreen .ant-modal-content {
+  height: calc(100dvh - 40px) !important;
+  max-height: calc(100dvh - 40px) !important;
+}
+
 body .app-modal .ant-modal-header {
+  flex: 0 0 auto !important;
   min-height: 72px !important;
   margin: 0 !important;
   padding: 18px 64px 16px 24px !important;
@@ -206,24 +255,27 @@ body .app-modal .ant-modal-header {
 }
 
 body .app-modal--body-scroll .ant-modal-body {
-  max-height: calc(100dvh - 200px) !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
   padding: 24px !important;
   overflow: auto !important;
 }
 
 body .app-modal--body-compact .ant-modal-body {
-  max-height: calc(100dvh - 200px) !important;
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
   padding: 16px 24px !important;
   overflow: auto !important;
 }
 
 body .app-modal--body-canvas .ant-modal-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  max-height: none !important;
   padding: 0 !important;
   overflow: hidden !important;
-}
-
-body .app-modal--media .ant-modal-body {
-  max-height: calc(100dvh - 64px) !important;
 }
 
 body .app-modal .ant-modal-close-x {
@@ -231,6 +283,7 @@ body .app-modal .ant-modal-close-x {
 }
 
 body .app-modal .ant-modal-footer {
+  flex: 0 0 auto !important;
   margin: 0 !important;
   padding: 14px 24px !important;
   border-top: 1px solid var(--app-line-soft) !important;
@@ -244,9 +297,10 @@ body .app-modal .ant-modal-footer {
     max-width: none;
   }
 
-  .app-modal .ant-modal-content {
-    max-height: calc(100dvh - 32px);
-    border-radius: var(--app-radius-s);
+  .app-modal .ant-modal-content,
+  body .app-modal .ant-modal-content {
+    max-height: calc(100dvh - 32px) !important;
+    border-radius: var(--app-radius-s) !important;
   }
 
   body .app-modal .ant-modal-header {
@@ -255,8 +309,11 @@ body .app-modal .ant-modal-footer {
   }
 
   body .app-modal--body-scroll .ant-modal-body {
-    max-height: calc(100dvh - 176px) !important;
     padding: 18px !important;
+  }
+
+  body .app-modal--body-compact .ant-modal-body {
+    padding: 14px 18px !important;
   }
 
   body .app-modal .ant-modal-footer {
@@ -269,7 +326,6 @@ body .app-modal .ant-modal-footer {
   }
 
   .app-modal .ant-modal-body {
-    max-height: calc(100dvh - 176px);
     padding: 18px;
   }
 
@@ -294,8 +350,10 @@ body .app-modal .ant-modal-footer {
     margin: 8px;
   }
 
-  .app-modal--fullscreen .ant-modal-content {
-    height: calc(100dvh - 16px);
+  .app-modal--fullscreen .ant-modal-content,
+  body .app-modal--fullscreen .ant-modal-content {
+    height: calc(100dvh - 16px) !important;
+    max-height: calc(100dvh - 16px) !important;
   }
 }
 

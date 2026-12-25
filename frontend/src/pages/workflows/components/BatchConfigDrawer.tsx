@@ -4,7 +4,6 @@ import {
   Alert,
   Collapse,
   Divider,
-  Drawer,
   InputNumber,
   Select,
   Space,
@@ -19,8 +18,7 @@ import {
   ControlOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
-import Button from '@/components/common/AppButton';
-import { useAppConfirm } from '@/components/common';
+import { AppButton as Button, AppDrawer, useAppConfirm } from '@/components/common';
 import {
   batchConfigWorkflows,
   type Workflow,
@@ -356,18 +354,24 @@ const BatchConfigDrawer: React.FC<BatchConfigDrawerProps> = ({
   });
 
   return (
-    <Drawer
+    <AppDrawer
       open={open}
       onClose={onClose}
-      width={720}
-      rootClassName="batch-config-drawer-root"
+      kind="form"
+      size="lg"
+      bodyMode="muted"
       className="batch-config-drawer"
-      title={<div className="batch-config-heading"><ControlOutlined /><div><strong>{tr("批量配置")}</strong><span>{tr("只覆盖明确勾选的公共参数")}</span></div></div>}
-      extra={<Button onClick={onClose} disabled={submitting}>{tr("取消")}</Button>}
+      title={tr("批量配置")}
+      description={tr("只覆盖明确勾选的公共参数")}
+      closable={!submitting}
+      keyboard={!submitting}
       footer={(
         <div className="batch-config-footer">
           <span>{tr("已选择")} {workflows.length} {tr("个编排，配置")} {targets.length} {tr("组节点参数")}</span>
-          <Button type="primary" icon={<ControlOutlined />} loading={submitting} disabled={matches.length === 0} onClick={handleSubmit}>{tr("预览并应用")}</Button>
+          <Space>
+            <Button onClick={onClose} disabled={submitting}>{tr("取消")}</Button>
+            <Button type="primary" icon={<ControlOutlined />} loading={submitting} disabled={matches.length === 0} onClick={handleSubmit}>{tr("预览并应用")}</Button>
+          </Space>
         </div>
       )}
     >
@@ -382,7 +386,7 @@ const BatchConfigDrawer: React.FC<BatchConfigDrawerProps> = ({
       ) : (
         <Alert className="batch-config-empty" type="warning" showIcon message={tr("没有共同的可配置节点")} description={tr("所选编排来自不同结构，或自主创建的同类节点无法唯一匹配。请缩小选择范围后重试。")} />
       )}
-    </Drawer>
+    </AppDrawer>
   );
 };
 

@@ -1,48 +1,14 @@
 .import-modal-layout {
   display: flex;
   flex-direction: column;
-  gap: 20px;
-}
-
-.import-hero {
-  display: flex;
-  align-items: center;
   gap: 16px;
-  padding: 18px 20px;
-  background:
-    radial-gradient(circle at top left, rgba(215, 123, 44, 0.2), transparent 45%),
-    linear-gradient(135deg, #10151f 0%, #1b2330 100%);
-  border-radius: 18px;
-  color: #f7f3ee;
-}
-
-.import-hero-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 52px;
-  height: 52px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.08);
-  font-size: 24px;
-}
-
-.import-hero-title {
-  font-size: 18px;
-  font-weight: 600;
-}
-
-.import-hero-subtitle {
-  margin-top: 4px;
-  color: rgba(247, 243, 238, 0.72);
 }
 
 .import-config-form {
-  padding: 20px;
-  background: linear-gradient(180deg, #faf8f4 0%, #f4f0ea 100%);
-  border: 1px solid #ebe2d6;
-  border-radius: 18px;
+  padding: 16px;
+  background: var(--app-surface-muted);
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
 }
 
 .import-grid {
@@ -52,10 +18,10 @@
 }
 
 .import-results {
-  padding: 20px;
-  border: 1px solid #eadfd0;
-  border-radius: 18px;
-  background: #fffdfa;
+  padding: 16px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface-strong);
 }
 
 .import-results-header {
@@ -66,23 +32,25 @@
 }
 
 .import-results-title {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
-  color: #1a1d24;
+  color: var(--app-text);
 }
 
 .import-results-subtitle {
-  margin-top: 4px;
-  color: #7b7166;
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--app-text-muted);
 }
 
 .import-results-alert {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .import-channel-no {
+  font-family: var(--app-font-mono);
   font-weight: 600;
-  color: #9b4d16;
+  color: var(--app-info);
 }
 
 @media (max-width: 960px) {
@@ -92,10 +60,6 @@
 }
 
 @media (max-width: 640px) {
-  .import-hero {
-    align-items: flex-start;
-  }
-
   .import-grid {
     grid-template-columns: 1fr;
   }

@@ -9,10 +9,9 @@ import {
   Space,
   Steps,
   Table,
-  Tag,
   message,
 } from 'antd';
-import Button from '@/components/common/AppButton';
+import { AppButton as Button, AppModal, StatusBadge } from '@/components/common';
 import {
   CloudDownloadOutlined,
   ReloadOutlined,
@@ -23,7 +22,6 @@ import {
   importOnvifSources,
   scanOnvifDevices,
 } from '@/services/api';
-import AppModal from '@/components/common/AppModal';
 import './ImportSourcesModal.css';
 import './OnvifScanModal.css';
 
@@ -362,7 +360,9 @@ export default function OnvifScanModal({
       dataIndex: 'already_imported',
       width: 100,
       render: (value: boolean) =>
-        value ? <Tag>{tr("已添加")}</Tag> : <Tag color="success">{tr("可加入")}</Tag>,
+        value
+          ? <StatusBadge status="STOPPED" tone="muted" size="small" text={tr("已添加")} />
+          : <StatusBadge status="ACTIVE" tone="success" size="small" text={tr("可加入")} />,
     },
   ];
 
@@ -418,7 +418,9 @@ export default function OnvifScanModal({
       dataIndex: 'already_imported',
       width: 90,
       render: (value: boolean) =>
-        value ? <Tag>{tr("已添加")}</Tag> : <Tag color="success">{tr("可加入")}</Tag>,
+        value
+          ? <StatusBadge status="STOPPED" tone="muted" size="small" text={tr("已添加")} />
+          : <StatusBadge status="ACTIVE" tone="success" size="small" text={tr("可加入")} />,
     },
   ];
 
@@ -485,17 +487,12 @@ export default function OnvifScanModal({
       }
     >
       <div className="import-modal-layout">
-        <div className="import-hero">
-          <div className="import-hero-icon">
-            <ScanOutlined />
-          </div>
-          <div>
-            <div className="import-hero-title">{tr("扫描 ONVIF 摄像机并加入视频源")}</div>
-            <div className="import-hero-subtitle">
-              {tr("组播适合宿主机直连；Docker 部署请用网段探测或指定 IP。")}
-            </div>
-          </div>
-        </div>
+        <Alert
+          type="info"
+          showIcon
+          message={tr("扫描 ONVIF 摄像机并加入视频源")}
+          description={tr("组播适合宿主机直连；Docker 部署请用网段探测或指定 IP。")}
+        />
 
         <Steps
           current={step}

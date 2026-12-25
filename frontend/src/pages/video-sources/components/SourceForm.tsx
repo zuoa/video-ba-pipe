@@ -38,7 +38,7 @@ import {
   type LocalVideoDevice,
   type VideoSourceType,
 } from '@/services/api';
-import { AppModal, useAppConfirm } from '@/components/common';
+import { AppModal, StatusBadge, useAppConfirm } from '@/components/common';
 import './SourceForm.css';
 
 const { Option } = Select;
@@ -361,6 +361,7 @@ const SourceForm: React.FC<SourceFormProps> = ({
 
   return (
     <AppModal
+      kind="form"
       title={isEdit ? tr('编辑视频源') : tr('添加视频源')}
       description={tr('配置输入地址、解码参数和调度状态')}
       open={visible}
@@ -528,14 +529,7 @@ const SourceForm: React.FC<SourceFormProps> = ({
                       style={{ marginBottom: 8 }}
                     />
                   )}
-                  <div
-                    style={{
-                      border: '1px solid #d9d9d9',
-                      borderRadius: '6px',
-                      maxHeight: '220px',
-                      overflowY: 'auto',
-                    }}
-                  >
+                  <div className="source-picker-list">
                     <List
                       size="small"
                       loading={loadingDevices}
@@ -552,12 +546,7 @@ const SourceForm: React.FC<SourceFormProps> = ({
                           && (!editingSource || device.in_use_by.id !== editingSource.id);
                         return (
                           <List.Item
-                            style={{
-                              cursor: 'pointer',
-                              padding: '8px 12px',
-                              borderBottom: '1px solid #f0f0f0',
-                              backgroundColor: isSelected ? '#e6f7ff' : 'transparent',
-                            }}
+                            className={`source-picker-item ${isSelected ? 'source-picker-item--selected' : ''}`}
                             onClick={() => handleSelectLocalDevice(device, false)}
                             actions={
                               device.by_path
@@ -578,7 +567,7 @@ const SourceForm: React.FC<SourceFormProps> = ({
                             }
                           >
                             <List.Item.Meta
-                              avatar={<UsbOutlined style={{ fontSize: 18, color: '#1890ff' }} />}
+                              avatar={<UsbOutlined className="source-picker-icon" />}
                               title={
                                 <Space size={6} wrap>
                                   <span style={{ fontWeight: 500, fontSize: 13 }}>{device.path}</span>
@@ -684,19 +673,14 @@ const SourceForm: React.FC<SourceFormProps> = ({
 
                 {videoFiles.length > 0 && (
                   <Form.Item label={tr('或选择已有文件')}>
-                    <div style={{ border: '1px solid #d9d9d9', borderRadius: '6px', maxHeight: '200px', overflowY: 'auto' }}>
+                    <div className="source-picker-list">
                       <List
                         size="small"
                         loading={loadingFiles}
                         dataSource={videoFiles}
                         renderItem={(item: any) => (
                           <List.Item
-                            style={{
-                              cursor: 'pointer',
-                              padding: '8px 12px',
-                              borderBottom: '1px solid #f0f0f0',
-                              backgroundColor: watchedSourceUrl === item.path ? '#e6f7ff' : 'transparent',
-                            }}
+                            className={`source-picker-item ${watchedSourceUrl === item.path ? 'source-picker-item--selected' : ''}`}
                             onClick={() => form.setFieldValue('source_url', item.path)}
                             actions={[
                               <Button
@@ -713,7 +697,7 @@ const SourceForm: React.FC<SourceFormProps> = ({
                             ]}
                           >
                             <List.Item.Meta
-                              avatar={<FileOutlined style={{ fontSize: '20px', color: '#1890ff' }} />}
+                              avatar={<FileOutlined className="source-picker-icon" />}
                               title={
                                 <Space>
                                   <span style={{ fontSize: '13px' }}>{item.filename}</span>
@@ -743,33 +727,31 @@ const SourceForm: React.FC<SourceFormProps> = ({
             )}
 
             {streamInfo && (
-              <div className="stream-info">
-                <InfoCircleOutlined style={{ color: '#1890ff', marginRight: 8 }} />
-                <div className="stream-info-content">
-                  <span className="stream-info-label">
-                    {sourceType === 'v4l2' ? tr('检测到设备信息') : tr('检测到流信息')}
-                  </span>
-                  <span className="stream-info-value">
-                    {streamInfo.interface_type ? `[${streamInfo.interface_type}] ` : ''}
-                    {streamInfo.resolution}
-                    {streamInfo.fps > 0 ? ` · ${streamInfo.fps} FPS` : ''}
-                  </span>
-                </div>
-                {streamInfo.width > 0 && streamInfo.height > 0 && (
-                  <Button
-                    size="small"
-                    onClick={() =>
-                      form.setFieldsValue({
-                        source_decode_width: streamInfo.width,
-                        source_decode_height: streamInfo.height,
-                        source_fps: Math.min(Math.max(streamInfo.fps || 5, 1), 30),
-                      })
-                    }
-                  >
-                    {tr('应用检测参数')}
-                  </Button>
-                )}
-              </div>
+              <Alert
+                type="info"
+                showIcon
+                className="source-stream-alert"
+                message={sourceType === 'v4l2' ? tr('检测到设备信息') : tr('检测到流信息')}
+                description={`${streamInfo.interface_type ? `[${streamInfo.interface_type}] ` : ''}${streamInfo.resolution}${streamInfo.fps > 0 ? ` · ${streamInfo.fps} FPS` : ''}`}
+                action={
+                  streamInfo.width > 0 && streamInfo.height > 0 ? (
+                    <Button
+                      size="small"
+                      variant="outline"
+                      tone="info"
+                      onClick={() =>
+                        form.setFieldsValue({
+                          source_decode_width: streamInfo.width,
+                          source_decode_height: streamInfo.height,
+                          source_fps: Math.min(Math.max(streamInfo.fps || 5, 1), 30),
+                        })
+                      }
+                    >
+                      {tr('应用检测参数')}
+                    </Button>
+                  ) : undefined
+                }
+              />
             )}
 
             <Divider orientation="left" plain>
@@ -822,10 +804,12 @@ const SourceForm: React.FC<SourceFormProps> = ({
               </Form.Item>
             )}
 
-            <div className="form-tips">
-              <InfoCircleOutlined className="tips-icon" />
-              <div className="tips-content">
-                <div className="tips-title">{tr('提示：')}</div>
+            <Alert
+              type="info"
+              showIcon
+              className="form-tips-alert"
+              message={tr('提示：')}
+              description={
                 <div className="tips-list">
                   {sourceType === 'v4l2' ? (
                     <>
@@ -841,8 +825,8 @@ const SourceForm: React.FC<SourceFormProps> = ({
                     </>
                   )}
                 </div>
-              </div>
-            </div>
+              }
+            />
           </div>
         </div>
 
@@ -868,9 +852,7 @@ const SourceForm: React.FC<SourceFormProps> = ({
                 label={tr('运行状态')}
                 extra={tr('运行状态由轮转调度器自动维护；“启用”仅表示允许该视频源参与调度。')}
               >
-                <Tag color={editingSource?.status === 'RUNNING' ? 'green' : 'default'}>
-                  {editingSource?.status || 'STOPPED'}
-                </Tag>
+                <StatusBadge status={editingSource?.status || 'STOPPED'} />
               </Form.Item>
             </div>
           </div>
