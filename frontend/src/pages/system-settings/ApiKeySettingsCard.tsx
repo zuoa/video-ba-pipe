@@ -208,12 +208,13 @@ const ApiKeySettingsCard: React.FC = () => {
         kind="detail"
         size="sm"
         title={tr("API Key 已生成")}
+        description={tr("关闭后将无法再次查看完整 Key")}
         open={Boolean(generatedKey)}
         footer={[
+          <Button key="done" onClick={() => setGeneratedKey(null)}>{tr("我已保存")}</Button>,
           <Button key="copy" variant="solid" icon={<CopyOutlined />} onClick={() => void handleCopy()}>
             {tr("复制 API Key")}
           </Button>,
-          <Button key="done" onClick={() => setGeneratedKey(null)}>{tr("我已保存")}</Button>,
         ]}
         closable={false}
         maskClosable={false}

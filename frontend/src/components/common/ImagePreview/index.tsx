@@ -1,8 +1,8 @@
 import { tr } from '@/i18n/tr';
 import React, { useState, useEffect } from 'react';
-import { Image } from 'antd';
-import { CloseOutlined, WarningOutlined } from '@ant-design/icons';
+import { Image, Spin } from 'antd';
 import AppModal from '../AppModal';
+import AppEmptyState from '../AppEmptyState';
 import './index.css';
 
 export interface ImagePreviewProps {
@@ -36,24 +36,21 @@ const ImagePreview: React.FC<ImagePreviewProps> = ({
       onCancel={onClose}
       footer={null}
       kind="media"
-      size="full"
+      size="xl"
       centered
       width="min(1200px, calc(100vw - 40px))"
+      title={title || tr("图片预览")}
+      description={alt && alt !== tr("预览图片") ? alt : undefined}
       className="image-preview-modal"
-      closeIcon={
-        <div className="preview-close-btn">
-          <CloseOutlined />
-        </div>
-      }
     >
       <div className="preview-container">
-        {title && <div className="preview-title">{title}</div>}
         <div className="preview-image-wrapper">
           {error ? (
-            <div className="preview-error">
-              <WarningOutlined className="error-icon" />
-              <div className="error-text">{tr("无法加载预览图片")}</div>
-            </div>
+            <AppEmptyState
+              compact
+              title={tr("无法加载预览图片")}
+              description={tr("图片文件可能已过期或网络暂时不可用")}
+            />
           ) : (
             <Image
               src={src}
@@ -70,8 +67,9 @@ const ImagePreview: React.FC<ImagePreviewProps> = ({
           )}
           {loading && !error && (
             <div className="preview-loading">
-              <div className="loading-spinner" />
-              <div className="loading-text">{tr("加载中...")}</div>
+              <Spin size="large" tip={tr("加载中...")}>
+                <div className="preview-loading__placeholder" />
+              </Spin>
             </div>
           )}
         </div>

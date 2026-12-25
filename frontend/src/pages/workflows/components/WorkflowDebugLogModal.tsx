@@ -1,13 +1,12 @@
 import { getDateLocale, tr, trf } from '@/i18n/tr';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Input, Select, Space, Spin, Switch, Tooltip, message } from 'antd';
+import { Alert, Input, Select, Space, Spin, Switch, Tooltip, message } from 'antd';
 import {
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
   PauseCircleOutlined,
   ReloadOutlined,
-  WarningOutlined,
 } from '@ant-design/icons';
 import {
   AppButton,
@@ -428,12 +427,11 @@ const WorkflowDebugLogModal: React.FC<WorkflowDebugLogModalProps> = ({
         </section>
 
         {session?.truncated || session?.stop_reason === 'max_size' ? (
-          <div className="workflow-debug-modal__notice" role="status">
-            <WarningOutlined />
-            <span>
-              {tr("本次调试日志已达到容量上限并自动停止录制，如需继续排查请重新进入调试模式或下载当前日志。")}
-            </span>
-          </div>
+          <Alert
+            type="warning"
+            showIcon
+            message={tr("本次调试日志已达到容量上限并自动停止录制，如需继续排查请重新进入调试模式或下载当前日志。")}
+          />
         ) : null}
 
         {/* 筛选工具栏 */}

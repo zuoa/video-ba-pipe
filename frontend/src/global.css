@@ -38,6 +38,8 @@
   --app-shadow-sm: 0 8px 24px rgba(11, 23, 34, 0.045);
   --app-shadow-md: 0 18px 44px rgba(11, 23, 34, 0.085);
   --app-shadow-lg: 0 28px 70px rgba(11, 23, 34, 0.15);
+  --app-mask-bg: rgba(11, 23, 34, 0.48);
+  --app-radius-xs: 6px;
   --app-radius-s: 12px;
   --app-radius-m: 18px;
   --app-radius-l: 26px;
@@ -334,6 +336,12 @@ button,
 
 .ant-tabs .ant-tabs-ink-bar {
   background: var(--app-signal);
+}
+
+.ant-modal-mask,
+.ant-drawer-mask {
+  background: var(--app-mask-bg) !important;
+  backdrop-filter: blur(2px);
 }
 
 .ant-modal .ant-modal-content,

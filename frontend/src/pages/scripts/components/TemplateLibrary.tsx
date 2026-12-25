@@ -88,6 +88,7 @@ const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
   return (
     <>
       <AppModal
+        kind="detail"
         title={tr("脚本模板库")}
         description={tr("浏览、下载或克隆内置算法脚本模板")}
         size="xl"
@@ -95,11 +96,11 @@ const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
         onCancel={onClose}
         footer={
           <Space>
-            <Button icon={<ReloadOutlined />} onClick={loadTemplates} loading={loading}>
-              {tr("刷新")}
-            </Button>
-            <Button type="primary" onClick={onClose}>
+            <Button onClick={onClose}>
               {tr("关闭")}
+            </Button>
+            <Button type="primary" icon={<ReloadOutlined />} onClick={loadTemplates} loading={loading}>
+              {tr("刷新")}
             </Button>
           </Space>
         }
@@ -129,49 +130,47 @@ const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
                     </div>
                   </div>
                   <div className="template-actions">
-                    <Space size="small">
-                      <Tooltip title={tr("查看模板代码")}>
-                        <Button
-                          size="small"
-                          icon={<EyeOutlined />}
-                          onClick={() => handleViewTemplate(template)}
-                          className="action-btn action-btn-view"
-                        >
-                          {tr("查看")}
-                        </Button>
-                      </Tooltip>
-                      <Tooltip title={tr("下载到本地")}>
-                        <Button
-                          size="small"
-                          icon={<DownloadOutlined />}
-                          onClick={() => handleDownloadTemplate(template)}
-                          className="action-btn action-btn-download"
-                        >
-                          {tr("下载")}
-                        </Button>
-                      </Tooltip>
-                      <Tooltip title={tr("在线编辑此模板")}>
-                        <Button
-                          size="small"
-                          icon={<CopyOutlined />}
-                          onClick={() => handleUseTemplate(template)}
-                          className="action-btn action-btn-use"
-                        >
-                          {tr("使用")}
-                        </Button>
-                      </Tooltip>
-                      <Tooltip title={tr("克隆为新脚本")}>
-                        <Button
-                          size="small"
-                          type="primary"
-                          icon={<PlusOutlined />}
-                          onClick={() => handleCloneTemplate(template)}
-                          className="action-btn action-btn-clone"
-                        >
-                          {tr("克隆")}
-                        </Button>
-                      </Tooltip>
-                    </Space>
+                    <Tooltip title={tr("查看模板代码")}>
+                      <Button
+                        size="small"
+                        icon={<EyeOutlined />}
+                        onClick={() => handleViewTemplate(template)}
+                        className="action-btn action-btn-view"
+                      >
+                        {tr("查看")}
+                      </Button>
+                    </Tooltip>
+                    <Tooltip title={tr("下载到本地")}>
+                      <Button
+                        size="small"
+                        icon={<DownloadOutlined />}
+                        onClick={() => handleDownloadTemplate(template)}
+                        className="action-btn action-btn-download"
+                      >
+                        {tr("下载")}
+                      </Button>
+                    </Tooltip>
+                    <Tooltip title={tr("在线编辑此模板")}>
+                      <Button
+                        size="small"
+                        icon={<CopyOutlined />}
+                        onClick={() => handleUseTemplate(template)}
+                        className="action-btn action-btn-use"
+                      >
+                        {tr("使用")}
+                      </Button>
+                    </Tooltip>
+                    <Tooltip title={tr("克隆为新脚本")}>
+                      <Button
+                        size="small"
+                        type="primary"
+                        icon={<PlusOutlined />}
+                        onClick={() => handleCloneTemplate(template)}
+                        className="action-btn action-btn-clone"
+                      >
+                        {tr("克隆")}
+                      </Button>
+                    </Tooltip>
                   </div>
                 </div>
               ))
@@ -189,8 +188,15 @@ const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
         open={viewModalVisible}
         onCancel={() => setViewModalVisible(false)}
         footer={
-          <Space>
+          <div className="view-template-modal__footer">
             <Button
+              className="view-template-modal__action view-template-modal__action--close"
+              onClick={() => setViewModalVisible(false)}
+            >
+              {tr("关闭")}
+            </Button>
+            <Button
+              className="view-template-modal__action view-template-modal__action--download"
               icon={<DownloadOutlined />}
               onClick={() => {
                 if (viewingTemplate) {
@@ -200,9 +206,9 @@ const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
             >
               {tr("下载模板")}
             </Button>
-            <Button onClick={() => setViewModalVisible(false)}>{tr("关闭")}</Button>
             <Button
               type="primary"
+              className="view-template-modal__action view-template-modal__action--primary"
               icon={<PlusOutlined />}
               onClick={() => {
                 if (viewingTemplate) {
@@ -213,7 +219,7 @@ const TemplateLibrary: React.FC<TemplateLibraryProps> = ({
             >
               {tr("克隆为新脚本")}
             </Button>
-          </Space>
+          </div>
         }
         className="view-template-modal"
         centered

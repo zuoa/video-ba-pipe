@@ -1,31 +1,9 @@
-.source-form-title {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-size: 18px;
-  font-weight: 600;
-  color: #111827;
-}
-
-.source-form-modal .title-icon {
-  width: 36px;
-  height: 36px;
-  background: linear-gradient(135deg, #000000 0%, #333333 100%);
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  font-size: 16px;
-}
-
-/* 表单分组 */
 .source-form-modal .form-section {
-  margin-bottom: 24px;
-  border: 1px solid #f0f0f0;
-  border-radius: 8px;
+  margin-bottom: 20px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
   overflow: hidden;
-  background: #fafafa;
+  background: var(--app-surface-strong);
 }
 
 .source-form-modal .form-section:last-child {
@@ -37,15 +15,15 @@
   align-items: center;
   gap: 8px;
   padding: 12px 16px;
-  background: #ffffff;
-  border-bottom: 1px solid #f0f0f0;
+  background: var(--app-surface-muted);
+  border-bottom: 1px solid var(--app-line-soft);
   font-size: 13px;
   font-weight: 600;
-  color: #374151;
+  color: var(--app-text);
 }
 
 .source-form-modal .section-icon {
-  color: #000000;
+  color: var(--app-info);
   font-size: 14px;
 }
 
@@ -53,107 +31,64 @@
   padding: 16px;
 }
 
-/* 流信息提示 */
-.source-form-modal .stream-info {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 12px 16px;
+.source-form-modal .source-picker-list {
+  border: 1px solid var(--app-line);
+  border-radius: var(--app-radius-xs);
+  max-height: 220px;
+  overflow-y: auto;
+  background: var(--app-surface-strong);
+}
+
+.source-form-modal .source-picker-item {
+  cursor: pointer;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--app-line-soft);
+  transition: background-color var(--app-motion-fast) ease;
+}
+
+.source-form-modal .source-picker-item:hover {
+  background: var(--app-surface-muted);
+}
+
+.source-form-modal .source-picker-item--selected {
   background: var(--app-info-soft);
-  border: 1px solid rgba(53, 106, 146, 0.24);
-  border-radius: 10px;
-  margin-bottom: 16px;
-  font-size: 13px;
 }
 
-.source-form-modal .stream-info-content {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.source-form-modal .stream-info-label {
-  font-weight: 600;
+.source-form-modal .source-picker-icon {
+  font-size: 18px;
   color: var(--app-info);
 }
 
-.source-form-modal .stream-info-value {
-  color: var(--app-text-secondary);
-  font-weight: 500;
+.source-form-modal .source-stream-alert {
+  margin-bottom: 16px;
 }
 
-.source-form-modal .stream-info-divider {
-  margin: 0 8px;
-  color: #1890ff;
-}
-
-/* 解码参数网格 */
 .source-form-modal .decode-params {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 16px;
 }
 
-@media (max-width: 768px) {
-  .source-form-modal .decode-params {
-    grid-template-columns: 1fr;
-  }
+.source-form-modal .control-items {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
 }
 
-/* 表单提示 */
-.source-form-modal .form-tips {
-  display: flex;
-  align-items: flex-start;
-  padding: 12px;
-  background: var(--app-info-soft);
-  border: 1px solid rgba(53, 106, 146, 0.2);
-  border-radius: 10px;
-  margin-top: 16px;
-}
-
-.source-form-modal .tips-icon {
-  color: var(--app-info);
-  font-size: 14px;
-  margin-right: 8px;
-  flex-shrink: 0;
-}
-
-.source-form-modal .tips-content {
-  flex: 1;
-}
-
-.source-form-modal .tips-title {
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--app-info);
-  margin-bottom: 4px;
+.source-form-modal .form-tips-alert {
+  margin-top: 12px;
 }
 
 .source-form-modal .tips-list {
   font-size: 12px;
   color: var(--app-text-secondary);
-  line-height: 1.6;
+  line-height: 1.65;
 }
 
 .source-form-modal .tips-list > div {
   margin-bottom: 2px;
 }
 
-/* 控制项 */
-.source-form-modal .control-items {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 16px;
-}
-
-@media (max-width: 768px) {
-  .source-form-modal .control-items {
-    grid-template-columns: 1fr;
-  }
-}
-
-/* 表单项样式优化 */
 .source-form-modal .form-section .ant-form-item {
   margin-bottom: 16px;
 }
@@ -162,40 +97,14 @@
   margin-bottom: 0;
 }
 
-.source-form-modal .form-section .ant-form-item-label > label {
-  font-weight: 500;
-  color: #374151;
-}
-
 .source-form-modal .form-section .ant-form-item-extra {
   font-size: 12px;
-  color: #8c8c8c;
+  color: var(--app-text-muted);
 }
 
-/* 自定义滑块 */
-.source-form-modal .form-section .ant-switch {
-  background: linear-gradient(135deg, #d9d9d9 0%, #bfbfbf 100%);
-}
-
-.source-form-modal .form-section .ant-switch-checked {
-  background: linear-gradient(135deg, #52c41a 0%, #389e0d 100%);
-}
-
-/* 滚动条样式 */
-.source-form-modal .ant-modal-body::-webkit-scrollbar {
-  width: 6px;
-}
-
-.source-form-modal .ant-modal-body::-webkit-scrollbar-track {
-  background: #f0f0f0;
-  border-radius: 3px;
-}
-
-.source-form-modal .ant-modal-body::-webkit-scrollbar-thumb {
-  background: #bfbfbf;
-  border-radius: 3px;
-}
-
-.source-form-modal .ant-modal-body::-webkit-scrollbar-thumb:hover {
-  background: #999;
+@media (max-width: 768px) {
+  .source-form-modal .decode-params,
+  .source-form-modal .control-items {
+    grid-template-columns: 1fr;
+  }
 }

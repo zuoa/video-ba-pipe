@@ -120,6 +120,7 @@ const UploadModal: React.FC<UploadModalProps> = ({
 
   return (
     <AppModal
+      kind="form"
       title={script?.content ? tr("使用模板创建脚本") : tr("创建脚本")}
       description={tr("在线编辑或导入 Python 文件，保存到用户脚本目录")}
       open={visible}

@@ -60,6 +60,7 @@ const WorkflowForm: React.FC<WorkflowFormProps> = ({
 
   return (
     <AppModal
+      kind="form"
       title={editingWorkflow ? tr("编辑算法编排") : tr("新建算法编排")}
       description={editingWorkflow ? tr("修改名称和用途说明，编排类型保持不变") : tr("先选择用途，再进入可视化编排编辑器")}
       open={visible}

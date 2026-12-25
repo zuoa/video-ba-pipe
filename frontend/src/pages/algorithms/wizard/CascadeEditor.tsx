@@ -5,7 +5,6 @@ import {
   Card,
   Col,
   Collapse,
-  Drawer,
   Form,
   Image,
   Input,
@@ -18,6 +17,7 @@ import {
   Upload,
   message,
 } from 'antd';
+import { AppDrawer } from '@/components/common';
 import type { UploadFile } from 'antd/es/upload/interface';
 import {
   ApartmentOutlined,
@@ -1119,7 +1119,14 @@ const CascadeEditor: React.FC<CascadeEditorProps> = ({ models, value, onChange }
         </div>
       </Card>
 
-      <Drawer title={tr("组合检测测试结果")} open={resultOpen} onClose={() => setResultOpen(false)} width={720}>
+      <AppDrawer
+        kind="inspect"
+        size="lg"
+        title={tr("组合检测测试结果")}
+        description={tr("逐节点解释结果")}
+        open={resultOpen}
+        onClose={() => setResultOpen(false)}
+      >
         {preview?.error ? <Alert type="error" showIcon message={preview.error} /> : null}
         {preview?.diagnosis ? (
           <Alert
@@ -1165,13 +1172,26 @@ const CascadeEditor: React.FC<CascadeEditorProps> = ({ models, value, onChange }
                 <span>{node.inference_time_ms} ms</span>
               </Space>
               {node.reason ? <Alert className="cascade-node-reason" type={node.execution_state === 'failed' ? 'error' : node.execution_state === 'blocked' || node.execution_state === 'degraded' ? 'warning' : 'info'} showIcon message={node.reason} /> : null}
-              {node.errors?.length ? <div className="cascade-node-errors">{node.errors.map((error, errorIndex) => <div key={`${error}-${errorIndex}`}>{error}</div>)}</div> : null}
+              {node.errors?.length ? (
+                <Alert
+                  className="cascade-node-errors"
+                  type="error"
+                  showIcon
+                  message={
+                    <div className="cascade-node-errors-list">
+                      {node.errors.map((error, errorIndex) => (
+                        <div key={`${error}-${errorIndex}`}>{error}</div>
+                      ))}
+                    </div>
+                  }
+                />
+              ) : null}
               <Image src={node.image} alt={trf("__VAR0__测试结果", [node.node_name || node.stage_name])} />
             </Card>
           ))}
         </div>
         {preview?.result_image ? <Card size="small" title={trf("最终结果 · __VAR0__ 个", [preview.detection_count])}><Image src={preview.result_image} alt={tr("组合检测最终结果")} /></Card> : null}
-      </Drawer>
+      </AppDrawer>
     </div>
   );
 };

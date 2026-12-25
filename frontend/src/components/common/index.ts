@@ -13,6 +13,9 @@ export type { SwitchBadgeProps } from './SwitchBadge';
 export { default as AppModal } from './AppModal';
 export type { AppModalProps, AppModalKind, AppModalSize } from './AppModal';
 
+export { default as AppDrawer } from './AppDrawer';
+export type { AppDrawerProps, AppDrawerKind, AppDrawerSize } from './AppDrawer';
+
 export { default as AppButton } from './AppButton';
 export type {
   AppButtonProps,

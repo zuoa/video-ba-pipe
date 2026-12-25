@@ -297,7 +297,11 @@ const TestModal: React.FC<TestModalProps> = ({ visible, algorithm, onCancel }) =
       width: 150,
       render: (confidence: number) => {
         const percent = confidence * 100;
-        const color = percent >= 80 ? '#52c41a' : percent >= 60 ? '#faad14' : '#ff4d4f';
+        const color = percent >= 80
+          ? 'var(--app-success)'
+          : percent >= 60
+            ? 'var(--app-warning)'
+            : 'var(--app-danger)';
         return (
           <div className="detection-confidence-wrapper">
             <Progress
@@ -318,7 +322,7 @@ const TestModal: React.FC<TestModalProps> = ({ visible, algorithm, onCancel }) =
       width: 180,
       render: (bbox: number[]) => {
         if (!bbox || !Array.isArray(bbox) || bbox.length < 4) {
-          return <span style={{ color: '#999' }}>-</span>;
+          return <span style={{ color: 'var(--app-text-muted)' }}>-</span>;
         }
         const [x1, y1, x2, y2] = bbox;
         const width = Math.round(x2 - x1);
@@ -350,9 +354,9 @@ const TestModal: React.FC<TestModalProps> = ({ visible, algorithm, onCancel }) =
 
   const renderTestTab = () => (
     <div className="test-modal-content">
-      <Row gutter={24}>
+      <Row gutter={[20, 16]}>
         {/* Left Panel - Upload & Control */}
-        <Col span={12}>
+        <Col xs={24} lg={12}>
           <Card className="test-card upload-card" bordered={false}>
             <div className="card-header">
               <PictureOutlined />
@@ -456,7 +460,7 @@ const TestModal: React.FC<TestModalProps> = ({ visible, algorithm, onCancel }) =
         </Col>
 
         {/* Right Panel - Results */}
-        <Col span={12}>
+        <Col xs={24} lg={12}>
           <Card
             className="test-card results-card"
             bordered={false}
@@ -465,9 +469,9 @@ const TestModal: React.FC<TestModalProps> = ({ visible, algorithm, onCancel }) =
                 {testing ? (
                   <Spin size="small" />
                 ) : testResult?.success ? (
-                  <CheckCircleOutlined style={{ color: '#52c41a' }} />
+                  <CheckCircleOutlined style={{ color: 'var(--app-success)' }} />
                 ) : testResult ? (
-                  <CloseCircleOutlined style={{ color: '#ff4d4f' }} />
+                  <CloseCircleOutlined style={{ color: 'var(--app-danger)' }} />
                 ) : (
                   <ThunderboltOutlined />
                 )}
@@ -504,14 +508,14 @@ const TestModal: React.FC<TestModalProps> = ({ visible, algorithm, onCancel }) =
                           title={tr("检测数量")}
                           value={testResult.detection_count}
                           prefix={<CheckCircleOutlined />}
-                          valueStyle={{ color: '#52c41a' }}
+                          valueStyle={{ color: 'var(--app-success)' }}
                         />
                       </Col>
                       <Col span={12}>
                         <Statistic
                           title={tr("检测状态")}
                           value={tr("成功")}
-                          valueStyle={{ color: '#52c41a', fontSize: 16 }}
+                          valueStyle={{ color: 'var(--app-success)', fontSize: 16 }}
                         />
                       </Col>
                     </Row>
@@ -524,7 +528,7 @@ const TestModal: React.FC<TestModalProps> = ({ visible, algorithm, onCancel }) =
                         description={(
                           <Space direction="vertical" size={2}>
                             <span>{testResult.metadata.error || testResult.metadata.vl_reason || tr("模型未提供判断原因")}</span>
-                            <span style={{ color: '#8c8c8c', fontSize: 12 }}>
+                            <span style={{ color: 'var(--app-text-muted)', fontSize: 12 }}>
                               {testResult.metadata.vl_model || algorithm.vl_config?.model_name || 'VL'}
                               {testResult.metadata.latency_ms ? ` · ${testResult.metadata.latency_ms.toFixed(0)} ms` : ''}
                             </span>
@@ -972,31 +976,31 @@ const TestModal: React.FC<TestModalProps> = ({ visible, algorithm, onCancel }) =
         <>
           {stats && (
             <Card className="history-stats-card" bordered={false}>
-              <Row gutter={16}>
-                <Col span={6}>
+              <Row gutter={[16, 12]}>
+                <Col xs={12} sm={6}>
                   <Statistic title={tr("总测试次数")} value={stats.totalTests} />
                 </Col>
-                <Col span={6}>
+                <Col xs={12} sm={6}>
                   <Statistic
                     title={tr("成功次数")}
                     value={stats.successfulTests}
                     suffix={`/ ${stats.totalTests}`}
-                    valueStyle={{ color: '#52c41a' }}
+                    valueStyle={{ color: 'var(--app-success)' }}
                   />
                 </Col>
-                <Col span={6}>
+                <Col xs={12} sm={6}>
                   <Statistic
                     title={tr("总检测数")}
                     value={stats.totalDetections}
-                    valueStyle={{ color: '#1890ff' }}
+                    valueStyle={{ color: 'var(--app-info)' }}
                   />
                 </Col>
-                <Col span={6}>
+                <Col xs={12} sm={6}>
                   <Statistic
                     title={tr("平均检测数")}
                     value={stats.avgDetections.toFixed(1)}
                     precision={1}
-                    valueStyle={{ color: '#722ed1' }}
+                    valueStyle={{ color: 'var(--app-text)' }}
                   />
                 </Col>
               </Row>
@@ -1080,7 +1084,7 @@ const TestModal: React.FC<TestModalProps> = ({ visible, algorithm, onCancel }) =
       description={algorithm ? `${algorithm.name} · ID ${algorithm.id}` : tr("上传样本并检查算法输出")}
       kind="inspect"
       size="xl"
-      bodyMode="canvas"
+      bodyMode="scroll"
       open={visible}
       onCancel={handleCancel}
       footer={null}

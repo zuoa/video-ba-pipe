@@ -1,8 +1,7 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Input, Space, Spin } from 'antd';
-import AppModal from '@/components/common/AppModal';
-import Button from '@/components/common/AppButton';
+import { AppButton as Button, AppEmptyState, AppModal } from '@/components/common';
 import { captureFrame } from '@/services/api';
 import './CountingGateEditor.css';
 
@@ -203,12 +202,16 @@ export default function CountingGateEditor({ sourceId, regions, initialGates, on
   return (
     <AppModal
       open
+      kind="form"
+      size="xl"
       title={tr("绘制客流计数线")}
+      description={tr("选择计数线后可拖动端点。箭头指向进入方向。")}
       width={960}
       onCancel={onClose}
       onOk={() => onSave(gates.map(gate => ({ ...gate, name: gate.name.trim() })))}
       okButtonProps={{ disabled: !valid }}
       okText={tr("保存计数线")}
+      cancelText={tr("取消")}
     >
       <div className="counting-gate-editor">
         <Space wrap className="counting-gate-toolbar">
@@ -239,8 +242,8 @@ export default function CountingGateEditor({ sourceId, regions, initialGates, on
               />
             </>
           )}
-          {!sourceId && <Alert type="info" message={tr("请先选择视频源")} />}
-          {error && !image && <Alert type="warning" message={tr("加载视频帧失败，请检查视频源是否正在运行")} />}
+          {!sourceId && <AppEmptyState compact title={tr("请先选择视频源")} />}
+          {error && !image && <AppEmptyState compact title={tr("加载视频帧失败，请检查视频源是否正在运行")} />}
         </div>
         {error && image && <Alert type="warning" message={tr("画面刷新失败，当前显示上一次截图")} />}
         <p className="counting-gate-instructions">

@@ -2,8 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, DatePicker, Space, Table, Typography } from 'antd';
 import dayjs, { Dayjs } from 'dayjs';
 import { tr, trf } from '@/i18n/tr';
-import AppModal from '@/components/common/AppModal';
-import Button from '@/components/common/AppButton';
+import { AppButton as Button, AppEmptyState, AppModal } from '@/components/common';
 import { getWorkflowPeopleCounts, PeopleCountSummary } from '@/services/api';
 import CountingGateEditor, { CountingGate } from './CountingGateEditor';
 
@@ -42,7 +41,16 @@ function PeopleCountHistory({ workflowId, nodeId, sourceNames, gates, onClose }:
   }, [workflowId, nodeId, start, end, refresh]);
 
   return (
-    <AppModal open title={tr("分门客流统计")} width={680} onCancel={onClose} footer={null}>
+    <AppModal
+      open
+      kind="detail"
+      size="lg"
+      title={tr("分门客流统计")}
+      description={tr("按时间范围查看各计数线的进入与离开统计")}
+      width={680}
+      onCancel={onClose}
+      footer={null}
+    >
       <Space wrap style={{ marginBottom: 14 }}>
         <DatePicker.RangePicker
           showTime
@@ -54,14 +62,14 @@ function PeopleCountHistory({ workflowId, nodeId, sourceNames, gates, onClose }:
         />
         <Button onClick={() => setRefresh(value => value + 1)}>{tr("刷新")}</Button>
       </Space>
-      {error && <Alert type="error" message={tr("客流统计加载失败")} showIcon />}
+      {error && <Alert type="error" message={tr("客流统计加载失败")} showIcon style={{ marginBottom: 12 }} />}
       <Table
         size="small"
         loading={loading}
         dataSource={rows}
         rowKey={row => `${row.source_id}:${row.gate_id}`}
         pagination={{ pageSize: 10, hideOnSinglePage: true }}
-        locale={{ emptyText: tr("所选时间内没有穿越记录") }}
+        locale={{ emptyText: <AppEmptyState compact title={tr("所选时间内没有穿越记录")} /> }}
         columns={[
           { title: tr("视频源"), dataIndex: 'source_id', render: id => sourceNames[id] || String(id) },
           { title: tr("计数线名称"), dataIndex: 'gate_name', render: (name, row) => gates.find(gate => gate.gate_id === row.gate_id)?.name || name },

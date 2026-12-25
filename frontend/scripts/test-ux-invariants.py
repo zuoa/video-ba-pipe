@@ -8,9 +8,11 @@ and responsive layout integrity.
 import functools
 import http.server
 import json
+import re
 import socketserver
 import sys
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -96,8 +98,10 @@ MOCK_WORKFLOWS = [
         "description": "检测未佩戴安全帽及反光衣",
         "is_template": True,
         "is_active": False,
+        "config_version": 1,
         "updated_at": "2026-12-23T14:20:00Z",
         "data_json": json.dumps({"nodes": [], "edges": []}),
+        "workflow_data": {"nodes": [], "connections": []},
     },
     {
         "id": 201,
@@ -105,10 +109,30 @@ MOCK_WORKFLOWS = [
         "description": "实时合规检测编排",
         "is_template": False,
         "is_active": True,
+        "config_version": 1,
         "source_template_id": 101,
         "source_template_name": "安全帽与反光衣标准模板",
         "updated_at": "2026-12-24T08:15:00Z",
         "data_json": json.dumps({"nodes": [{"id": "s1", "type": "source", "data": {"dataId": 1}}], "edges": []}),
+        "workflow_data": {
+            "nodes": [
+                {"id": "s1", "type": "source", "name": "北门视频源", "data": {"dataId": 1}},
+                {
+                    "id": "alg1",
+                    "type": "algorithm",
+                    "name": "安全帽检测",
+                    "dataId": 1,
+                    "config": {"confidence": 0.5, "interval_seconds": 1},
+                },
+                {
+                    "id": "ts1",
+                    "type": "time_schedule",
+                    "name": "工作时段计划",
+                    "data": {},
+                },
+            ],
+            "connections": [],
+        },
     },
 ]
 
@@ -173,6 +197,7 @@ def run_suite():
     base_url = f"http://127.0.0.1:{port}"
     put_requests = []
     console_errors = []
+    console_warnings = []
     failures = []
 
     def check(name, condition, detail=""):
@@ -191,14 +216,50 @@ def run_suite():
         context = browser.new_context(locale="zh-CN", viewport={"width": 1440, "height": 900})
         page = context.new_page()
         page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
-        page.on(
-            "console",
-            lambda msg: console_errors.append(f"console.error: {msg.text}")
-            if msg.type == "error"
-            else None,
-        )
+        def on_console(msg):
+            if msg.type == "error":
+                console_errors.append(f"console.error: {msg.text}")
+            elif msg.type == "warning":
+                console_warnings.append(f"console.warning: {msg.text}")
+
+        page.on("console", on_console)
 
         sources_state = [dict(s) for s in MOCK_VIDEO_SOURCES]
+        api_keys_state = []
+        script_validate_calls = {"count": 0}
+        now_ts = int(time.time())
+        day_start_ts = now_ts - (now_ts % 86400)
+        mock_flow_events = [
+            {
+                "event_id": f"evt-{idx:03d}",
+                "workflow_id": 201,
+                "source_id": 1,
+                "node_id": "gate-1",
+                "gate_id": "g-north",
+                "gate_name": "北门主闸机",
+                "direction": "in" if idx % 3 != 0 else "out",
+                "occurred_at": day_start_ts + 3600 * 9 + idx * 60,
+                "track_id": 100 + idx,
+                "has_crop": idx != 0,
+                "has_frame": False,
+                "visitor_id": f"vis-{idx:03d}",
+                "visitor_seq": idx + 1,
+                "dedup_status": "matched",
+                "dedup_similarity": 0.91,
+                "visit_seq": 1 if idx < 30 else 2,
+                "visitor_in_count": 1,
+            }
+            for idx in range(36)
+        ]
+
+        def handle_whep(route):
+            route.fulfill(
+                status=200,
+                content_type="application/sdp",
+                body="invalid-sdp-payload-for-long-mobile-error-wrapping-verification",
+            )
+
+        page.route("**/whep", handle_whep)
 
         def handle_api(route):
             parsed = urllib.parse.urlparse(route.request.url)
@@ -216,6 +277,107 @@ def run_suite():
                 body = {"tier": "licensed", "license_status": "valid", "limits": {"video_sources": 32, "algorithms": 64}}
             elif path == "/api/system/info":
                 body = {"version": "2.4.0", "company_name": "码全科技", "node_id": "node-01", "hostname": "edge-01"}
+            elif path == "/api/source-import/providers":
+                body = {"providers": [{"type": "hikvision_nvr", "label": "海康 NVR", "description": "海康威视 NVR/IPC 设备"}]}
+            elif path.startswith("/api/preview/ensure/") and method == "POST":
+                body = {"success": True, "path": "cam_north_gate_01"}
+            elif path.startswith("/api/video-sources/") and path.endswith("/health"):
+                body = {
+                    "source_id": 1,
+                    "name": "北门入口主通道",
+                    "status": "RUNNING",
+                    "enabled": True,
+                    "is_healthy": True,
+                    "health_state": "healthy",
+                    "time_since_last_frame": 0.8,
+                    "frame_count": 1200,
+                    "consecutive_errors": 0,
+                    "probed_at": 1766550000,
+                }
+            elif path.startswith("/api/image/detection_snapshots/") or path.startswith("/api/image/snapshots/"):
+                route.fulfill(status=200, content_type="image/svg+xml", body=MOCK_FRAME_SVG)
+                return
+            elif path == "/api/scripts/templates":
+                body = {
+                    "success": True,
+                    "templates": [
+                        {
+                            "name": "YOLO 安全帽检测模板",
+                            "path": "detectors/adaptive_yolo_helmet_detector.py",
+                            "content": "def process(frame):\n    return []\n",
+                        },
+                        {
+                            "name": "客流密度后处理模板",
+                            "path": "postprocessors/crowd_density_aggregator.py",
+                            "content": "def postprocess(detections):\n    return detections\n",
+                        },
+                    ],
+                }
+            elif path == "/api/scripts/validate" and method == "POST":
+                script_validate_calls["count"] += 1
+                if script_validate_calls["count"] == 1:
+                    body = {
+                        "success": True,
+                        "validation": {
+                            "syntax_valid": True,
+                            "has_process": True,
+                            "has_init": True,
+                            "has_cleanup": False,
+                            "has_metadata": True,
+                            "is_valid": True,
+                        },
+                    }
+                else:
+                    body = {
+                        "success": True,
+                        "validation": {
+                            "syntax_valid": False,
+                            "syntax_error": {
+                                "line": 12,
+                                "message": "SyntaxError: invalid syntax",
+                            },
+                            "has_process": False,
+                            "has_init": False,
+                            "has_cleanup": False,
+                            "has_metadata": True,
+                            "is_valid": False,
+                        },
+                    }
+            elif path.startswith("/api/scripts/") and path.endswith(".py") and method == "GET":
+                script_name = path.split("/api/scripts/", 1)[1]
+                body = {
+                    "success": True,
+                    "script": {
+                        "name": script_name,
+                        "path": script_name,
+                        "content": "SCRIPT_METADATA = {'name': 'demo'}\n\ndef process(frame):\n    return []\n",
+                    },
+                }
+            elif path == "/api/models/types":
+                body = {"types": ["YOLO"]}
+            elif path == "/api/models/frameworks":
+                body = {"frameworks": ["PyTorch"]}
+            elif path == "/api/models/1/quick-setup":
+                body = {
+                    "eligible": True,
+                    "script": {"name": "通用 YOLO 脚本", "path": "templates/adaptive_yolo_detector.py", "version": "1.0"},
+                    "defaults": {"algorithm_name": "head 检测算法", "template_name": "head 告警模板"},
+                    "existing": {},
+                }
+            elif path == "/api/system/api-keys" and method == "GET":
+                body = {"success": True, "keys": api_keys_state}
+            elif path == "/api/system/api-keys" and method == "POST":
+                payload = json.loads(route.request.post_data or "{}")
+                created_key = {
+                    "id": 9,
+                    "name": payload.get("name") or "测试集成密钥",
+                    "key_prefix": "vbp_test",
+                    "key": "vbp_test_secret_token_value_123456",
+                    "enabled": True,
+                    "created_at": "2026-12-25T08:00:00Z",
+                }
+                api_keys_state.append(created_key)
+                body = {"success": True, "key": created_key, "message": "API Key 已生成"}
             elif path == "/api/video-sources":
                 body = sources_state
             elif path.startswith("/api/video-sources/") and method == "PUT":
@@ -230,12 +392,72 @@ def run_suite():
                 body = {"webrtc_enabled": True}
             elif path == "/api/workflows":
                 body = MOCK_WORKFLOWS
+            elif path.startswith("/api/workflows/capture_frame/"):
+                svg_data_uri = "data:image/svg+xml;utf8," + urllib.parse.quote(MOCK_FRAME_SVG)
+                body = {"success": True, "image": svg_data_uri, "resolution": "640x360"}
+            elif path.startswith("/api/workflows/") and path.endswith("/test") and method == "POST":
+                body = {
+                    "success": True,
+                    "execution_time": 42,
+                    "nodes": [
+                        {"node_id": "s1", "success": True, "execution_time": 12},
+                        {
+                            "node_id": "ts1",
+                            "skipped": True,
+                            "execution_time": 0,
+                            "data": {"execution_state": "skipped"},
+                        },
+                    ],
+                }
             elif path.startswith("/api/workflows/") and path.endswith("/debug"):
                 body = {"debug_session": None}
+            elif path.startswith("/api/workflows/") and method == "PUT":
+                body = {"success": True}
             elif path.startswith("/api/workflows/"):
                 wf_id = int(path.split("/")[-1])
                 matched = next((w for w in MOCK_WORKFLOWS if w["id"] == wf_id), MOCK_WORKFLOWS[0])
                 body = matched
+            elif path == "/api/algorithms/cascade/preview" and method == "POST":
+                svg_data_uri = "data:image/svg+xml;utf8," + urllib.parse.quote(MOCK_FRAME_SVG)
+                body = {
+                    "detection_count": 1,
+                    "result_image": svg_data_uri,
+                    "diagnosis": {
+                        "state": "unknown",
+                        "summary": "部分节点推理异常，结果可能不完整",
+                    },
+                    "context_evaluations": [
+                        {
+                            "anchor_record_id": "ctx-1",
+                            "state": "unknown",
+                            "summary": "主体 1 检测异常",
+                            "predicates": [
+                                {
+                                    "node_id": "pred_1",
+                                    "name": "安全帽判定",
+                                    "state": "unknown",
+                                    "count": 0,
+                                    "reason": "前置模型推理失败",
+                                }
+                            ],
+                        }
+                    ],
+                    "node_previews": [
+                        {
+                            "node_id": "det_1",
+                            "node_name": "主体检测器",
+                            "execution_state": "failed",
+                            "status": "failed",
+                            "input_count": 1,
+                            "successful_inferences": 0,
+                            "detection_count": 0,
+                            "inference_time_ms": 18,
+                            "reason": "推理服务返回超时",
+                            "errors": ["模型推理超时", "输入通道解码失败"],
+                            "image": svg_data_uri,
+                        }
+                    ],
+                }
             elif path == "/api/algorithms":
                 body = [
                     {
@@ -247,14 +469,78 @@ def run_suite():
                         "label_color": "#ff4d4f",
                         "interval_seconds": 1,
                         "config_json": "{}",
-                    }
+                    },
+                    {
+                        "id": 2,
+                        "name": "组合安全帽检测",
+                        "algorithm_type": "cascade",
+                        "label_name": "未戴安全帽",
+                        "label_color": "#ff4d4f",
+                        "interval_seconds": 1,
+                        "config_json": "{}",
+                        "cascade_config": {
+                            "version": 2,
+                            "nodes": [
+                                {"id": "frame", "type": "frame", "name": "输入画面", "position": {"x": 40, "y": 140}},
+                                {
+                                    "id": "det_1",
+                                    "type": "detector",
+                                    "name": "主体检测器",
+                                    "model_id": 1,
+                                    "confidence": 0.5,
+                                    "position": {"x": 280, "y": 140},
+                                },
+                                {
+                                    "id": "pred_1",
+                                    "type": "predicate",
+                                    "name": "安全帽判定",
+                                    "operator": "exists",
+                                    "position": {"x": 540, "y": 140},
+                                },
+                                {
+                                    "id": "output",
+                                    "type": "output",
+                                    "name": "最终输出",
+                                    "label": "未戴安全帽",
+                                    "color": "#ff4d4f",
+                                    "box_source_node_id": "det_1",
+                                    "position": {"x": 800, "y": 140},
+                                },
+                            ],
+                            "edges": [
+                                {"id": "e1", "source": "frame", "target": "det_1"},
+                                {"id": "e2", "source": "det_1", "target": "pred_1"},
+                                {"id": "e3", "source": "pred_1", "target": "output"},
+                            ],
+                        },
+                    },
                 ]
             elif path == "/api/plugins/modules":
                 body = {"modules": [], "capabilities": {"ocr": {"available": False}}}
             elif path.startswith("/api/scripts/config-schema") or path.startswith("/api/script/config-schema"):
                 body = {"schema": {}}
-            elif path == "/api/models":
-                body = {"models": [{"id": 1, "name": "head.pt"}], "total": 1}
+            elif path in ("/api/models", "/api/models/"):
+                body = {
+                    "models": [
+                        {
+                            "id": 1,
+                            "name": "head.pt",
+                            "version": "v1.0",
+                            "model_type": "YOLO",
+                            "framework": "PyTorch",
+                            "filename": "head.pt",
+                            "file_path": "/models/head.pt",
+                            "file_size_mb": 12.5,
+                            "input_shape": "640x640",
+                            "enabled": True,
+                            "usage_count": 0,
+                            "download_count": 0,
+                            "created_at": "2026-12-24T08:00:00Z",
+                            "quick_setup": {"eligible": True},
+                        }
+                    ],
+                    "total": 1,
+                }
             elif path == "/api/alerts/today-count":
                 body = {
                     "count": 18,
@@ -303,13 +589,113 @@ def run_suite():
             elif path in ("/api/face/model-bundles", "/api/faces/models"):
                 body = {"bundles": []}
             elif path in ("/api/face/runtime", "/api/faces/runtime"):
-                body = {"encryption_ready": True, "capabilities": {"preferred_backend": "onnxruntime", "onnx_providers": [], "plugin_errors": []}}
+                body = {
+                    "encryption_ready": True,
+                    "bundles": [],
+                    "capabilities": {
+                        "preferred_backend": "onnxruntime",
+                        "available_runtimes": ["onnxruntime"],
+                        "onnx_providers": ["CPUExecutionProvider"],
+                        "machine": "x86_64",
+                        "plugin_errors": [],
+                    },
+                }
+            elif path == "/api/people-flow/workflows":
+                body = {
+                    "workflows": [
+                        {
+                            "id": 201,
+                            "name": "北门入口 · 双向客流统计",
+                            "is_active": True,
+                            "source": {"id": 1, "name": "北门入口主通道", "source_code": "cam_north_gate_01"},
+                        }
+                    ]
+                }
             elif path == "/api/people-flow/regions":
-                body = {"regions": [], "can_edit": True}
+                body = {
+                    "regions": [{"id": "reg-north", "name": "北门区域", "workflow_ids": [201]}],
+                    "version": "1",
+                    "configured": True,
+                    "can_edit": True,
+                }
             elif path == "/api/people-flow/settings":
-                body = {"title": "智能客流监测", "dedup": {"enabled": False}}
+                body = {
+                    "title": "智能客流监测",
+                    "can_edit": True,
+                    "dedup": {
+                        "enabled": True,
+                        "model_bundle_id": None,
+                        "reid_backend": "auto",
+                        "same_camera_threshold": 0.75,
+                        "cross_camera_threshold": 0.65,
+                        "min_crop_height": 48,
+                        "min_cross_camera_seconds": 2.0,
+                        "embedding_retention_days": 1,
+                    },
+                    "dedup_runtime": {
+                        "worker_alive": True,
+                        "active_bundle_id": 1,
+                        "active_bundle_name": "OSNet-AIN x1.0",
+                        "active_model_contract": "osnet_ain_x1_0",
+                        "active_backend": "onnxruntime",
+                        "pending_count": 0,
+                        "recomputing_date": None,
+                        "last_error": None,
+                        "updated_at": now_ts,
+                    },
+                }
             elif path == "/api/people-flow/summary":
-                body = {"day_start": 1766505600, "end": 1766592000, "hours": [], "previous": {"in_count": 0, "out_count": 0}}
+                body = {
+                    "day_start": day_start_ts,
+                    "end": day_start_ts + 86400,
+                    "updated_at": now_ts,
+                    "hours": [
+                        {"start": day_start_ts + 3600 * 9, "in_count": 40, "out_count": 12},
+                    ],
+                    "gates": [
+                        {
+                            "workflow_id": 201,
+                            "source_id": 1,
+                            "node_id": "gate-1",
+                            "gate_id": "g-north",
+                            "gate_name": "北门主闸机",
+                            "in_count": 40,
+                            "out_count": 12,
+                            "unique_visitors": 36,
+                        }
+                    ],
+                    "previous": {"in_count": 32, "out_count": 10},
+                    "dedup": {
+                        "enabled": True,
+                        "model_name": "OSNet-AIN x1.0",
+                        "unique_visitors": 36,
+                        "deduped_in_count": 40,
+                        "repeat_entries": 4,
+                        "dedup_rate": 0.1,
+                        "coverage_rate": 1.0,
+                        "pending_count": 0,
+                        "low_quality_count": 0,
+                        "previous_unique_visitors": 28,
+                        "hours": [
+                            {"start": day_start_ts + 3600 * 9, "new_visitors": 36, "cumulative_uv": 36},
+                        ],
+                        "daily_7d": [],
+                    },
+                }
+            elif path == "/api/people-flow/events":
+                offset = int(query.get("offset", [0])[0])
+                limit = int(query.get("limit", [24])[0])
+                sliced = mock_flow_events[offset : offset + limit]
+                body = {
+                    "day_start": day_start_ts,
+                    "end": day_start_ts + 86400,
+                    "updated_at": now_ts,
+                    "total": len(mock_flow_events),
+                    "events": sliced,
+                }
+            elif path.startswith("/api/people-flow/events/") and (path.endswith("/crop") or path.endswith("/frame")):
+                route.fulfill(status=200, content_type="image/svg+xml", body=MOCK_FRAME_SVG)
+                return
             elif path == "/api/system/metrics":
                 body = {"data": None}
             elif path == "/api/system/video-decode-config":
@@ -666,7 +1052,769 @@ def run_suite():
                 overflow = page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 2")
                 check(f"No horizontal overflow on {route_path} @ {vp_w}px", not overflow)
 
-        check("Zero browser console/page errors across entire suite", len(console_errors) == 0, "; ".join(console_errors[:3]))
+        # --- UX Invariant 9: Standardized Modals & Drawers Regression ---
+        print("\n[Suite 9] Standardized Modals & Drawers Shell, Geometry, Controls & 4-Viewport Checks")
+
+        def verify_modal_shell(label, expect_primary_right=False, expect_footer=False):
+            modal = page.locator(".ant-modal-wrap:visible .app-modal").last
+            check(f"{label} renders inside .app-modal shell", modal.is_visible())
+            has_signal = modal.locator(".app-modal__signal").count() >= 1
+            check(f"{label} displays standard .app-modal__signal bar", has_signal)
+            bad_legacy = page.evaluate(
+                """() => ({
+                  customClose: document.querySelectorAll('.preview-close-btn, .wr-close-btn, .df-close-btn').length,
+                  customSpinner: document.querySelectorAll('.loading-spinner, .wr-spinner').length,
+                  customHero: document.querySelectorAll('.import-hero').length,
+                  customDedupDot: document.querySelectorAll('.people-flow__dedup-dot').length,
+                  customCapturePill: document.querySelectorAll('.people-flow__capture-pill, .people-flow__capture-badge, .people-flow__capture-visitor, .people-flow__capture-placeholder, .people-flow__timeline-dir').length,
+                  customAlertPill: document.querySelectorAll('.alertDetail__typePill, .alertDetail__workflowPill').length,
+                  customAlertVideoFallback: document.querySelectorAll('.alertDetail__videoFallback').length,
+                  nodeSkippedBadge: document.querySelectorAll('.node-skipped-badge').length,
+                })"""
+            )
+            check(
+                f"{label} has no legacy close/spinner/hero/pill/fallback elements",
+                all(v == 0 for v in bad_legacy.values()),
+                str(bad_legacy),
+            )
+            metrics = page.evaluate(
+                """() => {
+                  const wraps = Array.from(document.querySelectorAll('.ant-modal-wrap')).filter(
+                    el => getComputedStyle(el).display !== 'none'
+                  );
+                  const wrap = wraps[wraps.length - 1];
+                  if (!wrap) return { found: false };
+                  const content = wrap.querySelector('.ant-modal-content');
+                  const header = wrap.querySelector('.ant-modal-header');
+                  const body = wrap.querySelector('.ant-modal-body');
+                  const footer = wrap.querySelector('.ant-modal-footer');
+                  const vw = window.innerWidth;
+                  const vh = window.innerHeight;
+                  const contentRect = content ? content.getBoundingClientRect() : null;
+                  const headerRect = header ? header.getBoundingClientRect() : null;
+                  const footerRect = footer ? footer.getBoundingClientRect() : null;
+                  const docOverflow = document.documentElement.scrollWidth > vw + 2;
+                  const bodyOverflowX = body ? (body.scrollWidth > body.clientWidth + 2) : false;
+                  const contentInViewport = Boolean(
+                    contentRect &&
+                    contentRect.left >= -2 &&
+                    contentRect.right <= vw + 2 &&
+                    contentRect.top >= -2 &&
+                    contentRect.bottom <= vh + 2
+                  );
+                  const headerVisible = Boolean(
+                    headerRect &&
+                    headerRect.height > 0 &&
+                    contentRect &&
+                    headerRect.top >= contentRect.top - 2 &&
+                    headerRect.bottom <= contentRect.bottom + 2 &&
+                    headerRect.bottom <= vh + 2
+                  );
+                  const footerPresent = Boolean(footer && footerRect && footerRect.height > 0);
+                  const footerNotClipped = !footerPresent || Boolean(
+                    contentRect &&
+                    footerRect.top >= (headerRect ? headerRect.bottom - 2 : contentRect.top - 2) &&
+                    footerRect.bottom <= contentRect.bottom + 2 &&
+                    footerRect.bottom <= vh + 2
+                  );
+                  let footerButtonsOk = true;
+                  let primaryRight = true;
+                  if (footerPresent) {
+                    const btns = Array.from(footer.querySelectorAll('button')).filter(
+                      b => b.offsetParent !== null
+                    );
+                    for (const b of btns) {
+                      const r = b.getBoundingClientRect();
+                      if (
+                        r.width <= 0 ||
+                        r.height <= 0 ||
+                        r.top < footerRect.top - 2 ||
+                        r.bottom > footerRect.bottom + 2 ||
+                        r.left < footerRect.left - 2 ||
+                        r.right > footerRect.right + 2 ||
+                        r.bottom > vh + 2
+                      ) {
+                        footerButtonsOk = false;
+                      }
+                    }
+                    if (btns.length >= 2) {
+                      const primaryIdx = btns.findIndex(
+                        b => b.classList.contains('ant-btn-primary') || b.classList.contains('app-button--solid')
+                      );
+                      primaryRight = primaryIdx === -1 || primaryIdx === btns.length - 1;
+                    }
+                  }
+                  return {
+                    found: true,
+                    docOverflow,
+                    bodyOverflowX,
+                    contentInViewport,
+                    headerVisible,
+                    footerPresent,
+                    footerNotClipped,
+                    footerButtonsOk,
+                    primaryRight,
+                    vw,
+                    vh,
+                    contentRect: contentRect ? { top: Math.round(contentRect.top), bottom: Math.round(contentRect.bottom), left: Math.round(contentRect.left), right: Math.round(contentRect.right) } : null,
+                    footerRect: footerRect ? { top: Math.round(footerRect.top), bottom: Math.round(footerRect.bottom) } : null,
+                    bodyScroll: body ? { sw: body.scrollWidth, cw: body.clientWidth } : null,
+                  };
+                }"""
+            )
+            check(f"{label} causes no document horizontal overflow", metrics.get("found") and not metrics.get("docOverflow"), str(metrics))
+            check(f"{label} body has no internal horizontal overflow", metrics.get("found") and not metrics.get("bodyOverflowX"), str(metrics.get("bodyScroll")))
+            check(f"{label} stays within viewport bounds with visible header", metrics.get("contentInViewport") and metrics.get("headerVisible"), str(metrics))
+            if expect_footer:
+                check(f"{label} renders visible unclipped footer", metrics.get("footerPresent") and metrics.get("footerNotClipped"), str(metrics))
+            else:
+                check(f"{label} footer (if present) is unclipped", metrics.get("footerNotClipped"), str(metrics))
+            check(f"{label} footer buttons are fully visible and unclipped", metrics.get("footerButtonsOk"), str(metrics))
+            if expect_primary_right:
+                check(f"{label} places primary CTA on the right of footer", metrics.get("primaryRight"), str(metrics))
+
+        def verify_drawer_shell(label, expect_footer=True):
+            drawer = page.locator(".ant-drawer-open .app-drawer").last
+            check(f"{label} renders inside .app-drawer shell", drawer.is_visible())
+            check(f"{label} displays standard .app-drawer__signal bar", drawer.locator(".app-drawer__signal").count() >= 1)
+            metrics = page.evaluate(
+                """() => {
+                  const drawers = Array.from(document.querySelectorAll('.ant-drawer-open .app-drawer'));
+                  const content = drawers[drawers.length - 1];
+                  if (!content) return { found: false };
+                  const header = content.querySelector('.ant-drawer-header');
+                  const body = content.querySelector('.ant-drawer-body');
+                  const footer = content.querySelector('.ant-drawer-footer');
+                  const vw = window.innerWidth;
+                  const vh = window.innerHeight;
+                  const contentRect = content.getBoundingClientRect();
+                  const headerRect = header ? header.getBoundingClientRect() : null;
+                  const footerRect = footer ? footer.getBoundingClientRect() : null;
+                  const docOverflow = document.documentElement.scrollWidth > vw + 2;
+                  const bodyOverflowX = body ? (body.scrollWidth > body.clientWidth + 2) : false;
+                  const contentInViewport = (
+                    contentRect.left >= -2 &&
+                    contentRect.right <= vw + 2 &&
+                    contentRect.top >= -2 &&
+                    contentRect.bottom <= vh + 2
+                  );
+                  const headerVisible = Boolean(
+                    headerRect && headerRect.height > 0 && headerRect.bottom <= vh + 2
+                  );
+                  const footerPresent = Boolean(footer && footerRect && footerRect.height > 0);
+                  const footerNotClipped = !footerPresent || (
+                    footerRect.bottom <= contentRect.bottom + 2 && footerRect.bottom <= vh + 2
+                  );
+                  let footerButtonsOk = true;
+                  if (footerPresent) {
+                    const btns = Array.from(footer.querySelectorAll('button')).filter(b => b.offsetParent !== null);
+                    for (const b of btns) {
+                      const r = b.getBoundingClientRect();
+                      if (r.bottom > footerRect.bottom + 2 || r.bottom > vh + 2 || r.right > footerRect.right + 2) {
+                        footerButtonsOk = false;
+                      }
+                    }
+                  }
+                  return {
+                    found: true,
+                    docOverflow,
+                    bodyOverflowX,
+                    contentInViewport,
+                    headerVisible,
+                    footerPresent,
+                    footerNotClipped,
+                    footerButtonsOk,
+                    bodyScroll: body ? { sw: body.scrollWidth, cw: body.clientWidth } : null,
+                  };
+                }"""
+            )
+            check(f"{label} causes no document horizontal overflow", metrics.get("found") and not metrics.get("docOverflow"), str(metrics))
+            check(f"{label} body has no internal horizontal overflow", metrics.get("found") and not metrics.get("bodyOverflowX"), str(metrics.get("bodyScroll")))
+            check(f"{label} stays within viewport bounds with visible header", metrics.get("contentInViewport") and metrics.get("headerVisible"), str(metrics))
+            if expect_footer:
+                check(f"{label} renders visible unclipped footer & buttons", metrics.get("footerPresent") and metrics.get("footerNotClipped") and metrics.get("footerButtonsOk"), str(metrics))
+
+        def close_modal():
+            wraps = page.locator(".ant-modal-wrap:visible")
+            if wraps.count() > 0:
+                target = wraps.last
+                page.keyboard.press("Escape")
+                try:
+                    target.wait_for(state="hidden", timeout=1500)
+                except Exception:
+                    target.locator(".ant-modal-close").first.click()
+                    target.wait_for(state="hidden", timeout=3000)
+
+        def close_drawer():
+            drawers = page.locator(".ant-drawer-open")
+            if drawers.count() > 0:
+                target = drawers.last
+                page.keyboard.press("Escape")
+                try:
+                    target.wait_for(state="hidden", timeout=1500)
+                except Exception:
+                    target.locator(".ant-drawer-close").first.click()
+                    target.wait_for(state="hidden", timeout=3000)
+
+        page.set_viewport_size({"width": 1440, "height": 900})
+
+        # 9.1 Video Sources modals (Add, Import, ONVIF, Health, Detection Frame, WebRTC Live Preview)
+        page.goto(f"{base_url}/video-sources", wait_until="networkidle")
+        page.wait_for_timeout(350)
+        page.get_by_role("button", name="添加视频源").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("SourceForm modal", expect_primary_right=True, expect_footer=True)
+        disabled_btn_styles = page.evaluate(
+            """() => {
+              const footer = document.querySelector('.ant-modal-wrap:not([style*="display: none"]) .app-modal .ant-modal-footer');
+              if (!footer) return { found: false };
+              const btns = Array.from(footer.querySelectorAll('button'));
+              const cancelBtn = btns.find(b => b.classList.contains('app-button--outline'));
+              const okBtn = btns.find(b => b.classList.contains('app-button--solid'));
+              if (!cancelBtn || !okBtn) return { found: false };
+              const enabledOkBg = getComputedStyle(okBtn).backgroundColor;
+              const enabledCancelBg = getComputedStyle(cancelBtn).backgroundColor;
+              okBtn.disabled = true;
+              cancelBtn.disabled = true;
+              const disabledOk = getComputedStyle(okBtn);
+              const disabledCancel = getComputedStyle(cancelBtn);
+              const result = {
+                found: true,
+                enabledOkBg,
+                enabledCancelBg,
+                disabledOkBg: disabledOk.backgroundColor,
+                disabledOkColor: disabledOk.color,
+                disabledOkBorder: disabledOk.borderColor,
+                disabledCancelBg: disabledCancel.backgroundColor,
+                disabledCancelColor: disabledCancel.color,
+                disabledCancelBorder: disabledCancel.borderColor,
+              };
+              okBtn.disabled = false;
+              cancelBtn.disabled = false;
+              return result;
+            }"""
+        )
+        check(
+            "AppModal default OK & Cancel buttons apply disabled surface/text styling when disabled",
+            disabled_btn_styles.get("found")
+            and disabled_btn_styles.get("disabledOkBg") == "rgb(242, 243, 245)"
+            and disabled_btn_styles.get("disabledOkColor") == "rgb(154, 161, 171)"
+            and disabled_btn_styles.get("disabledCancelBg") == "rgb(242, 243, 245)"
+            and disabled_btn_styles.get("disabledCancelColor") == "rgb(154, 161, 171)"
+            and disabled_btn_styles.get("disabledOkBg") != disabled_btn_styles.get("enabledOkBg"),
+            str(disabled_btn_styles),
+        )
+        close_modal()
+
+        page.get_by_role("button", name="批量导入").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("ImportSourcesModal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        page.get_by_role("button", name="ONVIF 扫描").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("OnvifScanModal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        first_source_row = page.locator(".source-table tbody tr.ant-table-row").first
+        first_source_row.get_by_role("button", name=re.compile("探测")).click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("SourceHealthModal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        first_source_row.get_by_role("button", name="检测帧").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("DetectionFrameModal")
+        close_modal()
+
+        first_source_row.get_by_role("button", name=re.compile("实时预览")).click()
+        page.wait_for_timeout(500)
+        verify_modal_shell("WebRtcPreviewModal (failed state)")
+        retry_btn = page.locator(".webrtc-preview-modal").get_by_role("button", name="重试")
+        check("WebRtcPreviewModal shows visible retry button on WHEP failure", retry_btn.is_visible())
+        close_modal()
+
+        # 9.2 Algorithm TestModal
+        page.goto(f"{base_url}/algorithms", wait_until="networkidle")
+        page.wait_for_timeout(350)
+        page.locator(".algorithm-table tbody tr.ant-table-row").first.get_by_role("button", name="测试").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("Algorithm TestModal")
+        close_modal()
+
+        # 9.3 Workflows: WorkflowForm, CopyWorkflowModal & BatchConfigDrawer (AppDrawer)
+        page.goto(f"{base_url}/workflows", wait_until="networkidle")
+        page.wait_for_timeout(350)
+        page.get_by_role("button", name="新建算法编排").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("WorkflowForm modal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        # BatchConfigDrawer via row selection (including expanded TimeScheduleEditor verification)
+        page.locator(".workflow-runtime-table tbody tr.ant-table-row").first.locator(".ant-checkbox-wrapper").click()
+        page.wait_for_timeout(200)
+        page.get_by_role("button", name="批量配置").click()
+        page.wait_for_timeout(350)
+        verify_drawer_shell("BatchConfigDrawer @ 1440px", expect_footer=True)
+        schedule_header = page.locator(".batch-config-drawer .ant-collapse-header", has_text="工作时段计划")
+        schedule_header.click()
+        page.wait_for_timeout(250)
+        schedule_panel = page.locator(".batch-config-drawer .ant-collapse-item", has_text="工作时段计划")
+        schedule_panel.locator(".batch-config-section-switch .ant-switch").click()
+        page.wait_for_timeout(250)
+        schedule_metrics = page.evaluate(
+            """() => {
+              const editor = document.querySelector('.batch-config-drawer .time-schedule-editor');
+              const sep = document.querySelector('.batch-config-drawer .time-schedule-separator');
+              const body = document.querySelector('.batch-config-drawer .ant-drawer-body');
+              if (!editor || !sep || !body) return { found: false };
+              const sepStyle = getComputedStyle(sep);
+              return {
+                found: true,
+                editorOverflowX: editor.scrollWidth > editor.clientWidth + 2,
+                bodyOverflowX: body.scrollWidth > body.clientWidth + 2,
+                sepBorderTopColor: sepStyle.borderTopColor,
+              };
+            }"""
+        )
+        check(
+            "BatchConfigDrawer renders TimeScheduleEditor without overflow or legacy #d9d9d9 border @ 1440px",
+            schedule_metrics.get("found")
+            and not schedule_metrics.get("editorOverflowX")
+            and not schedule_metrics.get("bodyOverflowX")
+            and schedule_metrics.get("sepBorderTopColor") != "rgb(217, 217, 217)",
+            str(schedule_metrics),
+        )
+        close_drawer()
+
+        # CascadeEditor test result AppDrawer (node errors rendered as AntD Alert + tokenized context rows)
+        page.goto(f"{base_url}/algorithms/wizard?edit=2", wait_until="networkidle")
+        page.wait_for_timeout(500)
+        page.locator(".wizard-footer").get_by_role("button", name="下一步").click()
+        page.wait_for_selector(".cascade-preview-card input[type='file']", state="attached", timeout=10000)
+        page.locator(".cascade-preview-card input[type='file']").set_input_files(
+            {
+                "name": "sample.svg",
+                "mimeType": "image/svg+xml",
+                "buffer": MOCK_FRAME_SVG.encode("utf-8"),
+            }
+        )
+        page.wait_for_timeout(250)
+        page.locator(".cascade-preview-card").get_by_role("button", name="运行测试").click()
+        page.wait_for_timeout(450)
+        verify_drawer_shell("CascadeEditor Test Result AppDrawer @ 1440px", expect_footer=False)
+        cascade_drawer_ok = page.evaluate(
+            """() => {
+              const drawer = document.querySelector('.ant-drawer-open .app-drawer');
+              if (!drawer) return { found: false };
+              const errorAlert = drawer.querySelector('.cascade-node-errors.ant-alert-error');
+              const rawErrorDiv = drawer.querySelector('div.cascade-node-errors:not(.ant-alert)');
+              const ctxRow = drawer.querySelector('.combination-context-row');
+              const ctxBorder = ctxRow ? getComputedStyle(ctxRow).borderBottomColor : '';
+              const alertText = errorAlert ? errorAlert.innerText : '';
+              return {
+                found: true,
+                hasErrorAlert: Boolean(errorAlert),
+                hasRawErrorDiv: Boolean(rawErrorDiv),
+                preservesErrors: alertText.includes('模型推理超时') && alertText.includes('输入通道解码失败'),
+                ctxBorderNotLegacy: Boolean(ctxRow) && ctxBorder !== 'rgb(237, 241, 245)',
+                ctxBorder,
+              };
+            }"""
+        )
+        check(
+            "CascadeEditor drawer renders node errors with AntD Alert & tokenized context rows",
+            cascade_drawer_ok.get("found")
+            and cascade_drawer_ok.get("hasErrorAlert")
+            and not cascade_drawer_ok.get("hasRawErrorDiv")
+            and cascade_drawer_ok.get("preservesErrors")
+            and cascade_drawer_ok.get("ctxBorderNotLegacy"),
+            str(cascade_drawer_ok),
+        )
+        close_drawer()
+
+        # WorkflowEditor TestResultModal: verify skipped/unexecuted nodes render single standard Tag (no .node-skipped-badge)
+        page.goto(f"{base_url}/workflows/editor/201", wait_until="networkidle")
+        page.wait_for_timeout(450)
+        page.locator(".editor-header").get_by_role("button", name="测试").click()
+        page.wait_for_timeout(300)
+        page.locator(".test-panel .capture-frame-btn").click()
+        page.wait_for_timeout(350)
+        page.locator(".test-panel .run-test-btn").click()
+        page.wait_for_timeout(500)
+        verify_modal_shell("Workflow TestResultModal")
+        tr_node_metrics = page.evaluate(
+            """() => {
+              const modal = document.querySelector('.ant-modal-wrap:not([style*="display: none"]) .test-result-modal');
+              if (!modal) return { found: false };
+              const nodes = Array.from(modal.querySelectorAll('.test-result-node'));
+              const customBadges = modal.querySelectorAll('.node-skipped-badge').length;
+              const perNodeStatusCounts = nodes.map(n => n.querySelectorAll('.node-status .ant-tag').length);
+              const statusTexts = nodes.map(n => {
+                const tag = n.querySelector('.node-status .ant-tag');
+                return tag ? tag.innerText.trim() : '';
+              });
+              return {
+                found: true,
+                nodeCount: nodes.length,
+                customBadges,
+                perNodeStatusCounts,
+                statusTexts,
+              };
+            }"""
+        )
+        check(
+            "TestResultModal renders skipped/unexecuted/success nodes with single standard Tag each (no custom pill)",
+            tr_node_metrics.get("found")
+            and tr_node_metrics.get("nodeCount") == 3
+            and tr_node_metrics.get("customBadges") == 0
+            and tr_node_metrics.get("perNodeStatusCounts") == [1, 1, 1]
+            and set(tr_node_metrics.get("statusTexts") or []) == {"成功", "跳过", "未执行"},
+            str(tr_node_metrics),
+        )
+        close_modal()
+
+        page.goto(f"{base_url}/workflows", wait_until="networkidle")
+        page.wait_for_timeout(300)
+
+        # CopyWorkflowModal from Templates tab
+        page.locator('button[role="tab"]', has_text="编排模板").click()
+        page.wait_for_timeout(250)
+        page.locator(".workflow-template-table tbody tr.ant-table-row").first.get_by_role("button", name="应用到视频源").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("CopyWorkflowModal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        # 9.4 Models: UploadModal & QuickSetupModal
+        page.goto(f"{base_url}/models", wait_until="networkidle")
+        page.wait_for_timeout(350)
+        page.get_by_role("button", name="上传模型").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("Model UploadModal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        page.get_by_role("button", name=re.compile("快速创建算法和模板")).first.click()
+        page.wait_for_timeout(400)
+        verify_modal_shell("Model QuickSetupModal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        # 9.5 Scripts: TemplateLibrary, EditModal & ValidationModal
+        page.goto(f"{base_url}/scripts", wait_until="networkidle")
+        page.wait_for_timeout(350)
+        page.get_by_role("button", name="模板库").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("Scripts TemplateLibrary modal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        page.locator(".script-table tbody tr.ant-table-row").first.get_by_role("button", name="编辑").click()
+        page.wait_for_timeout(400)
+        verify_modal_shell("Scripts EditModal", expect_primary_right=True, expect_footer=True)
+        page.locator(".edit-modal").get_by_role("button", name="验证").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("Scripts ValidationModal (passed)", expect_footer=True)
+        close_modal()
+
+        page.locator(".edit-modal").get_by_role("button", name="验证").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("Scripts ValidationModal (syntax error)", expect_footer=True)
+        validation_alert = page.locator(".validation-modal .ant-alert.ant-alert-error")
+        check(
+            "Scripts ValidationModal renders syntax error via AntD Alert (no custom .validation-error div)",
+            validation_alert.count() == 1
+            and validation_alert.first.is_visible()
+            and page.locator(".validation-modal .validation-error").count() == 0,
+            f"alert_count={validation_alert.count()}",
+        )
+        validation_alert_text = validation_alert.first.inner_text() if validation_alert.count() else ""
+        check(
+            "Scripts ValidationModal error Alert includes line number and error message",
+            "12" in validation_alert_text and "SyntaxError: invalid syntax" in validation_alert_text,
+            validation_alert_text,
+        )
+        close_modal()
+        close_modal()
+
+        # 9.6 Face Galleries: FaceModelSetupWizard (via 跨平台模型 tab)
+        page.goto(f"{base_url}/face-galleries", wait_until="networkidle")
+        page.wait_for_timeout(350)
+        page.locator('.ant-tabs-tab', has_text="跨平台模型").click()
+        page.wait_for_timeout(250)
+        page.get_by_role("button", name="快速配置模型").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("FaceModelSetupWizard modal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        # 9.7 People Flow: DedupSettingsModal, FlowRegionsModal, FlowDedupGallery & Capture Detail Modal
+        page.goto(f"{base_url}/people-flow", wait_until="networkidle")
+        page.wait_for_timeout(450)
+        page.get_by_role("button", name="去重设置").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("DedupSettingsModal", expect_primary_right=True, expect_footer=True)
+        check(
+            "DedupSettingsModal uses StatusBadge for runtime state",
+            page.locator(".people-flow__dedup-status .status-badge").count() >= 1,
+        )
+        close_modal()
+
+        page.get_by_role("button", name="区域管理").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("FlowRegionsModal", expect_primary_right=True, expect_footer=True)
+        close_modal()
+
+        page.get_by_role("button", name=re.compile("查看去重抓拍")).click()
+        page.wait_for_timeout(450)
+        verify_modal_shell("FlowDedupGallery @ 1440px", expect_footer=True)
+        check(
+            "FlowDedupGallery renders visible pagination in footer when total > 24",
+            page.locator(".ant-modal-wrap:visible .ant-modal-footer .ant-pagination").is_visible(),
+        )
+        gallery_card_checks = page.evaluate(
+            """() => {
+              const modal = document.querySelector('.ant-modal-wrap:not([style*="display: none"]) .app-modal');
+              if (!modal) return { found: false };
+              const cards = modal.querySelectorAll('.people-flow__capture');
+              const badges = modal.querySelectorAll('.people-flow__capture .status-badge');
+              const empties = modal.querySelectorAll('.people-flow__capture .app-empty-state');
+              const legacy = modal.querySelectorAll('.people-flow__capture-badge, .people-flow__capture-visitor, .people-flow__capture-placeholder');
+              return {
+                found: true,
+                cardCount: cards.length,
+                badgeCount: badges.length,
+                emptyCount: empties.length,
+                legacyCount: legacy.length,
+              };
+            }"""
+        )
+        check(
+            "FlowDedupGallery uses StatusBadge & AppEmptyState inside FlowCaptureCard without legacy pills",
+            gallery_card_checks.get("found")
+            and gallery_card_checks.get("cardCount", 0) >= 1
+            and gallery_card_checks.get("badgeCount", 0) >= gallery_card_checks.get("cardCount", 0) * 2
+            and gallery_card_checks.get("emptyCount", 0) >= 1
+            and gallery_card_checks.get("legacyCount", 1) == 0,
+            str(gallery_card_checks),
+        )
+        close_modal()
+
+        # Capture Detail Modal from FlowPhotoWall (event 0 has no crop/frame -> tests AppEmptyState & StatusBadge)
+        page.locator(".people-flow__wall-grid button.people-flow__capture").first.click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("FlowPhotoWall CaptureDetail modal")
+        check(
+            "FlowPhotoWall CaptureDetail uses StatusBadge for direction",
+            page.locator(".people-flow__capture-info .status-badge").count() >= 1,
+        )
+        check(
+            "FlowPhotoWall CaptureDetail uses AppEmptyState when image unavailable",
+            page.locator(".people-flow__capture-stage .app-empty-state").count() >= 1,
+        )
+        close_modal()
+
+        # 9.8 Alerts: AlertDetailModal standardized badges & video fallback
+        page.goto(f"{base_url}/alerts", wait_until="networkidle")
+        page.wait_for_timeout(350)
+        page.locator(".alert-record-card").first.click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("AlertDetailModal @ 1440px")
+        check(
+            "AlertDetailModal uses StatusBadge for alert type & Tag for workflow",
+            page.locator(".alertDetail__headerTags .status-badge").count() >= 1
+            and page.locator(".alertDetail__headerTags .ant-tag").count() >= 1,
+        )
+        close_modal()
+
+        # 9.9 System Settings: API Key generation & result modal button order
+        page.goto(f"{base_url}/system-settings?tab=apiKeys", wait_until="networkidle")
+        page.wait_for_timeout(350)
+        page.get_by_role("button", name="生成 API Key").click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("API Key Create modal", expect_primary_right=True, expect_footer=True)
+        page.locator(".ant-modal-wrap:visible input").first.fill("测试集成密钥")
+        page.locator(".ant-modal-wrap:visible .ant-modal-footer").get_by_role("button", name=re.compile(r"生\s*成")).click()
+        page.wait_for_timeout(400)
+        verify_modal_shell("API Key Generated modal", expect_primary_right=True, expect_footer=True)
+        page.locator(".ant-modal-wrap:visible .ant-modal-footer").get_by_role("button", name="我已保存").click()
+        page.wait_for_timeout(250)
+
+        # 9.10 4-Viewport Core Modal & Drawer Regression (1440px, 1024px, 768px, 390px)
+        for vp_w, vp_h in [(1440, 900), (1024, 768), (768, 1024), (390, 844)]:
+            page.set_viewport_size({"width": vp_w, "height": vp_h})
+
+            # Media modal with pagination (FlowDedupGallery)
+            page.goto(f"{base_url}/people-flow", wait_until="networkidle")
+            page.wait_for_timeout(400)
+            page.get_by_role("button", name=re.compile("查看去重抓拍")).click()
+            page.wait_for_timeout(450)
+            verify_modal_shell(f"FlowDedupGallery @ {vp_w}x{vp_h}", expect_footer=True)
+            pag_ok = page.evaluate(
+                """() => {
+                  const pag = document.querySelector('.ant-modal-wrap:not([style*="display: none"]) .ant-modal-footer .ant-pagination');
+                  const content = document.querySelector('.ant-modal-wrap:not([style*="display: none"]) .ant-modal-content');
+                  if (!pag || !content) return false;
+                  const pr = pag.getBoundingClientRect();
+                  const cr = content.getBoundingClientRect();
+                  return pr.height > 0 && pr.bottom <= cr.bottom + 2 && pr.bottom <= window.innerHeight + 2;
+                }"""
+            )
+            check(f"FlowDedupGallery pagination is fully visible & unclipped @ {vp_w}x{vp_h}", pag_ok)
+            close_modal()
+
+            # Form modal (SourceForm) & WebRTC failed state retry visibility
+            page.goto(f"{base_url}/video-sources", wait_until="networkidle")
+            page.wait_for_timeout(350)
+            page.get_by_role("button", name="添加视频源").click()
+            page.wait_for_timeout(350)
+            verify_modal_shell(f"SourceForm @ {vp_w}x{vp_h}", expect_primary_right=True, expect_footer=True)
+            close_modal()
+
+            page.locator(".source-table tbody tr.ant-table-row").first.get_by_role("button", name=re.compile("实时预览")).click()
+            page.wait_for_timeout(500)
+            verify_modal_shell(f"WebRtcPreviewModal failed @ {vp_w}x{vp_h}")
+            retry_unclipped = page.evaluate(
+                """() => {
+                  const stage = document.querySelector('.webrtc-preview-modal .wr-stage');
+                  const body = document.querySelector('.webrtc-preview-modal .ant-modal-body');
+                  const btn = document.querySelector('.webrtc-preview-modal .wr-error-state button');
+                  if (!stage || !body || !btn) return false;
+                  btn.scrollIntoView({ block: 'nearest' });
+                  const sr = stage.getBoundingClientRect();
+                  const br = body.getBoundingClientRect();
+                  const r = btn.getBoundingClientRect();
+                  return (
+                    r.height > 0 &&
+                    r.top >= sr.top - 2 &&
+                    r.bottom <= sr.bottom + 2 &&
+                    r.bottom <= br.bottom + 2 &&
+                    r.bottom <= window.innerHeight + 2
+                  );
+                }"""
+            )
+            check(f"WebRtcPreviewModal failed retry button is unclipped @ {vp_w}x{vp_h}", retry_unclipped)
+            close_modal()
+
+            # Detail modal (AlertDetailModal)
+            page.goto(f"{base_url}/alerts", wait_until="networkidle")
+            page.wait_for_timeout(350)
+            page.locator(".alert-record-card").first.click()
+            page.wait_for_timeout(350)
+            verify_modal_shell(f"AlertDetailModal @ {vp_w}x{vp_h}")
+            close_modal()
+
+            # Scripts TemplateLibrary with real templates across all 4 viewports (especially 390px narrow layout)
+            page.goto(f"{base_url}/scripts", wait_until="networkidle")
+            page.wait_for_timeout(350)
+            page.get_by_role("button", name="模板库").click()
+            page.wait_for_timeout(350)
+            verify_modal_shell(f"Scripts TemplateLibrary @ {vp_w}x{vp_h}", expect_primary_right=True, expect_footer=True)
+            tpl_metrics = page.evaluate(
+                """() => {
+                  const modal = document.querySelector('.ant-modal-wrap:not([style*="display: none"]) .template-library-modal');
+                  if (!modal) return { found: false };
+                  const body = modal.querySelector('.ant-modal-body');
+                  const bodyRect = body.getBoundingClientRect();
+                  const cards = Array.from(modal.querySelectorAll('.template-card'));
+                  let cardOverflow = false;
+                  let btnOverflow = false;
+                  for (const card of cards) {
+                    const cr = card.getBoundingClientRect();
+                    if (card.scrollWidth > card.clientWidth + 2 || cr.right > bodyRect.right + 2) {
+                      cardOverflow = true;
+                    }
+                    for (const btn of card.querySelectorAll('.template-actions button')) {
+                      const br = btn.getBoundingClientRect();
+                      if (br.right > cr.right + 2 || br.left < cr.left - 2) {
+                        btnOverflow = true;
+                      }
+                    }
+                  }
+                  return {
+                    found: true,
+                    cardCount: cards.length,
+                    cardOverflow,
+                    btnOverflow,
+                  };
+                }"""
+            )
+            check(
+                f"Scripts TemplateLibrary cards and 4 action buttons fit without overflow @ {vp_w}x{vp_h}",
+                tpl_metrics.get("found")
+                and tpl_metrics.get("cardCount", 0) >= 2
+                and not tpl_metrics.get("cardOverflow")
+                and not tpl_metrics.get("btnOverflow"),
+                str(tpl_metrics),
+            )
+            page.locator(".template-library-modal .template-card").first.get_by_role("button", name="查看").click()
+            page.wait_for_timeout(350)
+            verify_modal_shell(f"Scripts TemplateDetail @ {vp_w}x{vp_h}", expect_primary_right=True, expect_footer=True)
+            detail_footer_metrics = page.evaluate(
+                """() => {
+                  const modal = document.querySelector('.ant-modal-wrap:not([style*="display: none"]) .view-template-modal');
+                  if (!modal) return { found: false };
+                  const footer = modal.querySelector('.ant-modal-footer');
+                  const fr = footer ? footer.getBoundingClientRect() : null;
+                  const btns = footer ? Array.from(footer.querySelectorAll('button')).filter(b => b.offsetParent !== null) : [];
+                  const labels = btns.map(b => b.innerText.replace(/\\s+/g, '').trim());
+                  const rects = btns.map(b => b.getBoundingClientRect());
+                  let overlap = false;
+                  for (let i = 0; i < rects.length; i += 1) {
+                    for (let j = i + 1; j < rects.length; j += 1) {
+                      const a = rects[i];
+                      const b = rects[j];
+                      if (a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1) {
+                        overlap = true;
+                      }
+                    }
+                  }
+                  const allInsideFooter = Boolean(fr) && rects.every(
+                    r => r.width > 0 && r.height > 0 && r.left >= fr.left - 2 && r.right <= fr.right + 2 && r.top >= fr.top - 2 && r.bottom <= fr.bottom + 2
+                  );
+                  const noTextOverflow = btns.every(b => b.scrollWidth <= b.clientWidth + 2);
+                  return {
+                    found: true,
+                    labels,
+                    overlap,
+                    allInsideFooter,
+                    noTextOverflow,
+                  };
+                }"""
+            )
+            check(
+                f"Scripts TemplateDetail footer keeps order and unclipped non-overlapping buttons @ {vp_w}x{vp_h}",
+                detail_footer_metrics.get("found")
+                and detail_footer_metrics.get("labels") == ["关闭", "下载模板", "克隆为新脚本"]
+                and not detail_footer_metrics.get("overlap")
+                and detail_footer_metrics.get("allInsideFooter")
+                and detail_footer_metrics.get("noTextOverflow"),
+                str(detail_footer_metrics),
+            )
+            close_modal()
+            close_modal()
+
+            # Drawer (BatchConfigDrawer + expanded TimeScheduleEditor) across all 4 viewports including mobile 390px
+            page.goto(f"{base_url}/workflows", wait_until="networkidle")
+            page.wait_for_timeout(350)
+            page.locator(".workflow-runtime-table tbody tr.ant-table-row").first.locator(".ant-checkbox-wrapper").click()
+            page.wait_for_timeout(200)
+            page.get_by_role("button", name="批量配置").click()
+            page.wait_for_timeout(350)
+            verify_drawer_shell(f"BatchConfigDrawer @ {vp_w}x{vp_h}", expect_footer=True)
+            page.locator(".batch-config-drawer .ant-collapse-header", has_text="工作时段计划").click()
+            page.wait_for_timeout(200)
+            page.locator(".batch-config-drawer .ant-collapse-item", has_text="工作时段计划").locator(".batch-config-section-switch .ant-switch").click()
+            page.wait_for_timeout(250)
+            drawer_sched_ok = page.evaluate(
+                """() => {
+                  const body = document.querySelector('.batch-config-drawer .ant-drawer-body');
+                  const editor = document.querySelector('.batch-config-drawer .time-schedule-editor');
+                  if (!body || !editor) return false;
+                  return editor.scrollWidth <= editor.clientWidth + 2 && body.scrollWidth <= body.clientWidth + 2;
+                }"""
+            )
+            check(f"BatchConfigDrawer TimeScheduleEditor has no horizontal overflow @ {vp_w}x{vp_h}", drawer_sched_ok)
+            close_drawer()
+
+        check("Zero browser console/page errors across entire suite", len(console_errors) == 0, "; ".join(console_errors[:5]))
+        check("Zero browser console warnings across entire suite", len(console_warnings) == 0, "; ".join(console_warnings[:5]))
 
         browser.close()
 

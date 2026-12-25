@@ -1,6 +1,6 @@
 .face-page {
   --face-ink: #17212b;
-  --face-teal: #0f766e;
+  --face-teal: var(--app-success);
   --face-teal-soft: #e8f5f2;
   --face-line: #dbe3e8;
   --face-paper: #f7f9fa;
@@ -191,14 +191,21 @@
 .face-import-result { margin-top: 14px; }
 .face-import-progress { display: flex; align-items: center; gap: 24px; padding: 22px 4px; }
 .face-import-progress > div:last-child { display: flex; flex: 1; flex-direction: column; }
-.face-import-progress strong { color: var(--face-ink); font-size: 16px; }
-.face-import-progress p { margin: 6px 0; color: #66737f; }
-.face-import-progress small { margin-top: 3px; color: #9a3412; }
+.face-import-progress strong { color: var(--app-text); font-size: 15px; }
+.face-import-progress p { margin: 6px 0; color: var(--app-text-muted); }
+.face-import-progress small { margin-top: 3px; color: var(--app-danger); }
 .face-calibration { margin-top: 16px; }
 .face-event-ledger { border: 1px solid var(--face-line); box-shadow: 0 10px 28px rgba(34, 53, 69, 0.05); }
 .face-event-ledger small,
 .face-event-muted { color: #7b8791; }
-.face-event-snapshot { display: block; width: 100%; max-height: 65vh; object-fit: contain; border-radius: 8px; }
+.face-event-snapshot {
+  display: block;
+  width: 100%;
+  max-height: 65vh;
+  object-fit: contain;
+  border-radius: var(--app-radius-s);
+  border: 1px solid var(--app-line-soft);
+}
 .face-page__loading { display: grid; min-height: 420px; place-items: center; }
 
 @media (max-width: 1000px) {

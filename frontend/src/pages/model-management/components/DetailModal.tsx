@@ -2,10 +2,9 @@ import { getDateLocale } from '@/i18n/tr';
 import { tr } from '@/i18n/tr';
 import React, { useState } from 'react';
 import { Descriptions, Space, Tag, message } from 'antd';
-import Button from '@/components/common/AppButton';
+import { AppButton as Button, AppModal, StatusBadge } from '@/components/common';
 import { DownloadOutlined, CopyOutlined } from '@ant-design/icons';
 import { downloadModelFile } from '@/services/api';
-import AppModal from '@/components/common/AppModal';
 import { copyToClipboard } from '@/utils/clipboard';
 
 interface Model {
@@ -80,6 +79,9 @@ const DetailModal: React.FC<DetailModalProps> = ({ visible, model, onClose }) =>
       onCancel={onClose}
       footer={
         <Space>
+          <Button onClick={onClose}>
+            {tr("关闭")}
+          </Button>
           <Button icon={<CopyOutlined />} onClick={handleCopy}>
             {tr("复制路径")}
           </Button>
@@ -97,13 +99,15 @@ const DetailModal: React.FC<DetailModalProps> = ({ visible, model, onClose }) =>
     >
       <Descriptions column={2} bordered size="small">
         <Descriptions.Item label={tr("模型名称")} span={2}>
-          <span style={{ fontSize: 16, fontWeight: 600 }}>{model.name}</span>
+          <span style={{ fontSize: 15, fontWeight: 600 }}>{model.name}</span>
         </Descriptions.Item>
         <Descriptions.Item label={tr("版本")}>{model.version || 'v1.0'}</Descriptions.Item>
         <Descriptions.Item label={tr("状态")}>
-          <Tag color={model.enabled ? 'green' : 'default'}>
-            {model.enabled ? tr("启用") : tr("禁用")}
-          </Tag>
+          <StatusBadge
+            status={model.enabled ? 'ENABLED' : 'DISABLED'}
+            size="small"
+            text={model.enabled ? tr("启用") : tr("禁用")}
+          />
         </Descriptions.Item>
         <Descriptions.Item label={tr("类型")}>{model.model_type}</Descriptions.Item>
         <Descriptions.Item label={tr("框架")}>{model.framework}</Descriptions.Item>
@@ -116,11 +120,12 @@ const DetailModal: React.FC<DetailModalProps> = ({ visible, model, onClose }) =>
         ) : null}
         <Descriptions.Item label={tr("文件名")} span={2}>
           <span style={{
-            fontFamily: 'monospace',
-            background: '#fafafa',
+            fontFamily: 'var(--app-font-mono)',
+            background: 'var(--app-surface-muted)',
+            border: '1px solid var(--app-line-soft)',
             padding: '4px 8px',
-            borderRadius: 4,
-            fontSize: 12
+            borderRadius: 'var(--app-radius-xs)',
+            fontSize: 12,
           }}>
             {model.filename}
           </span>
@@ -134,10 +139,12 @@ const DetailModal: React.FC<DetailModalProps> = ({ visible, model, onClose }) =>
             <pre style={{
               margin: 0,
               padding: '8px 10px',
-              background: '#fafafa',
-              borderRadius: 4,
+              background: 'var(--app-surface-muted)',
+              border: '1px solid var(--app-line-soft)',
+              borderRadius: 'var(--app-radius-xs)',
+              fontFamily: 'var(--app-font-mono)',
               fontSize: 12,
-              overflowX: 'auto'
+              overflowX: 'auto',
             }}>
               {JSON.stringify(model.model_postprocess, null, 2)}
             </pre>
@@ -153,13 +160,14 @@ const DetailModal: React.FC<DetailModalProps> = ({ visible, model, onClose }) =>
         )}
         <Descriptions.Item label={tr("文件路径")} span={2}>
           <span style={{
-            fontFamily: 'monospace',
-            background: '#fafafa',
+            fontFamily: 'var(--app-font-mono)',
+            background: 'var(--app-surface-muted)',
+            border: '1px solid var(--app-line-soft)',
             padding: '4px 8px',
-            borderRadius: 4,
+            borderRadius: 'var(--app-radius-xs)',
             fontSize: 12,
             display: 'block',
-            wordBreak: 'break-all'
+            wordBreak: 'break-all',
           }}>
             {model.file_path}
           </span>

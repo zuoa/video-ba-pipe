@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeftOutlined, CameraOutlined } from '@ant-design/icons';
-import { Button, Pagination, Spin } from 'antd';
-import { AppModal } from '@/components/common';
+import { ArrowLeftOutlined } from '@ant-design/icons';
+import { Pagination, Spin } from 'antd';
+import { AppButton as Button, AppEmptyState, AppModal } from '@/components/common';
 import { getDateLocale, tr, trf } from '@/i18n/tr';
 import {
   getFlowEvents,
@@ -10,6 +10,7 @@ import {
   type FlowWorkflow,
 } from '@/services/people-flow';
 import { FlowCaptureCard, formatVisitorCode, useCropCache } from './FlowPhotoWall';
+import './modals.css';
 
 const PAGE_SIZE = 24;
 const EMPTY_EVENTS: FlowCrossingEvent[] = [];
@@ -107,17 +108,22 @@ export default function FlowDedupGallery({ date, workflows, numbers, onClose }: 
           )}
         </div>
         {!current ? (
-          <div className="people-flow__wall-empty" role="status" aria-label={tr('正在加载…')}><Spin /></div>
+          <div className="people-flow__gallery-loading" role="status" aria-label={tr('正在加载…')}><Spin /></div>
         ) : !current.data ? (
-          <div className="people-flow__wall-empty" role="status">
-            <span>{tr('客流记录读取失败')}</span>
-            <Button size="small" onClick={() => setAttempt((value) => value + 1)}>{tr('重试')}</Button>
-          </div>
+          <AppEmptyState
+            compact
+            title={tr('客流记录读取失败')}
+            action={
+              <Button size="small" onClick={() => setAttempt((value) => value + 1)}>
+                {tr('重试')}
+              </Button>
+            }
+          />
         ) : !events.length ? (
-          <div className="people-flow__wall-empty" role="status">
-            <CameraOutlined aria-hidden="true" />
-            <span>{visitorId ? tr('暂无关联抓拍') : tr('暂无可查看的去重抓拍')}</span>
-          </div>
+          <AppEmptyState
+            compact
+            title={visitorId ? tr('暂无关联抓拍') : tr('暂无可查看的去重抓拍')}
+          />
         ) : (
           <div className="people-flow__wall-grid">
             {events.map((event) => (

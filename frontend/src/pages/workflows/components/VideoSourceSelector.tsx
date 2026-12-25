@@ -1,10 +1,9 @@
 import { tr, trf } from '@/i18n/tr';
 import React, { useState, useMemo } from 'react';
-import { Input, List, Tag, Space, Typography, Badge } from 'antd';
+import { Input, List, Tag, Space, Typography } from 'antd';
 import { SearchOutlined, VideoCameraOutlined, CheckCircleOutlined } from '@ant-design/icons';
 import './VideoSourceSelector.css';
-import AppEmptyState from '@/components/common/AppEmptyState';
-import AppModal from '@/components/common/AppModal';
+import { AppEmptyState, AppModal, StatusBadge } from '@/components/common';
 
 const { Search } = Input;
 const { Text } = Typography;
@@ -44,11 +43,15 @@ const VideoSourceSelector: React.FC<VideoSourceSelectorProps> = ({
 
   // 获取状态标签
   const getStatusTag = (source: any) => {
-    const isActive = source.status === 'running' || source.status === 'active';
+    const status = String(source.status || '').toLowerCase();
+    const isActive = status === 'running' || status === 'active';
     return (
-      <Tag color={isActive ? 'success' : 'default'} style={{ margin: 0 }}>
-        {isActive ? tr("运行中") : tr("未启动")}
-      </Tag>
+      <StatusBadge
+        status={isActive ? 'RUNNING' : 'STOPPED'}
+        tone={isActive ? 'success' : 'muted'}
+        size="small"
+        text={isActive ? tr("运行中") : tr("未启动")}
+      />
     );
   };
 
@@ -97,8 +100,8 @@ const VideoSourceSelector: React.FC<VideoSourceSelectorProps> = ({
         <div className="source-item-content">
           <div className="source-item-header">
             <Space size="small">
-              {isSelected && <CheckCircleOutlined style={{ color: '#52c41a', fontSize: 16 }} />}
-              <VideoCameraOutlined style={{ fontSize: 16 }} />
+              {isSelected && <CheckCircleOutlined style={{ color: 'var(--app-success)', fontSize: 16 }} />}
+              <VideoCameraOutlined style={{ fontSize: 16, color: 'var(--app-info)' }} />
               <Text strong style={{ fontSize: 14 }}>
                 {source.name || trf("未命名视频源 #__VAR0__", [source.id])}
               </Text>
@@ -144,6 +147,7 @@ const VideoSourceSelector: React.FC<VideoSourceSelectorProps> = ({
 
   return (
     <AppModal
+      kind="detail"
       title={tr("选择视频源")}
       description={tr("按名称、编码或 ID 查找可用输入源")}
       open={visible}
