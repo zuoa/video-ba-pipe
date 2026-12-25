@@ -433,6 +433,87 @@
   font-size: 15px;
 }
 
+.login-captcha-item .ant-form-item-explain {
+  margin-top: 4px;
+}
+
+.login-captcha-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 138px;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.login-page .login-captcha-input .ant-input {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.login-captcha-trigger {
+  position: relative;
+  display: grid;
+  height: 52px;
+  padding: 0;
+  overflow: hidden;
+  place-items: center;
+  border: 1px solid var(--login-line);
+  border-radius: 10px;
+  background: #f4f8f9;
+  transition:
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease;
+}
+
+.login-captcha-trigger:hover:not(:disabled) {
+  border-color: #39776b;
+  box-shadow: 0 0 0 3px rgba(57, 119, 107, 0.09);
+}
+
+.login-captcha-trigger:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
+.login-captcha-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  user-select: none;
+}
+
+.login-captcha-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--login-muted);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.login-captcha-refresh-badge {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  display: grid;
+  width: 20px;
+  height: 20px;
+  place-items: center;
+  border-radius: 6px;
+  color: #39776b;
+  background: rgba(255, 255, 255, 0.88);
+  box-shadow: 0 1px 4px rgba(11, 23, 34, 0.12);
+  font-size: 10px;
+  opacity: 0.82;
+  transition: opacity 160ms ease;
+}
+
+.login-captcha-trigger:hover .login-captcha-refresh-badge {
+  opacity: 1;
+}
+
 .login-submit-item {
   margin-top: 8px;
   margin-bottom: 0 !important;
@@ -486,7 +567,7 @@ body .login-page .login-button.app-button--solid:not(:disabled):hover {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-top: 76px;
+  margin-top: 44px;
   color: #9aa4ac;
   font-size: 11px;
   letter-spacing: 0.02em;
@@ -609,6 +690,14 @@ body .login-page .login-button.app-button--solid:not(:disabled):hover {
   .login-page .login-input.ant-input-affix-wrapper,
   body .login-page .login-button.app-button--solid {
     min-height: 50px;
+  }
+
+  .login-captcha-row {
+    grid-template-columns: minmax(0, 1fr) 126px;
+  }
+
+  .login-captcha-trigger {
+    height: 50px;
   }
 
   .login-security-note {

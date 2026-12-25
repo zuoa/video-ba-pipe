@@ -271,5 +271,7 @@ export const uiTemplatesEnglish: Record<string, string> = {
   "预检通过：__VAR0__ 人，__VAR1__ 张照片": "Preflight passed: __VAR0__ people, __VAR1__ photos",
   "（>__VAR0__s 预警，>__VAR1__s 危险）": "(warning above __VAR0__s; critical above __VAR1__s)",
   "（记录 #__VAR0__）": "(Record #__VAR0__)",
-  "，__VAR0__ 个失败": ", __VAR0__ failed"
+  "，__VAR0__ 个失败": ", __VAR0__ failed",
+  "已解锁账号 __VAR0__": "Unlocked account __VAR0__",
+  "锁定至 __VAR0__": "Locked until __VAR0__"
 };

@@ -3483,5 +3483,13 @@ export const uiEnglish: Record<string, string> = {
   "；异步提交不会读取接口响应。": ";Asynchronous submission will not read the interface response.",
   "；支持像素值或 0～1 归一化值。": ";Supports pixel values or normalized values from 0 to 1.",
   "；标签兼容": ";Tag compatible",
-  "；置信度兼容": "; Confidence compatible"
+  "；置信度兼容": "; Confidence compatible",
+  "待首次改密": "Password change required",
+  "初始密码": "Initial password",
+  "下次登录强制修改密码": "Require password change on next sign-in",
+  "开启后，该账号下次登录须先自行设置新密码。": "When enabled, this user must set a new password the next time they sign in.",
+  "已锁定": "Locked",
+  "解锁": "Unlock",
+  "解锁账号失败": "Failed to unlock account",
+  "连续登录失败触发临时锁定": "Temporarily locked due to repeated failed sign-ins"
 };

@@ -5,6 +5,7 @@ import { getSystemInfo, SystemInfo } from '@/services/api';
 import { SYSTEM_NAME_EN, SYSTEM_NAME_ZH } from '@/constants/branding';
 import { LOGIN_PATH, clearAuthStorage } from '@/utils/auth';
 import LanguageSwitch from '@/components/LanguageSwitch';
+import ChangePasswordModal from '@/components/ChangePasswordModal';
 import './Header.css';
 import {
   VideoCameraOutlined,
@@ -26,6 +27,8 @@ import {
   IdcardOutlined,
   ApiOutlined,
   BulbOutlined,
+  KeyOutlined,
+  AuditOutlined,
 } from '@ant-design/icons';
 import type { MenuProps } from 'antd';
 
@@ -45,6 +48,7 @@ const Header: React.FC = () => {
   const user = userStr ? JSON.parse(userStr) : null;
   const [systemInfo, setSystemInfo] = useState<SystemInfo | null>(null);
   const [companyName, setCompanyName] = useState(DEFAULT_COMPANY_NAME);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -92,6 +96,17 @@ const Header: React.FC = () => {
       icon: <TeamOutlined />,
       label: <Link to="/users">{t('nav.users')}</Link>,
     }] : []),
+    ...(user?.role === 'admin' ? [{
+      key: 'audit-logs',
+      icon: <AuditOutlined />,
+      label: <Link to="/audit-logs">{t('nav.auditLogs')}</Link>,
+    }] : []),
+    {
+      key: 'change-password',
+      icon: <KeyOutlined />,
+      label: t('nav.changePassword'),
+      onClick: () => setPasswordModalOpen(true),
+    },
     {
       key: 'logout',
       icon: <LogoutOutlined />,
@@ -349,6 +364,12 @@ const Header: React.FC = () => {
           </Dropdown>
         </div>
       </div>
+
+      <ChangePasswordModal
+        open={passwordModalOpen}
+        onClose={() => setPasswordModalOpen(false)}
+        user={user}
+      />
     </header>
   );
 };

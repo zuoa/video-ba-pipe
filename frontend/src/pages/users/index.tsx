@@ -1,11 +1,13 @@
-import { getDateLocale } from '@/i18n/tr';
-import { tr, trf } from '@/i18n/tr';
-import { DeleteOutlined, EditOutlined, PlusOutlined, TeamOutlined } from '@ant-design/icons';
-import { Form, Input, message, Select, Space, Switch, Table } from 'antd';
+import { getDateLocale, tr, trf } from '@/i18n/tr';
+import { DeleteOutlined, EditOutlined, PlusOutlined, TeamOutlined, UnlockOutlined } from '@ant-design/icons';
+import { Form, Input, message, Select, Space, Switch, Table, Tag, Tooltip } from 'antd';
+import { useIntl } from '@umijs/max';
 import Button from '@/components/common/AppButton';
 import { useEffect, useState } from 'react';
-import { getUsers, createUser, updateUser, deleteUser } from '@/services/api';
+import { getUsers, createUser, updateUser, deleteUser, unlockUser } from '@/services/api';
 import { AppEmptyState, AppModal, PageHeader, StatusBadge, useAppConfirm } from '@/components/common';
+import PasswordStrengthIndicator from '@/components/PasswordStrengthIndicator';
+import { evaluatePasswordStrength, passwordErrorMessageKey } from '@/utils/passwordPolicy';
 import './index.css';
 
 interface User {
@@ -13,11 +15,17 @@ interface User {
   username: string;
   role: string;
   enabled: boolean;
+  must_change_password?: boolean;
+  locked?: boolean;
+  locked_until?: string | null;
+  lock_remaining_seconds?: number;
+  failed_login_attempts?: number;
   created_at: string;
   last_login: string | null;
 }
 
 export default function Users() {
+  const intl = useIntl();
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
@@ -25,6 +33,12 @@ export default function Users() {
   const [submitting, setSubmitting] = useState(false);
   const [form] = Form.useForm();
   const confirmAction = useAppConfirm();
+  const currentUserStr = localStorage.getItem('user');
+  const currentUser = currentUserStr ? JSON.parse(currentUserStr) : null;
+  const isEditingSelf = Boolean(editingUser && currentUser && editingUser.id === currentUser.id);
+
+  const watchedUsername = Form.useWatch('username', form) || editingUser?.username || '';
+  const watchedPassword = Form.useWatch('password', form) || '';
 
   const fetchUsers = async () => {
     setLoading(true);
@@ -47,13 +61,34 @@ export default function Users() {
   const handleAdd = () => {
     setEditingUser(null);
     form.resetFields();
+    form.setFieldsValue({ role: 'user', must_change_password: true });
     setModalVisible(true);
   };
 
   const handleEdit = (user: User) => {
     setEditingUser(user);
-    form.setFieldsValue({ username: user.username, role: user.role, enabled: user.enabled });
+    form.resetFields();
+    form.setFieldsValue({
+      username: user.username,
+      role: user.role,
+      enabled: user.enabled,
+      must_change_password: Boolean(user.must_change_password),
+    });
     setModalVisible(true);
+  };
+
+  const handleUnlock = async (user: User) => {
+    try {
+      const data = await unlockUser(user.id);
+      if (data.success) {
+        message.success(trf("已解锁账号 __VAR0__", [user.username]));
+        fetchUsers();
+      } else {
+        message.error(data.error || tr("解锁账号失败"));
+      }
+    } catch {
+      message.error(tr("解锁账号失败"));
+    }
   };
 
   const handleDelete = (id: number) => {
@@ -78,25 +113,54 @@ export default function Users() {
     });
   };
 
+  const resolveApiError = (payload: any, fallback: string) => {
+    const detailCode = payload?.details?.[0]?.code;
+    if (detailCode) {
+      return intl.formatMessage({ id: passwordErrorMessageKey(detailCode) });
+    }
+    if (payload?.code === 'WEAK_PASSWORD') {
+      return intl.formatMessage({ id: passwordErrorMessageKey('WEAK_PASSWORD') });
+    }
+    return payload?.error || fallback;
+  };
+
   const handleSubmit = async (values: any) => {
     setSubmitting(true);
     try {
-      const data = editingUser 
-        ? await updateUser(editingUser.id, values)
-        : await createUser(values);
+      const payload = { ...values };
+      if (editingUser && !payload.password) {
+        delete payload.password;
+      }
+      const data = editingUser
+        ? await updateUser(editingUser.id, payload)
+        : await createUser(payload);
 
       if (data.success) {
         message.success(editingUser ? tr("更新成功") : tr("创建成功"));
         setModalVisible(false);
         fetchUsers();
       } else {
-        message.error(data.error);
+        message.error(resolveApiError(data, editingUser ? tr("更新失败") : tr("创建失败")));
       }
-    } catch (error) {
-      message.error(editingUser ? tr("更新失败") : tr("创建失败"));
+    } catch (error: any) {
+      const payload = error?.data || error?.response?.data;
+      message.error(resolveApiError(payload, editingUser ? tr("更新失败") : tr("创建失败")));
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const passwordValidator = (_: any, value?: string) => {
+    if (!value) {
+      return Promise.resolve();
+    }
+    const result = evaluatePasswordStrength(value, { username: watchedUsername });
+    if (result.valid) {
+      return Promise.resolve();
+    }
+    return Promise.reject(
+      new Error(intl.formatMessage({ id: passwordErrorMessageKey(result.firstErrorCode) })),
+    );
   };
 
   const columns = [
@@ -110,12 +174,28 @@ export default function Users() {
     {
       title: tr("状态"),
       dataIndex: 'enabled',
-      render: (enabled: boolean) => (
-        <StatusBadge
-          status={enabled ? 'ENABLED' : 'DISABLED'}
-          size="small"
-          text={enabled ? tr("已启用") : tr("已禁用")}
-        />
+      render: (enabled: boolean, record: User) => (
+        <Space size={6} wrap>
+          <StatusBadge
+            status={enabled ? 'ENABLED' : 'DISABLED'}
+            size="small"
+            text={enabled ? tr("已启用") : tr("已禁用")}
+          />
+          {record.locked ? (
+            <Tooltip
+              title={
+                record.locked_until
+                  ? trf("锁定至 __VAR0__", [new Date(record.locked_until).toLocaleString(getDateLocale())])
+                  : tr("连续登录失败触发临时锁定")
+              }
+            >
+              <Tag color="error">{tr("已锁定")}</Tag>
+            </Tooltip>
+          ) : null}
+          {record.must_change_password ? (
+            <Tag color="warning">{tr("待首次改密")}</Tag>
+          ) : null}
+        </Space>
       ),
     },
     {
@@ -125,9 +205,18 @@ export default function Users() {
     },
     {
       title: tr("操作"),
-      width: 150,
+      width: 210,
       render: (_: any, record: User) => (
         <Space>
+          {record.locked ? (
+            <Button
+              type="link"
+              icon={<UnlockOutlined />}
+              onClick={() => handleUnlock(record)}
+            >
+              {tr("解锁")}
+            </Button>
+          ) : null}
           <Button
             type="link"
             icon={<EditOutlined />}
@@ -229,15 +318,48 @@ export default function Users() {
           {!editingUser && (
             <Form.Item
               name="password"
-              label={tr("密码")}
-              rules={[{ required: true, message: tr("请输入密码") }]}
+              label={tr("初始密码")}
+              rules={[
+                { required: true, message: tr("请输入密码") },
+                { validator: passwordValidator },
+              ]}
             >
-              <Input.Password />
+              <Input.Password autoComplete="new-password" />
             </Form.Item>
           )}
           {editingUser && (
-            <Form.Item name="password" label={tr("新密码（留空不修改）")}>
-              <Input.Password />
+            <Form.Item
+              name="password"
+              label={tr("新密码（留空不修改）")}
+              rules={[{ validator: passwordValidator }]}
+            >
+              <Input.Password
+                autoComplete="new-password"
+                onChange={(e) => {
+                  if (!isEditingSelf && e.target.value && !form.isFieldTouched('must_change_password')) {
+                    form.setFieldValue('must_change_password', true);
+                  }
+                }}
+              />
+            </Form.Item>
+          )}
+          {(!editingUser || watchedPassword.length > 0) && (
+            <div style={{ marginTop: -8, marginBottom: 16 }}>
+              <PasswordStrengthIndicator
+                password={watchedPassword}
+                username={watchedUsername}
+              />
+            </div>
+          )}
+          {!isEditingSelf && (
+            <Form.Item
+              name="must_change_password"
+              label={tr("下次登录强制修改密码")}
+              valuePropName="checked"
+              initialValue={true}
+              extra={tr("开启后，该账号下次登录须先自行设置新密码。")}
+            >
+              <Switch />
             </Form.Item>
           )}
           <Form.Item

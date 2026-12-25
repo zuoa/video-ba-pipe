@@ -1,0 +1,113 @@
+.audit-logs-page {
+  min-width: 0;
+}
+
+.audit-logs-page__toolbar {
+  margin-bottom: var(--app-space-4);
+}
+
+.audit-logs-page__search {
+  width: 240px;
+}
+
+.audit-logs-page__select {
+  width: 190px;
+}
+
+.audit-logs-page__status-select {
+  width: 128px;
+}
+
+.audit-logs-page__summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+}
+
+.audit-logs-page__summary-success strong {
+  color: var(--app-success);
+}
+
+.audit-logs-page__summary-failure strong {
+  color: var(--app-danger);
+}
+
+.audit-logs-page__mono {
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.audit-logs-page__actor {
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.audit-logs-page__action {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.audit-logs-page__action strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.audit-logs-page__action code {
+  font-family: var(--app-font-mono);
+  font-size: 11px;
+  color: var(--app-text-muted);
+}
+
+.audit-logs-page__target {
+  display: inline-block;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.audit-logs-page__detail {
+  display: grid;
+  gap: 16px;
+}
+
+.audit-logs-page__ua {
+  font-family: var(--app-font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.audit-logs-page__detail-json-label {
+  margin-bottom: 6px;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.audit-logs-page__detail-json pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface-muted);
+  color: var(--app-text);
+  font-family: var(--app-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+@media (max-width: 768px) {
+  .audit-logs-page__search,
+  .audit-logs-page__select,
+  .audit-logs-page__status-select {
+    width: 100%;
+  }
+}

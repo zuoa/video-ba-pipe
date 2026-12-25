@@ -2,16 +2,17 @@ import {
   ArrowRightOutlined,
   CheckCircleFilled,
   LockOutlined,
+  ReloadOutlined,
   SafetyCertificateOutlined,
   UserOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import { Form, Input, message } from 'antd';
 import { history, useIntl, useModel } from '@umijs/max';
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Button from '@/components/common/AppButton';
 import { SYSTEM_NAME_EN, SYSTEM_NAME_ZH } from '@/constants/branding';
-import { login } from '@/services/api';
+import { getLoginCaptcha, login } from '@/services/api';
 import { resetSessionExpiredGuard, resolvePostLoginPath } from '@/utils/auth';
 import LanguageSwitch from '@/components/LanguageSwitch';
 import './index.css';
@@ -20,34 +21,108 @@ export default function Login() {
   const intl = useIntl();
   const { setInitialState } = useModel('@@initialState');
   const t = (id: string) => intl.formatMessage({ id });
+  const [form] = Form.useForm();
   const [loading, setLoading] = useState(false);
+  const [captchaId, setCaptchaId] = useState('');
+  const [captchaImage, setCaptchaImage] = useState('');
+  const [captchaLoading, setCaptchaLoading] = useState(false);
 
-  const loginError = (serverMessage?: string) => {
-    if (serverMessage === '用户名或密码错误') return t('login.invalidCredentials');
-    if (serverMessage === '用户已被禁用') return t('login.accountDisabled');
-    if (serverMessage === '用户名和密码不能为空') return t('login.credentialsRequired');
+  const loadCaptcha = useCallback(async (clearInput = false) => {
+    setCaptchaLoading(true);
+    try {
+      const data = await getLoginCaptcha();
+      if (data?.success && data.captcha_id && data.image) {
+        setCaptchaId(data.captcha_id);
+        setCaptchaImage(data.image);
+      } else {
+        setCaptchaId('');
+        setCaptchaImage('');
+      }
+    } catch {
+      setCaptchaId('');
+      setCaptchaImage('');
+    } finally {
+      if (clearInput) {
+        form.setFieldValue('captcha_code', '');
+      }
+      setCaptchaLoading(false);
+    }
+  }, [form]);
+
+  useEffect(() => {
+    loadCaptcha(false);
+  }, [loadCaptcha]);
+
+  const loginError = (
+    serverCode?: string,
+    serverMessage?: string,
+    retryAfter?: number,
+    httpStatus?: number,
+  ) => {
+    const minutes = Math.max(1, Math.ceil(Number(retryAfter || 60) / 60));
+    if (serverCode === 'ACCOUNT_LOCKED' || httpStatus === 423) {
+      return intl.formatMessage({ id: 'login.accountLocked' }, { minutes });
+    }
+    if (serverCode === 'LOGIN_RATE_LIMITED' || httpStatus === 429) {
+      return intl.formatMessage({ id: 'login.rateLimited' }, { minutes });
+    }
+    if (serverCode === 'CAPTCHA_REQUIRED') return t('login.captchaRequired');
+    if (serverCode === 'CAPTCHA_INVALID') return t('login.captchaInvalid');
+    if (serverCode === 'CAPTCHA_EXPIRED') return t('login.captchaExpired');
+    if (serverCode === 'INVALID_CREDENTIALS' || serverMessage === '用户名或密码错误') {
+      return t('login.invalidCredentials');
+    }
+    if (serverCode === 'ACCOUNT_DISABLED' || serverMessage === '用户已被禁用') {
+      return t('login.accountDisabled');
+    }
+    if (serverCode === 'CREDENTIALS_REQUIRED' || serverMessage === '用户名和密码不能为空') {
+      return t('login.credentialsRequired');
+    }
     if (serverMessage && intl.locale === 'zh-CN') return serverMessage;
     if (serverMessage && !/[\u3400-\u9fff]/.test(serverMessage)) return serverMessage;
     return t('app.loginFailed');
   };
 
-  const onFinish = async (values: { username: string; password: string }) => {
+  const onFinish = async (values: {
+    username: string;
+    password: string;
+    captcha_code: string;
+  }) => {
+    if (!captchaId) {
+      message.error(t('login.captchaLoadFailed'));
+      await loadCaptcha(true);
+      return;
+    }
+
     setLoading(true);
     try {
-      const data = await login(values);
+      const data = await login({
+        username: values.username,
+        password: values.password,
+        captcha_id: captchaId,
+        captcha_code: (values.captcha_code || '').trim(),
+      });
 
       if (data.success) {
         localStorage.setItem('token', data.token);
         localStorage.setItem('user', JSON.stringify(data.user));
         await setInitialState((state) => ({ ...state, currentUser: data.user }));
         resetSessionExpiredGuard();
-        message.success(t('app.loginSuccess'));
+        if (data.user?.must_change_password) {
+          message.info(t('login.passwordChangeRequiredNotice'));
+        } else {
+          message.success(t('app.loginSuccess'));
+        }
         history.replace(resolvePostLoginPath());
       } else {
-        message.error(loginError(data.error));
+        message.error(loginError(data.code, data.error, data.retry_after));
+        await loadCaptcha(true);
       }
     } catch (error: any) {
-      message.error(loginError(error?.data?.error || error?.response?.data?.error));
+      const payload = error?.data || error?.response?.data;
+      const status = error?.response?.status ?? error?.status;
+      message.error(loginError(payload?.code, payload?.error, payload?.retry_after, status));
+      await loadCaptcha(true);
     } finally {
       setLoading(false);
     }
@@ -124,6 +199,7 @@ export default function Login() {
             </header>
 
             <Form
+              form={form}
               name="system-login"
               layout="vertical"
               requiredMark={false}
@@ -157,6 +233,60 @@ export default function Login() {
                   size="large"
                   className="login-input"
                 />
+              </Form.Item>
+
+              <Form.Item
+                label={t('login.captcha')}
+                required
+                className="login-captcha-item"
+              >
+                <div className="login-captcha-row">
+                  <Form.Item
+                    name="captcha_code"
+                    noStyle
+                    rules={[
+                      { required: true, message: t('login.captchaRequired') },
+                      {
+                        pattern: /^[A-Za-z0-9]{4}$/,
+                        message: t('login.captchaFormat'),
+                      },
+                    ]}
+                  >
+                    <Input
+                      autoComplete="off"
+                      maxLength={4}
+                      prefix={<SafetyCertificateOutlined className="login-input__icon" />}
+                      placeholder={t('login.captchaPlaceholder')}
+                      size="large"
+                      className="login-input login-captcha-input"
+                    />
+                  </Form.Item>
+
+                  <button
+                    type="button"
+                    className="login-captcha-trigger"
+                    onClick={() => loadCaptcha(true)}
+                    disabled={captchaLoading}
+                    aria-label={t('login.refreshCaptcha')}
+                    title={t('login.refreshCaptcha')}
+                  >
+                    {captchaImage ? (
+                      <img
+                        src={captchaImage}
+                        alt={t('login.captchaImageAlt')}
+                        className="login-captcha-image"
+                      />
+                    ) : (
+                      <span className="login-captcha-fallback">
+                        <ReloadOutlined spin={captchaLoading} />
+                        <span>{t('login.captchaReload')}</span>
+                      </span>
+                    )}
+                    <span className="login-captcha-refresh-badge" aria-hidden="true">
+                      <ReloadOutlined spin={captchaLoading} />
+                    </span>
+                  </button>
+                </div>
               </Form.Item>
 
               <Form.Item className="login-submit-item">

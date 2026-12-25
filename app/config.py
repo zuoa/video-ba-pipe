@@ -547,3 +547,12 @@ VL_MODEL_PROMPT = os.getenv(
     'VL_MODEL_PROMPT',
     '你是视频告警复核助手。请基于图像内容和算法摘要判断当前场景是否应该触发告警。'
 ).strip()
+
+# ============ 认证防爆破与审计日志配置 ============
+LOGIN_MAX_FAILED_ATTEMPTS = max(1, int(os.getenv('LOGIN_MAX_FAILED_ATTEMPTS', '5')))
+LOGIN_LOCKOUT_SECONDS = max(30, int(os.getenv('LOGIN_LOCKOUT_SECONDS', '900')))
+LOGIN_IP_RATE_WINDOW_SECONDS = max(10, int(os.getenv('LOGIN_IP_RATE_WINDOW_SECONDS', '300')))
+LOGIN_IP_MAX_FAILURES = max(3, int(os.getenv('LOGIN_IP_MAX_FAILURES', '15')))
+LOGIN_CAPTCHA_IP_WINDOW_SECONDS = max(10, int(os.getenv('LOGIN_CAPTCHA_IP_WINDOW_SECONDS', '60')))
+LOGIN_CAPTCHA_IP_MAX_REQUESTS = max(5, int(os.getenv('LOGIN_CAPTCHA_IP_MAX_REQUESTS', '30')))
+AUDIT_LOG_RETENTION_DAYS = max(0, int(os.getenv('AUDIT_LOG_RETENTION_DAYS', '180')))

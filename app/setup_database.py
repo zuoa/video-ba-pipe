@@ -9,7 +9,8 @@ from playhouse.migrate import SchemaMigrator, migrate
 from app.core.database_models import (
     db, Algorithm, VideoSource, Alert, AlertReview, AlertDeliveryTask, AlertExportTask,
     ScriptVersion, Hook, AlgorithmHook, ScriptExecutionLog, MLModel,
-    Workflow, WorkflowNode, WorkflowConnection, WorkflowTestResult, User, ApiKey, SourceHealthLog,
+    Workflow, WorkflowNode, WorkflowConnection, WorkflowTestResult, User, AuthCaptcha,
+    AuthRateLimitEvent, AuditLog, ApiKey, SourceHealthLog,
     SystemSetting, ExternalApi, FaceModelBundle, FaceModelArtifact, FaceGallery,
     FacePerson, FaceGalleryMembership, FaceTemplate, FaceEvent, FaceImportJob,
     ReIdModelBundle, ReIdModelArtifact, ReIdModelImportJob,
@@ -60,6 +61,9 @@ _DATABASE_MODELS = (
     WorkflowConnection,
     WorkflowTestResult,
     User,
+    AuthCaptcha,
+    AuthRateLimitEvent,
+    AuditLog,
     ApiKey,
     SourceHealthLog,
     SystemSetting,
@@ -128,14 +132,15 @@ def _database_schema_lock():
 
 def ensure_default_admin_user():
     from datetime import datetime
-    import hashlib
+    from app.core.password_security import hash_password
 
     User.get_or_create(
         username='admin',
         defaults={
-            'password_hash': hashlib.sha256('admin123'.encode()).hexdigest(),
+            'password_hash': hash_password('admin123'),
             'role': 'admin',
-            'created_at': datetime.now()
+            'created_at': datetime.now(),
+            'must_change_password': True,
         }
     )
 
@@ -209,6 +214,7 @@ def _apply_schema_changes():
     _ensure_people_crossing_event_columns()
     # 创建所有数据库表，按依赖顺序
     db.create_tables(_DATABASE_MODELS, safe=True)
+    _ensure_user_columns()
     _ensure_ownership_columns()
     _ensure_video_source_columns()
     _ensure_model_columns()
@@ -630,6 +636,49 @@ def _ensure_people_counting_schema():
                 and PeopleCrossingEvent.select().limit(1).count() > 0):
             from app.core.people_counting import backfill_hourly_crossings
             backfill_hourly_crossings()
+
+
+def _ensure_user_columns():
+    table_name = User._meta.table_name
+    if not db.table_exists(table_name):
+        return
+
+    added_must_change = not _column_exists(table_name, 'must_change_password')
+    if added_must_change:
+        db.execute_sql(
+            f"ALTER TABLE {table_name} "
+            "ADD COLUMN must_change_password BOOLEAN NOT NULL DEFAULT FALSE"
+        )
+        from app.core.password_security import LEGACY_DEFAULT_ADMIN_HASH
+
+        placeholder = '?' if isinstance(db, pw.SqliteDatabase) else '%s'
+        db.execute_sql(
+            f"UPDATE {table_name} "
+            f"SET must_change_password = TRUE "
+            f"WHERE last_login IS NULL "
+            f"OR (username = 'admin' AND password_hash = {placeholder})",
+            (LEGACY_DEFAULT_ADMIN_HASH,),
+        )
+
+    if not _column_exists(table_name, 'password_changed_at'):
+        migrator = SchemaMigrator.from_database(db)
+        migrate(migrator.add_column(table_name, 'password_changed_at', pw.DateTimeField(null=True)))
+
+    if not _column_exists(table_name, 'token_version'):
+        db.execute_sql(
+            f"ALTER TABLE {table_name} "
+            "ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1"
+        )
+
+    if not _column_exists(table_name, 'failed_login_attempts'):
+        db.execute_sql(
+            f"ALTER TABLE {table_name} "
+            "ADD COLUMN failed_login_attempts INTEGER NOT NULL DEFAULT 0"
+        )
+
+    if not _column_exists(table_name, 'locked_until'):
+        migrator = SchemaMigrator.from_database(db)
+        migrate(migrator.add_column(table_name, 'locked_until', pw.DateTimeField(null=True)))
 
 
 def _ensure_ownership_columns():

@@ -12,7 +12,7 @@ import {
   resolvePostLoginPath,
 } from '@/utils/auth';
 
-const ADMIN_ONLY_PATHS = ['/users', '/system-settings', '/models', '/scripts', '/face-galleries', '/reid-models'];
+const ADMIN_ONLY_PATHS = ['/users', '/audit-logs', '/system-settings', '/models', '/scripts', '/face-galleries', '/reid-models'];
 
 // Umi matches locale files by exact tag. Normalize regional variants so en-GB,
 // zh-TW, and plain en/zh follow the user's language preference too.
@@ -114,6 +114,11 @@ export const request = {
           if (handleUnauthorizedSession()) {
             message.error(formatMessage({ id: 'app.sessionExpired' }));
           }
+        } else if (
+          error?.response?.status === 403 &&
+          error?.response?.data?.code === 'PASSWORD_CHANGE_REQUIRED'
+        ) {
+          window.dispatchEvent(new CustomEvent('auth:password-change-required'));
         }
         return Promise.reject(error);
       },

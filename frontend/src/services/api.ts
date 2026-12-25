@@ -10,8 +10,37 @@ function getAuthHeaders(extraHeaders?: Record<string, string>) {
 }
 
 // 认证
-export async function login(data: { username: string; password: string }) {
+export interface LoginCaptchaResponse {
+  success: boolean;
+  captcha_id: string;
+  image: string;
+  expires_in: number;
+}
+
+export async function getLoginCaptcha() {
+  return request<LoginCaptchaResponse>('/api/auth/captcha', {
+    method: 'GET',
+  });
+}
+
+export async function login(data: {
+  username: string;
+  password: string;
+  captcha_id: string;
+  captcha_code: string;
+}) {
   return request('/api/auth/login', {
+    method: 'POST',
+    data,
+  });
+}
+
+export async function changePassword(data: {
+  current_password: string;
+  new_password: string;
+  confirm_password?: string;
+}) {
+  return request('/api/auth/change-password', {
     method: 'POST',
     data,
   });
@@ -1133,6 +1162,97 @@ export async function deleteUser(id: number) {
   return request(`/api/auth/users/${id}`, {
     method: 'DELETE',
   });
+}
+
+export async function unlockUser(id: number) {
+  return request(`/api/auth/users/${id}/unlock`, {
+    method: 'POST',
+  });
+}
+
+export interface AuditLogItem {
+  id: number;
+  created_at: string | null;
+  actor_user_id: number | null;
+  actor_username: string;
+  actor_role: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  target_name: string;
+  status: 'success' | 'failure';
+  client_ip: string;
+  user_agent: string;
+  details: Record<string, any>;
+}
+
+export interface AuditLogActionOption {
+  code: string;
+  category: string;
+  label_zh: string;
+  label_en: string;
+}
+
+export interface AuditLogsQueryParams {
+  page?: number;
+  page_size?: number;
+  action?: string;
+  status?: string;
+  keyword?: string;
+  start_time?: string;
+  end_time?: string;
+}
+
+export interface AuditLogsResponse {
+  success: boolean;
+  items: AuditLogItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  summary: {
+    total: number;
+    success: number;
+    failure: number;
+  };
+  actions: AuditLogActionOption[];
+}
+
+export async function getAuditLogs(params?: AuditLogsQueryParams) {
+  return request<AuditLogsResponse>('/api/audit-logs', {
+    method: 'GET',
+    params,
+  });
+}
+
+export async function exportAuditLogsCsv(params?: Omit<AuditLogsQueryParams, 'page' | 'page_size'>) {
+  const query = new URLSearchParams();
+  if (params?.action) query.set('action', params.action);
+  if (params?.status) query.set('status', params.status);
+  if (params?.keyword) query.set('keyword', params.keyword);
+  if (params?.start_time) query.set('start_time', params.start_time);
+  if (params?.end_time) query.set('end_time', params.end_time);
+  const qs = query.toString();
+  const url = qs ? `/api/audit-logs/export?${qs}` : '/api/audit-logs/export';
+
+  const response = await fetch(url, {
+    method: 'GET',
+    headers: getAuthHeaders(),
+  });
+  if (!response.ok) {
+    throw new Error(`Export failed: ${response.status}`);
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const filename = match?.[1] || 'audit_logs.csv';
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(objectUrl);
 }
 
 // 编排调试会话与日志

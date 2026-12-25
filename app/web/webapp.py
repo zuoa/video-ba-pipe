@@ -197,6 +197,27 @@ def close_db_connection(_exception):
     if not db.is_closed():
         db.close()
 
+
+@app.after_request
+def audit_system_setting_updates(response):
+    if (
+        request.method == 'PUT'
+        and request.path.startswith('/api/system/')
+        and request.path.endswith('-config')
+        and getattr(request, 'user', None)
+    ):
+        from app.core.audit_log import record_audit_log
+
+        setting_name = request.path.rsplit('/', 1)[-1]
+        record_audit_log(
+            'system_setting.update',
+            status='success' if response.status_code < 400 else 'failure',
+            target_type='system_setting',
+            target_name=setting_name,
+            details={'path': request.path, 'http_status': response.status_code},
+        )
+    return response
+
 # 数据库迁移由独立 db-init 阶段执行；Web 进程只校验，不在多 worker 中修改 schema。
 try:
     verify_database_schema()
@@ -238,6 +259,8 @@ from app.web.api.faces import faces_bp
 app.register_blueprint(faces_bp)
 from app.web.api.reid import reid_bp
 app.register_blueprint(reid_bp)
+from app.web.api.audit_logs import audit_logs_bp
+app.register_blueprint(audit_logs_bp)
 
 
 def serialize_algorithm(algorithm, runtime_allowed=None):

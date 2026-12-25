@@ -15,6 +15,7 @@ from flask import current_app, jsonify, request, send_file
 from peewee import IntegrityError
 
 from app.config import DEFAULT_DECODE_HEIGHT, DEFAULT_DECODE_WIDTH
+from app.core.audit_log import record_audit_log
 from app.core.database_models import ApiKey, VideoSource, Workflow, db
 from app.core.mediamtx_client import mediamtx_client
 from app.core.source_stream_switch import (
@@ -289,6 +290,14 @@ def register_public_api(app):
             return jsonify({'success': False, 'error': 'Key 名称已存在'}), 409
 
         payload = _serialize_api_key(item)
+        record_audit_log(
+            'api_key.create',
+            status='success',
+            target_type='api_key',
+            target_id=item.id,
+            target_name=item.name,
+            details={'key_prefix': item.key_prefix},
+        )
         payload['key'] = raw_key
         return jsonify({
             'success': True,
@@ -308,6 +317,14 @@ def register_public_api(app):
             return jsonify({'success': False, 'error': 'enabled 必须是布尔值'}), 400
         item.enabled = data['enabled']
         item.save(only=[ApiKey.enabled])
+        record_audit_log(
+            'api_key.update',
+            status='success',
+            target_type='api_key',
+            target_id=item.id,
+            target_name=item.name,
+            details={'enabled': bool(item.enabled), 'key_prefix': item.key_prefix},
+        )
         return jsonify({'success': True, 'key': _serialize_api_key(item)})
 
     def _serve_doc_file(filename, download_name, mimetype):

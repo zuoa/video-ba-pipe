@@ -146,6 +146,12 @@ export default defineConfig({
       icon: 'UserOutlined',
     },
     {
+      name: '审计日志',
+      path: '/audit-logs',
+      component: './audit-logs',
+      icon: 'AuditOutlined',
+    },
+    {
       name: '系统设置',
       path: '/system-settings',
       component: './system-settings',

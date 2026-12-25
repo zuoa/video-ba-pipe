@@ -11,6 +11,7 @@ from flask import Blueprint, request, jsonify, current_app
 # 添加项目根目录到路径
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
+from app.core.audit_log import record_audit_log
 from app.core.script_loader import get_script_loader, ScriptLoadError, ScriptValidationError
 from app.core.database_models import Algorithm, ScriptVersion, Hook, AlgorithmHook, ScriptExecutionLog, db
 from app.core.license_service import LicenseError, quota_capacity
@@ -291,6 +292,15 @@ def upload_script():
 
             algorithm_id = algorithm.id
 
+        record_audit_log(
+            'script.upload',
+            status='success',
+            target_type='script',
+            target_id=str(algorithm_id or ''),
+            target_name=path,
+            details={'create_algorithm': bool(create_algorithm), 'algorithm_id': algorithm_id},
+        )
+
         return jsonify({
             'success': True,
             'path': path,
@@ -446,6 +456,14 @@ def update_script(script_path):
         with open(abs_path, 'w', encoding='utf-8') as f:
             f.write(content)
 
+        record_audit_log(
+            'script.update',
+            status='success',
+            target_type='script',
+            target_name=script_path,
+            details={'size_bytes': len(content.encode('utf-8'))},
+        )
+
         return jsonify({
             'success': True,
             'message': '脚本更新成功'
@@ -479,6 +497,13 @@ def delete_script(script_path):
         # 移动文件
         trash_path = os.path.join(trash_dir, f"{script_path.replace('/', '_')}_{datetime.now().timestamp()}")
         os.rename(abs_path, trash_path)
+
+        record_audit_log(
+            'script.delete',
+            status='success',
+            target_type='script',
+            target_name=script_path,
+        )
 
         return jsonify({
             'success': True,

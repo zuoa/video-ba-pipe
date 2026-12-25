@@ -1034,9 +1034,68 @@ class User(BaseModel):
     created_at = pw.DateTimeField()
     last_login = pw.DateTimeField(null=True)
     enabled = pw.BooleanField(default=True)
+    must_change_password = pw.BooleanField(default=False)
+    password_changed_at = pw.DateTimeField(null=True)
+    token_version = pw.IntegerField(default=1)
+    failed_login_attempts = pw.IntegerField(default=0)
+    locked_until = pw.DateTimeField(null=True)
 
     class Meta:
         table_name = 'users'
+
+
+class AuthCaptcha(BaseModel):
+    """登录验证码挑战记录（单次使用、支持多 worker 共享）。"""
+
+    id = pw.AutoField()
+    captcha_id = pw.CharField(unique=True, max_length=64)
+    answer_hash = pw.CharField(max_length=64)
+    expires_at = pw.DateTimeField(index=True)
+    created_at = pw.DateTimeField()
+
+    class Meta:
+        table_name = 'auth_captchas'
+
+
+class AuthRateLimitEvent(BaseModel):
+    """认证接口 IP 限流滑动窗口记录（支持多 worker 共享）。"""
+
+    id = pw.AutoField()
+    bucket = pw.CharField(max_length=32)
+    client_ip = pw.CharField(max_length=64)
+    created_at = pw.DateTimeField(index=True)
+
+    class Meta:
+        table_name = 'auth_rate_limit_events'
+        indexes = (
+            (('bucket', 'client_ip', 'created_at'), False),
+        )
+
+
+class AuditLog(BaseModel):
+    """安全与管理操作审计日志表。"""
+
+    id = pw.AutoField()
+    created_at = pw.DateTimeField(index=True)
+    actor_user_id = pw.IntegerField(null=True, index=True)
+    actor_username = pw.CharField(max_length=100, default='anonymous', index=True)
+    actor_role = pw.CharField(max_length=32, default='')
+    action = pw.CharField(max_length=64, index=True)
+    target_type = pw.CharField(max_length=64, default='')
+    target_id = pw.CharField(max_length=128, default='')
+    target_name = pw.CharField(max_length=255, default='')
+    status = pw.CharField(max_length=16, default='success', index=True)
+    client_ip = pw.CharField(max_length=64, default='')
+    user_agent = pw.CharField(max_length=255, default='')
+    details_json = pw.TextField(default='{}')
+
+    class Meta:
+        table_name = 'audit_logs'
+        indexes = (
+            (('action', 'created_at'), False),
+            (('actor_username', 'created_at'), False),
+            (('status', 'created_at'), False),
+        )
 
 
 class ApiKey(BaseModel):
