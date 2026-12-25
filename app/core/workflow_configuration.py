@@ -144,23 +144,31 @@ def inspect_entry(workflow_data):
     source = next(node for node in nodes if is_source_node(node))
     if incoming[source['id']]:
         raise ConfigurationError('invalid_workflow_structure', '视频源不能有入边')
-    current = source
-    entries = {}
+    entry_nodes_by_id = {}
     conflict = False
     for node_type in ENTRY_TYPES:
         matches = [node for node in nodes if _entry_type(node) == node_type]
-        if not matches:
-            continue
-        node = matches[0]
-        links = outgoing[current['id']]
-        if (len(matches) != 1 or len(links) != 1
-                or _endpoint(links[0], 'to', 'to_node_id') != node['id']
-                or links[0].get('condition') not in (None, '', 'always')
-                or len(incoming[node['id']]) != 1):
+        if len(matches) > 1:
             conflict = True
-            continue
-        entries[node_type] = node
-        current = node
+        elif len(matches) == 1:
+            entry_nodes_by_id[matches[0]['id']] = (node_type, matches[0])
+
+    entries = {}
+    if not conflict and entry_nodes_by_id:
+        current = source
+        while len(entries) < len(entry_nodes_by_id):
+            links = outgoing[current['id']]
+            if len(links) != 1 or links[0].get('condition') not in (None, '', 'always'):
+                conflict = True
+                break
+            next_id = _endpoint(links[0], 'to', 'to_node_id')
+            match = entry_nodes_by_id.get(next_id)
+            if match is None or len(incoming[next_id]) != 1:
+                conflict = True
+                break
+            node_type, node = match
+            entries[node_type] = node
+            current = node
     return source, entries, outgoing, conflict
 
 
@@ -214,7 +222,7 @@ def apply_entry_configuration(graph, node_type, value):
     source, entries, outgoing, conflict = inspect_entry(updated)
     if conflict:
         raise ConfigurationError(
-            'entry_component_conflict', '入口组件重复、位于分支或顺序异常，请在编辑器中整理', 409,
+            'entry_component_conflict', '入口组件重复、位于分支或未位于视频源入口主链，请在编辑器中整理', 409,
             [{'node_id': node['id'], 'node_type': _entry_type(node)}
              for node in updated['nodes'] if _entry_type(node) in ENTRY_TYPES],
         )

@@ -155,7 +155,7 @@ def test_empty_roi_does_not_create_or_bump_version(configuration_api):
     assert Workflow.get_by_id(workflow.id).data_dict == workflow.data_dict
 
 
-@pytest.mark.parametrize('case', ['branch', 'duplicate', 'reverse', 'conditional', 'bypass'])
+@pytest.mark.parametrize('case', ['branch', 'branch_after_first', 'duplicate', 'non_prefix', 'conditional', 'bypass'])
 def test_ambiguous_existing_components_report_conflict_without_writes(configuration_api, case):
     client, headers, workflow = configuration_api
     data = workflow.data_dict
@@ -166,10 +166,22 @@ def test_ambiguous_existing_components_report_conflict_without_writes(configurat
         data['connections'].append({'from': 'time', 'to': 'algorithm'})
         if case == 'duplicate':
             data['nodes'].append({**time_node, 'id': 'time-2'})
-    elif case == 'reverse':
+    elif case == 'branch_after_first':
         data['nodes'].append({'id': 'roi', 'type': 'roi_draw', 'data': {'roiRegions': regions()}})
-        data['connections'] = [{'from': 'source', 'to': 'roi'}, {'from': 'roi', 'to': 'time'},
-                               {'from': 'time', 'to': 'algorithm'}]
+        data['connections'] = [
+            {'from': 'source', 'to': 'roi'},
+            {'from': 'roi', 'to': 'time'},
+            {'from': 'roi', 'to': 'alert'},
+            {'from': 'time', 'to': 'algorithm'},
+        ]
+    elif case == 'non_prefix':
+        data['nodes'].append({'id': 'roi', 'type': 'roi_draw', 'data': {'roiRegions': regions()}})
+        data['connections'] = [
+            {'from': 'source', 'to': 'roi'},
+            {'from': 'roi', 'to': 'algorithm'},
+            {'from': 'algorithm', 'to': 'time'},
+            {'from': 'time', 'to': 'alert'},
+        ]
     else:
         data['connections'] = [{'from': 'source', 'to': 'time',
                                 'condition': 'detected' if case == 'conditional' else None},
@@ -184,6 +196,66 @@ def test_ambiguous_existing_components_report_conflict_without_writes(configurat
     assert response.json['code'] == 'entry_component_conflict'
     assert Workflow.get_by_id(workflow.id).data_dict == data
     assert Workflow.get_by_id(workflow.id).config_version == 1
+
+
+@pytest.mark.parametrize('roi_type', ['roi', 'roi_draw'])
+def test_roi_before_time_schedule_entry_chain_is_configurable_in_place(configuration_api, roi_type):
+    client, headers, workflow = configuration_api
+    data = workflow.data_dict
+    data['nodes'].extend([
+        {'id': 'roi-entry', 'type': roi_type, 'data': {'roiRegions': regions()}},
+        {'id': 'time-entry', 'type': 'time_schedule', 'data': {'weeklySchedule': schedule()}},
+    ])
+    data['connections'] = [
+        {'id': 'e-src-roi', 'from': 'source', 'to': 'roi-entry'},
+        {'id': 'e-roi-time', 'from': 'roi-entry', 'to': 'time-entry'},
+        {'id': 'e-time-algo', 'from': 'time-entry', 'to': 'algorithm', 'to_port': 'image', 'label': '主分支'},
+        {'id': 'e-time-alert', 'from': 'time-entry', 'to': 'alert', 'to_port': 'input'},
+    ]
+    Workflow.update(workflow_data=json.dumps(data)).where(Workflow.id == workflow.id).execute()
+
+    view = client.get(f'/openapi/v1/workflows/{workflow.id}/configuration', headers=headers)
+    assert view.status_code == 200
+    view_data = view.json['data']
+    assert view_data['time_schedule'] == {
+        'status': 'configured', 'node_id': 'time-entry', 'weekly_schedule': schedule(),
+    }
+    assert view_data['roi_draw'] == {
+        'status': 'configured', 'node_id': 'roi-entry', 'roi_regions': regions(),
+    }
+
+    updated_schedule = {**schedule(), '7': []}
+    preview = put(client, headers, workflow.id, 'time-schedule', updated_schedule, version=1, dry_run=True)
+    assert preview.status_code == 200
+    assert preview.json['data']['change'] == {
+        'action': 'updated', 'node_type': 'time_schedule', 'node_id': 'time-entry',
+        'fields': ['weekly_schedule'], 'connections': [],
+    }
+
+    saved_schedule = put(client, headers, workflow.id, 'time-schedule', updated_schedule, version=1, dry_run=False)
+    assert saved_schedule.status_code == 200
+    assert saved_schedule.json['data']['config_version'] == 2
+
+    updated_regions = [{**regions()[0], 'name': '更新热区', 'mode': 'pre_mask'}]
+    saved_roi = put(client, headers, workflow.id, 'roi', updated_regions, version=2, dry_run=False)
+    assert saved_roi.status_code == 200
+    assert saved_roi.json['data']['config_version'] == 3
+    assert saved_roi.json['data']['change']['node_id'] == 'roi-entry'
+    assert saved_roi.json['data']['change']['connections'] == []
+
+    stored = Workflow.get_by_id(workflow.id)
+    assert stored.data_dict['connections'] == data['connections']
+    executor = WorkflowExecutor.__new__(WorkflowExecutor)
+    executor.workflow_id = workflow.id
+    executor.nodes = {node['id']: create_node_data(node) for node in stored.data_dict['nodes']}
+    executor.connections = stored.data_dict['connections']
+    executor._state_lock = threading.Lock()
+    executor.node_results_cache = {}
+    assert executor._find_upstream_roi('algorithm') == updated_regions
+    context = {'_time_schedule_now': datetime(2026, 10, 5, 9, tzinfo=timezone.utc)}
+    assert executor._handle_time_schedule_node('time-entry', context) is context
+    context['_time_schedule_now'] = datetime(2026, 10, 11, 9, tzinfo=timezone.utc)
+    assert executor._handle_time_schedule_node('time-entry', context) is None
 
 
 @pytest.mark.parametrize('case', ['no_downstream', 'cycle', 'dangling', 'alias_mismatch', 'duplicate_id'])

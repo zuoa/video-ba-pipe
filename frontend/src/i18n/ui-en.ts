@@ -905,7 +905,7 @@ export const uiEnglish: Record<string, string> = {
   "同机位相似度阈值": "Same-Camera Similarity Threshold",
   "同步等待": "Wait for Completion",
   "同步等待会阻塞当前节点；异步提交只投递请求，不等待结果": "Synchronous waiting will block the current node; asynchronous submission only delivers the request and does not wait for the result.",
-  "同类入口组件位于分支、存在多个实例或顺序异常": "Entry component is on a branch, duplicated, or out of order",
+  "同类入口组件位于分支、存在多个实例或未位于视频源入口主链": "Entry component is on a branch, duplicated, or not on the video source entry chain",
   "同类框 IoU 达到该值才视为同一目标": "Minimum IoU for matching boxes of the same class.",
   "同门往返冷却（秒）": "Same-gate cooldown (seconds)",
   "名单为空": "Gallery is empty",

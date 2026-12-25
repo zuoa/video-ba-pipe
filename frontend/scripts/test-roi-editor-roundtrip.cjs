@@ -137,3 +137,50 @@ for (const referenceInput of ['input_a', 'input_b']) {
   assert.deepEqual(plain(load(saved).data.config), config);
 }
 console.log('Function denominator, A/B bindings and optional coverage pairing survived the workflow round trip');
+
+const roiUtilsSource = ts.transpileModule(
+  fs.readFileSync(path.join(workflowDir, 'utils/roi.ts'), 'utf8'),
+  { compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS } },
+).outputText;
+const roiUtilsExports = {};
+vm.runInNewContext(roiUtilsSource, { exports: roiUtilsExports, module: { exports: roiUtilsExports } });
+const { findUpstreamVideoSourceNode } = roiUtilsExports;
+
+const sourceNode = { id: 'source-1', type: 'videoSource', data: { type: 'videoSource', videoSourceId: 42 } };
+const timeNode = { id: 'time-1', type: 'timeSchedule', data: { type: 'timeSchedule' } };
+const roiNode = { id: 'roi-1', type: 'roi', data: { type: 'roi' } };
+const otherSourceNode = { id: 'source-2', type: 'videoSource', data: { type: 'videoSource', videoSourceId: 99 } };
+
+assert.equal(
+  findUpstreamVideoSourceNode(
+    'roi-1',
+    [otherSourceNode, sourceNode, timeNode, roiNode],
+    [{ id: 'e1', source: 'source-1', target: 'time-1' }, { id: 'e2', source: 'time-1', target: 'roi-1' }],
+  )?.id,
+  'source-1',
+);
+assert.equal(
+  findUpstreamVideoSourceNode(
+    'roi-1',
+    [sourceNode, roiNode],
+    [{ id: 'e1', source: 'source-1', target: 'roi-1' }],
+  )?.id,
+  'source-1',
+);
+assert.equal(
+  findUpstreamVideoSourceNode(
+    'roi-1',
+    [sourceNode, timeNode, roiNode],
+    [{ id: 'e1', source: 'time-1', target: 'roi-1' }],
+  ),
+  null,
+);
+assert.equal(
+  findUpstreamVideoSourceNode(
+    'roi-1',
+    [timeNode, roiNode],
+    [{ id: 'e1', source: 'roi-1', target: 'time-1' }, { id: 'e2', source: 'time-1', target: 'roi-1' }],
+  ),
+  null,
+);
+console.log('Upstream video source resolution for ROI nodes passed');

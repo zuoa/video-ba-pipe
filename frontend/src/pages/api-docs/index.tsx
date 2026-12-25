@@ -67,7 +67,7 @@ const ERROR_CODE_ROWS = [
   { status: 404, code: 'workflow_not_found', description: tr("编排不存在") },
   { status: 409, code: 'source_code_exists', description: tr("视频源编码已存在") },
   { status: 409, code: 'version_conflict', description: tr("配置版本发生变化，需重新查询") },
-  { status: 409, code: 'entry_component_conflict', description: tr("同类入口组件位于分支、存在多个实例或顺序异常") },
+  { status: 409, code: 'entry_component_conflict', description: tr("同类入口组件位于分支、存在多个实例或未位于视频源入口主链") },
 ];
 
 const ENDPOINTS: EndpointDoc[] = [

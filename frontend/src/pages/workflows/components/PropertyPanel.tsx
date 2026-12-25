@@ -45,7 +45,7 @@ import {
   parseAlgorithmScriptConfig,
   trackerEventConfigFromForm,
 } from '../utils/algorithmDefaults';
-import { findUpstreamRoiRegions } from '../utils/roi';
+import { findUpstreamRoiRegions, findUpstreamVideoSourceNode } from '../utils/roi';
 import './PropertyPanel.css';
 
 const { TextArea } = Input;
@@ -516,7 +516,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
         formValues.weeklySchedule = node.data.weeklySchedule
           ? normalizeWeeklySchedule(node.data.weeklySchedule)
           : createDefaultWeeklySchedule();
-      } else if (nodeType === 'roi') {
+      } else if (nodeType === 'roi' || nodeType === 'roi_draw') {
         formValues.roiMode = node.data.roiMode || 'postFilter';
       } else if (nodeType === 'alert') {
         console.log('🔍 Alert节点回显 - node.data:', node.data);
@@ -2673,31 +2673,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
       }
 
       case 'roi':
-        // 获取关联的视频源 - 通过 edges 找到连接的 videoSource 节点
-        const getRoiVideoSource = () => {
-          // 找到连接到当前 ROI 节点的输入边
-          const inputEdge = edges.find(edge => edge.target === node.id);
-          if (!inputEdge) return null;
-
-          // 找到源节点
-          const sourceNode = nodes.find(n => n.id === inputEdge.source);
-          if (!sourceNode) return null;
-
-          // 检查源节点是否是视频源节点
-          const sourceType = sourceNode.data?.type || sourceNode.type;
-          if (sourceType === 'videoSource' || sourceType === 'source') {
-            const videoSourceId = sourceNode.data?.videoSourceId;
-            if (videoSourceId) {
-              return videoSources.find(s => String(s.id) === String(videoSourceId)) || null;
-            }
-          }
-
-          // 如果连接的不是视频源，继续递归查找
-          // 这里简化处理，返回第一个可用的视频源
-          return videoSources[0] || null;
-        };
-
-        const roiVideoSource = getRoiVideoSource();
+      case 'roi_draw': {
         const roiRegions = node.data.roiRegions || [];
 
         return (
@@ -2788,6 +2764,7 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
             </div>
           </>
         );
+      }
 
       case 'alert':
         return (
@@ -3115,6 +3092,23 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
     }
   };
 
+  const isRoiNode = nodeType === 'roi' || nodeType === 'roi_draw';
+  const roiSourceNode = isRoiNode ? findUpstreamVideoSourceNode(node.id, nodes, edges) : null;
+  const rawRoiSourceId = roiSourceNode?.data?.videoSourceId ?? roiSourceNode?.data?.dataId ?? null;
+  const roiMatchedVideoSource = rawRoiSourceId != null && rawRoiSourceId !== ''
+    ? videoSources.find(s => String(s.id) === String(rawRoiSourceId)) || null
+    : null;
+  const parsedRoiSourceId = rawRoiSourceId != null && rawRoiSourceId !== '' ? Number(rawRoiSourceId) : NaN;
+  const roiVideoSourceId = roiMatchedVideoSource?.id
+    ?? (Number.isFinite(parsedRoiSourceId) && parsedRoiSourceId > 0 ? parsedRoiSourceId : null);
+  const roiVideoSourceName = roiMatchedVideoSource?.name || roiSourceNode?.data?.videoSourceName;
+  const roiVideoSourceCode = roiMatchedVideoSource?.source_code || roiSourceNode?.data?.videoSourceCode;
+  const roiVideoSource = roiMatchedVideoSource || (
+    roiVideoSourceId != null
+      ? { id: roiVideoSourceId, name: roiVideoSourceName || String(roiVideoSourceId), source_code: roiVideoSourceCode }
+      : null
+  );
+
   const trackerSourceNode = isRegionCrossEnabled
     ? nodes.find(item => ['source', 'videoSource'].includes(item.data?.type || item.type))
     : undefined;
@@ -3340,51 +3334,9 @@ const PropertyPanel: React.FC<PropertyPanelProps> = ({
 
       <ROIDrawer
         visible={roiDrawerVisible && !isRegionCrossEnabled}
-        videoSourceId={(() => {
-          // 获取关联的视频源 ID
-          const inputEdge = edges.find(edge => edge.target === node.id);
-          if (!inputEdge) return null;
-
-          const sourceNode = nodes.find(n => n.id === inputEdge.source);
-          if (!sourceNode) return null;
-
-          const sourceType = sourceNode.data?.type || sourceNode.type;
-          if (sourceType === 'videoSource' || sourceType === 'source') {
-            return sourceNode.data?.videoSourceId || null;
-          }
-
-          return null;
-        })()}
-        videoSourceName={(() => {
-          // 获取关联的视频源名称
-          const inputEdge = edges.find(edge => edge.target === node.id);
-          if (!inputEdge) return undefined;
-
-          const sourceNode = nodes.find(n => n.id === inputEdge.source);
-          if (!sourceNode) return undefined;
-
-          const sourceType = sourceNode.data?.type || sourceNode.type;
-          if (sourceType === 'videoSource' || sourceType === 'source') {
-            return sourceNode.data?.videoSourceName;
-          }
-
-          return undefined;
-        })()}
-        sourceCode={(() => {
-          // 获取关联的视频源 source_code
-          const inputEdge = edges.find(edge => edge.target === node.id);
-          if (!inputEdge) return undefined;
-
-          const sourceNode = nodes.find(n => n.id === inputEdge.source);
-          if (!sourceNode) return undefined;
-
-          const sourceType = sourceNode.data?.type || sourceNode.type;
-          if (sourceType === 'videoSource' || sourceType === 'source') {
-            return sourceNode.data?.videoSourceCode;
-          }
-
-          return undefined;
-        })()}
+        videoSourceId={roiVideoSourceId}
+        videoSourceName={roiVideoSourceName}
+        sourceCode={roiVideoSourceCode}
         initialRegions={node.data.roiRegions || []}
         onClose={() => setRoiDrawerVisible(false)}
         onSave={(regions) => {

@@ -88,7 +88,7 @@ http://<服务器地址>:5002/openapi/v1
 | 404 | `workflow_not_found` | 编排不存在 |
 | 409 | `source_code_exists` | 视频源编码已存在 |
 | 409 | `version_conflict` | 配置版本发生变化，需重新查询 |
-| 409 | `entry_component_conflict` | 同类入口组件位于分支、存在多个实例或顺序异常 |
+| 409 | `entry_component_conflict` | 同类入口组件位于分支、存在多个实例或未位于视频源入口主链 |
 
 ---
 
@@ -459,7 +459,7 @@ PUT /openapi/v1/workflows/{workflow_id}/configuration/roi
 视频源 → [时间启动区间] → [热区绘制] → 原有下游流程
 ```
 
-只配置一项时只补建对应组件，另一项后续补建仍遵循上述顺序。原有分支、目标端口、连线条件和标签保持原意。同类组件位于分支、存在多个实例或顺序异常时返回 `409 entry_component_conflict`，不会自动移动或合并。插入点没有下游连接时返回 `400 invalid_workflow_structure`。
+只配置一项时只补建对应组件，另一项后续补建仍遵循上述顺序。若编辑器中已按 `视频源 → 热区绘制 → 时间启动区间 → 下游流程` 串行编排，查询和更新接口同样支持并保持原有连线顺序不变。原有分支、目标端口、连线条件和标签保持原意。同类组件位于分支、存在多个实例或未位于视频源入口主链时返回 `409 entry_component_conflict`，不会自动移动或合并。插入点没有下游连接时返回 `400 invalid_workflow_structure`。
 
 两个写接口的 `dry_run` 默认为 `true`，预检不保存、不递增版本、不重载。预检响应中的 `change.action` 为 `created`、`updated` 或 `unchanged`，`change.connections` 包含连线修改前后内容。预检中的新节点 ID 仅供展示，正式提交时重新生成。
 

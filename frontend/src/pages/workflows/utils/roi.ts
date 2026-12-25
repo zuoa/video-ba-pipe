@@ -17,3 +17,25 @@ export function findUpstreamRoiRegions(nodeId: string, nodes: Node[], edges: Edg
   }
   return [];
 }
+
+export function findUpstreamVideoSourceNode(
+  nodeId: string,
+  nodes: Node[],
+  edges: Edge[],
+  seen = new Set<string>(),
+): Node | null {
+  if (seen.has(nodeId)) return null;
+  seen.add(nodeId);
+  for (const edge of edges) {
+    if (edge.target !== nodeId) continue;
+    const upstream = nodes.find(node => node.id === edge.source);
+    if (!upstream) continue;
+    const type = upstream.data?.type || upstream.type;
+    if (type === 'videoSource' || type === 'source') {
+      return upstream;
+    }
+    const found = findUpstreamVideoSourceNode(upstream.id, nodes, edges, seen);
+    if (found) return found;
+  }
+  return null;
+}
