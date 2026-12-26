@@ -1,5 +1,5 @@
 .source-form-modal .form-section {
-  margin-bottom: 20px;
+  margin-bottom: 16px;
   border: 1px solid var(--app-line-soft);
   border-radius: var(--app-radius-s);
   overflow: hidden;
@@ -25,10 +25,26 @@
 .source-form-modal .section-icon {
   color: var(--app-info);
   font-size: 14px;
+  flex-shrink: 0;
 }
 
 .source-form-modal .form-section-content {
   padding: 16px;
+}
+
+.source-form-modal .basic-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.source-form-modal .basic-info-grid > *,
+.source-form-modal .decode-params > * {
+  min-width: 0;
+}
+
+.source-form-modal .form-section .basic-info-grid .ant-form-item {
+  margin-bottom: 0;
 }
 
 .source-form-modal .source-picker-list {
@@ -60,7 +76,174 @@
 }
 
 .source-form-modal .source-stream-alert {
+  margin-top: 4px;
+  margin-bottom: 0;
+}
+
+.source-form-modal .source-schedule-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
   margin-bottom: 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface-strong);
+}
+
+.source-form-modal .source-schedule-row__info {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.source-form-modal .source-schedule-row__title-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.source-form-modal .source-schedule-row__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.source-form-modal .source-schedule-row__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.source-form-modal .source-schedule-row__status-label {
+  font-size: 12px;
+  color: var(--app-text-muted);
+}
+
+.source-form-modal .source-schedule-row__desc {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--app-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.source-form-modal .source-schedule-row__control {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.source-form-modal .source-advanced-collapse {
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  overflow: hidden;
+  background: var(--app-surface-strong);
+}
+
+.source-form-modal .source-advanced-collapse > .ant-collapse-item {
+  border-bottom: none;
+}
+
+.source-form-modal .source-advanced-collapse > .ant-collapse-item > .ant-collapse-header {
+  display: flex;
+  align-items: center;
+  padding: 12px 16px;
+  background: var(--app-surface-muted);
+  color: var(--app-text);
+  transition: background-color var(--app-motion-fast) ease;
+}
+
+.source-form-modal .source-advanced-collapse > .ant-collapse-item > .ant-collapse-header:hover {
+  background: var(--app-info-soft);
+}
+
+.source-form-modal .source-advanced-collapse > .ant-collapse-item > .ant-collapse-header:focus-visible {
+  outline: 2px solid var(--app-focus-ring);
+  outline-offset: -2px;
+}
+
+.source-form-modal .source-advanced-collapse > .ant-collapse-item-active > .ant-collapse-header {
+  border-bottom: 1px solid var(--app-line-soft);
+}
+
+.source-form-modal .source-advanced-collapse .ant-collapse-expand-icon {
+  color: var(--app-text-secondary);
+  padding-inline-end: 8px;
+}
+
+.source-form-modal .source-advanced-collapse .ant-collapse-header-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.source-form-modal .source-advanced-collapse .ant-collapse-content > .ant-collapse-content-box {
+  padding: 16px;
+  background: var(--app-surface-strong);
+}
+
+.source-form-modal .source-advanced-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.source-form-modal .source-advanced-header__main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.source-form-modal .source-advanced-header__text {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.source-form-modal .source-advanced-header__title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--app-text);
+}
+
+.source-form-modal .source-advanced-header__subtitle {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--app-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.source-form-modal .source-advanced-summary {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 8px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-surface-strong);
+  color: var(--app-text-secondary);
+  font-family: var(--app-font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.source-form-modal .source-advanced-body {
+  min-width: 0;
 }
 
 .source-form-modal .decode-params {
@@ -69,14 +252,17 @@
   gap: 16px;
 }
 
-.source-form-modal .control-items {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
+.source-form-modal .source-advanced-body .decode-params .ant-form-item {
+  margin-bottom: 0;
+}
+
+.source-form-modal .source-advanced-body .decode-params + .ant-form-item,
+.source-form-modal .source-advanced-body .decode-params + .decode-params {
+  margin-top: 16px;
 }
 
 .source-form-modal .form-tips-alert {
-  margin-top: 12px;
+  margin-top: 16px;
 }
 
 .source-form-modal .tips-list {
@@ -89,22 +275,46 @@
   margin-bottom: 2px;
 }
 
-.source-form-modal .form-section .ant-form-item {
+.source-form-modal .form-section .ant-form-item,
+.source-form-modal .source-advanced-body .ant-form-item {
+  min-width: 0;
   margin-bottom: 16px;
 }
 
-.source-form-modal .form-section .ant-form-item:last-child {
+.source-form-modal .form-section .ant-form-item:last-child,
+.source-form-modal .source-advanced-body .ant-form-item:last-child {
   margin-bottom: 0;
 }
 
-.source-form-modal .form-section .ant-form-item-extra {
+.source-form-modal .form-section .ant-form-item-extra,
+.source-form-modal .source-advanced-body .ant-form-item-extra {
   font-size: 12px;
   color: var(--app-text-muted);
 }
 
 @media (max-width: 768px) {
-  .source-form-modal .decode-params,
-  .source-form-modal .control-items {
+  .source-form-modal .decode-params {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .source-form-modal .basic-info-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .source-form-modal .form-section .basic-info-grid .ant-form-item:first-child {
+    margin-bottom: 4px;
+  }
+
+  .source-form-modal .form-section-content,
+  .source-form-modal .source-advanced-collapse .ant-collapse-content > .ant-collapse-content-box {
+    padding: 12px;
+  }
+
+  .source-form-modal .source-schedule-row,
+  .source-form-modal .source-advanced-collapse > .ant-collapse-item > .ant-collapse-header {
+    padding: 12px;
   }
 }

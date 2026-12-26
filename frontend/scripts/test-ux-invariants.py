@@ -196,6 +196,7 @@ def run_suite():
     httpd, port = start_server()
     base_url = f"http://127.0.0.1:{port}"
     put_requests = []
+    post_requests = []
     console_errors = []
     console_warnings = []
     failures = []
@@ -378,6 +379,62 @@ def run_suite():
                 }
                 api_keys_state.append(created_key)
                 body = {"success": True, "key": created_key, "message": "API Key 已生成"}
+            elif path == "/api/video-sources/files" and method == "GET":
+                body = {
+                    "success": True,
+                    "data": [
+                        {
+                            "filename": "demo_gate.mp4",
+                            "path": "/data/videos/demo_gate.mp4",
+                            "size": 2097152,
+                        }
+                    ],
+                }
+            elif path == "/api/video-sources/local-devices" and method == "GET":
+                body = {
+                    "success": True,
+                    "devices": [
+                        {
+                            "path": "/dev/video0",
+                            "real_path": "/dev/video0",
+                            "by_path": "/dev/v4l/by-path/platform-hdmirx-video-index0",
+                            "driver": "rkcif",
+                            "card": "HDMI-IN Capture",
+                            "interface_type": "HDMI-IN",
+                            "is_mplane": True,
+                            "width": 1920,
+                            "height": 1080,
+                            "fps": 30,
+                            "supported_pixel_formats": ["nv12", "yuyv"],
+                            "dv_timings_supported": True,
+                            "signal_locked": True,
+                        }
+                    ],
+                }
+            elif path == "/api/stream/detect" and method == "POST":
+                payload = json.loads(route.request.post_data or "{}")
+                if "oversize" in (payload.get("url") or ""):
+                    body = {
+                        "success": True,
+                        "width": 4096,
+                        "height": 2304,
+                        "fps": 25,
+                        "signal_locked": True,
+                    }
+                else:
+                    body = {
+                        "success": True,
+                        "width": 1280,
+                        "height": 720,
+                        "fps": 25,
+                        "signal_locked": True,
+                    }
+                if payload.get("source_type") == "v4l2":
+                    body["interface_type"] = "HDMI-IN"
+            elif path == "/api/video-sources" and method == "POST":
+                payload = json.loads(route.request.post_data or "{}")
+                post_requests.append(payload)
+                body = {"id": 99, "message": "视频源创建成功"}
             elif path == "/api/video-sources":
                 body = sources_state
             elif path.startswith("/api/video-sources/") and method == "PUT":
@@ -385,8 +442,11 @@ def run_suite():
                 payload = json.loads(route.request.post_data or "{}")
                 put_requests.append((sid, payload))
                 for s in sources_state:
-                    if s["id"] == sid and "enabled" in payload:
-                        s["enabled"] = payload["enabled"]
+                    if s["id"] == sid:
+                        if "enabled" in payload:
+                            s["enabled"] = payload["enabled"]
+                        if "name" in payload:
+                            s["name"] = payload["name"]
                 body = {"message": "视频源更新成功"}
             elif path == "/api/preview/config":
                 body = {"webrtc_enabled": True}
@@ -480,6 +540,15 @@ def run_suite():
                         "config_json": "{}",
                         "cascade_config": {
                             "version": 2,
+                            "evaluation": {"scope": "per_anchor", "anchor_node_id": "det_1"},
+                            "layout": {
+                                "nodes": {
+                                    "frame": {"x": 40, "y": 140},
+                                    "det_1": {"x": 280, "y": 140},
+                                    "pred_1": {"x": 540, "y": 140},
+                                    "output": {"x": 800, "y": 140},
+                                }
+                            },
                             "nodes": [
                                 {"id": "frame", "type": "frame", "name": "输入画面", "position": {"x": 40, "y": 140}},
                                 {
@@ -508,9 +577,9 @@ def run_suite():
                                 },
                             ],
                             "edges": [
-                                {"id": "e1", "source": "frame", "target": "det_1"},
-                                {"id": "e2", "source": "det_1", "target": "pred_1"},
-                                {"id": "e3", "source": "pred_1", "target": "output"},
+                                {"id": "e1", "source": "frame", "target": "det_1", "kind": "data"},
+                                {"id": "e2", "source": "det_1", "target": "pred_1", "kind": "rule"},
+                                {"id": "e3", "source": "pred_1", "target": "output", "kind": "rule"},
                             ],
                         },
                     },
@@ -1236,14 +1305,23 @@ def run_suite():
 
         def close_modal():
             wraps = page.locator(".ant-modal-wrap:visible")
-            if wraps.count() > 0:
-                target = wraps.last
-                page.keyboard.press("Escape")
-                try:
-                    target.wait_for(state="hidden", timeout=1500)
-                except Exception:
-                    target.locator(".ant-modal-close").first.click()
-                    target.wait_for(state="hidden", timeout=3000)
+            before = wraps.count()
+            if before > 0:
+                wait_closed_js = (
+                    "(expected) => Array.from(document.querySelectorAll('.ant-modal-wrap'))"
+                    ".filter(el => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().height > 0)"
+                    ".length <= expected"
+                )
+                if before > 1:
+                    wraps.last.locator(".ant-modal-close").first.click()
+                    page.wait_for_function(wait_closed_js, arg=before - 1, timeout=3000)
+                else:
+                    page.keyboard.press("Escape")
+                    try:
+                        page.wait_for_function(wait_closed_js, arg=0, timeout=1500)
+                    except Exception:
+                        wraps.last.locator(".ant-modal-close").first.click()
+                        page.wait_for_function(wait_closed_js, arg=0, timeout=3000)
 
         def close_drawer():
             drawers = page.locator(".ant-drawer-open")
@@ -1274,6 +1352,11 @@ def run_suite():
               if (!cancelBtn || !okBtn) return { found: false };
               const enabledOkBg = getComputedStyle(okBtn).backgroundColor;
               const enabledCancelBg = getComputedStyle(cancelBtn).backgroundColor;
+              const prevOkTransition = okBtn.style.transition;
+              const prevCancelTransition = cancelBtn.style.transition;
+              okBtn.style.transition = 'none';
+              cancelBtn.style.transition = 'none';
+              void okBtn.offsetWidth;
               okBtn.disabled = true;
               cancelBtn.disabled = true;
               const disabledOk = getComputedStyle(okBtn);
@@ -1291,6 +1374,8 @@ def run_suite():
               };
               okBtn.disabled = false;
               cancelBtn.disabled = false;
+              okBtn.style.transition = prevOkTransition;
+              cancelBtn.style.transition = prevCancelTransition;
               return result;
             }"""
         )
@@ -1304,7 +1389,686 @@ def run_suite():
             and disabled_btn_styles.get("disabledOkBg") != disabled_btn_styles.get("enabledOkBg"),
             str(disabled_btn_styles),
         )
+
+        # AC1: 2-column basic info grid & compact schedule row without runtime StatusBadge in Create mode
+        basic_grid_metrics = page.evaluate(
+            """() => {
+              const code = document.querySelector('.source-form-modal #source_code');
+              const name = document.querySelector('.source-form-modal #name');
+              if (!code || !name) return { found: false };
+              const cr = code.getBoundingClientRect();
+              const nr = name.getBoundingClientRect();
+              return {
+                found: true,
+                topDiff: Math.abs(cr.top - nr.top),
+                sideBySide: cr.right < nr.left,
+                codeRect: { top: Math.round(cr.top), left: Math.round(cr.left), right: Math.round(cr.right) },
+                nameRect: { top: Math.round(nr.top), left: Math.round(nr.left), right: Math.round(nr.right) },
+              };
+            }"""
+        )
+        check(
+            "SourceForm renders source_code and name side-by-side in 2-column grid @ 1440px",
+            basic_grid_metrics.get("found")
+            and basic_grid_metrics.get("topDiff", 999) <= 4
+            and basic_grid_metrics.get("sideBySide"),
+            str(basic_grid_metrics),
+        )
+        check(
+            "SourceForm Create mode omits runtime StatusBadge in compact schedule row",
+            page.locator(".source-form-modal .source-schedule-row .status-badge").count() == 0,
+        )
+
+        # AC2: Advanced panel collapsed by default, monospace summary, keyboard Enter & Space toggle
+        adv_header = page.locator(".source-form-modal .source-advanced-collapse .ant-collapse-header")
+        adv_summary = page.locator(".source-form-modal .source-advanced-summary")
+        decode_width_input = page.locator(".source-form-modal #source_decode_width")
+        decode_height_input = page.locator(".source-form-modal #source_decode_height")
+        keyframes_item = page.locator(".source-form-modal .source-advanced-body .ant-form-item", has_text="仅解码关键帧")
+
+        default_summary_text = adv_summary.inner_text().strip()
+        check(
+            "SourceForm advanced panel is collapsed by default and hides decode width input",
+            adv_header.get_attribute("aria-expanded") == "false" and not decode_width_input.is_visible(),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, width_visible={decode_width_input.is_visible()}",
+        )
+        check(
+            "SourceForm advanced summary displays default 640 / 360 / 5fps",
+            all(tok in default_summary_text for tok in ("640", "360", "5fps")),
+            default_summary_text,
+        )
+
+        adv_header.focus()
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(250)
+        check(
+            "SourceForm advanced panel expands via keyboard Enter and reveals decode & keyframe controls",
+            adv_header.get_attribute("aria-expanded") == "true"
+            and decode_width_input.is_visible()
+            and decode_height_input.is_visible()
+            and keyframes_item.is_visible(),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+
+        adv_header.focus()
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(250)
+        check(
+            "SourceForm advanced panel collapses again via keyboard Enter",
+            adv_header.get_attribute("aria-expanded") == "false" and not decode_width_input.is_visible(),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+
+        # Space key expand & collapse on focused collapse header, without hijacking inner form controls
+        adv_header.focus()
+        page.keyboard.press("Space")
+        page.wait_for_timeout(250)
+        check(
+            "SourceForm advanced panel expands via keyboard Space and reveals decode & keyframe controls",
+            adv_header.get_attribute("aria-expanded") == "true"
+            and decode_width_input.is_visible()
+            and decode_height_input.is_visible()
+            and keyframes_item.is_visible(),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+
+        page.keyboard.press("Space")
+        page.wait_for_timeout(250)
+        check(
+            "SourceForm advanced panel collapses again via keyboard Space while header stays focused",
+            adv_header.get_attribute("aria-expanded") == "false" and not decode_width_input.is_visible(),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+
+        adv_header.focus()
+        page.keyboard.press("Space")
+        page.wait_for_timeout(250)
+        decode_width_input.focus()
+        page.keyboard.press("Space")
+        page.wait_for_timeout(200)
+        check(
+            "Pressing Space inside an advanced panel control does not collapse the panel",
+            adv_header.get_attribute("aria-expanded") == "true" and decode_width_input.is_visible(),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, width_visible={decode_width_input.is_visible()}",
+        )
+
+        adv_header.focus()
+        page.keyboard.press("Space")
+        page.wait_for_timeout(250)
+        restored_summary_text = adv_summary.inner_text().strip()
+        check(
+            "SourceForm advanced panel restores collapsed state and default summary after Space checks",
+            adv_header.get_attribute("aria-expanded") == "false"
+            and not decode_width_input.is_visible()
+            and all(tok in restored_summary_text for tok in ("640", "360", "5fps")),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, summary={restored_summary_text}",
+        )
+
+        # AC4: Detect stream & apply detected params updates collapsed summary; switching to v4l2 swaps advanced fields
+        page.locator(".source-form-modal #source_url").fill("rtsp://10.0.12.200:554/h264/ch1")
+        page.locator(".source-form-modal .ant-input-group-addon").get_by_role("button", name="检测").click()
+        stream_alert = page.locator(".source-form-modal .source-stream-alert")
+        stream_alert.wait_for(state="visible", timeout=3000)
+        stream_alert.get_by_role("button", name="应用检测参数").click()
+        page.wait_for_timeout(200)
+        applied_summary_text = adv_summary.inner_text().strip()
+        check(
+            "Applying detected stream params updates collapsed summary to 1280 / 720 / 25fps",
+            adv_header.get_attribute("aria-expanded") == "false"
+            and all(tok in applied_summary_text for tok in ("1280", "720", "25fps")),
+            applied_summary_text,
+        )
+
+        page.locator(".source-form-modal .ant-form-item", has_text="源类型").locator(".ant-select-selector").click()
+        page.wait_for_timeout(200)
+        page.locator(".ant-select-dropdown:visible .ant-select-item-option", has_text="本地设备").click()
+        page.wait_for_timeout(300)
+        adv_header.click()
+        page.wait_for_timeout(250)
+        v4l2_pixel_item = page.locator(".source-form-modal .source-advanced-body .ant-form-item", has_text="输入像素格式")
+        v4l2_backend_item = page.locator(".source-form-modal .source-advanced-body .ant-form-item", has_text="采集引擎")
+        v4l2_sync_item = page.locator(".source-form-modal .source-advanced-body .ant-form-item", has_text="HDMI 时序自动同步")
+        check(
+            "Switching source_type to v4l2 displays V4L2 advanced fields and hides decode_keyframes_only",
+            v4l2_pixel_item.is_visible()
+            and v4l2_backend_item.is_visible()
+            and v4l2_sync_item.is_visible()
+            and keyframes_item.count() == 0,
+            f"pixel={v4l2_pixel_item.is_visible()}, backend={v4l2_backend_item.is_visible()}, sync={v4l2_sync_item.is_visible()}, kf_count={keyframes_item.count()}",
+        )
+
+        # AC4: Verify remaining source types (http_flv, hls, file) switch primary & advanced fields cleanly
+        source_type_select = page.locator(".source-form-modal .ant-form-item", has_text="源类型").locator(".ant-select-selector")
+        for st_label, url_label in [("HTTP-FLV 流", "HTTP-FLV 地址"), ("HLS 流", "HLS 地址")]:
+            source_type_select.click()
+            page.wait_for_timeout(180)
+            page.locator(".ant-select-dropdown:visible .ant-select-item-option", has_text=st_label).click()
+            page.wait_for_timeout(250)
+            url_item = page.locator(".source-form-modal .ant-form-item", has_text=url_label)
+            check(
+                f"Switching source_type to {st_label} shows stream URL input & decode_keyframes_only while hiding V4L2 fields",
+                url_item.locator("#source_url").is_visible()
+                and keyframes_item.is_visible()
+                and v4l2_pixel_item.count() == 0
+                and v4l2_backend_item.count() == 0
+                and v4l2_sync_item.count() == 0,
+                f"url_visible={url_item.locator('#source_url').is_visible()}, kf={keyframes_item.is_visible()}, v4l2_counts=({v4l2_pixel_item.count()},{v4l2_backend_item.count()},{v4l2_sync_item.count()})",
+            )
+
+        file_errors_before = len(console_errors)
+        source_type_select.click()
+        page.wait_for_timeout(180)
+        page.locator(".ant-select-dropdown:visible .ant-select-item-option", has_text="本地文件").click()
+        page.wait_for_timeout(300)
+        upload_video_btn = page.locator(".source-form-modal").get_by_role("button", name="上传视频文件")
+        existing_file_item = page.locator(".source-form-modal .source-picker-list", has_text="demo_gate.mp4")
+        check(
+            "Switching source_type to file displays upload button, existing file list (demo_gate.mp4), and non-V4L2 advanced fields without console errors",
+            upload_video_btn.is_visible()
+            and existing_file_item.is_visible()
+            and keyframes_item.is_visible()
+            and v4l2_pixel_item.count() == 0
+            and len(console_errors) == file_errors_before,
+            f"upload={upload_video_btn.is_visible()}, file_list={existing_file_item.is_visible()}, kf={keyframes_item.is_visible()}, errs={console_errors[file_errors_before:]}",
+        )
+
+        # AC3 & AC5: Reopening resets collapsed state; submitting while collapsed preserves defaults (Create) and existing values (Edit)
         close_modal()
+        page.get_by_role("button", name="添加视频源").click()
+        page.wait_for_timeout(350)
+        check(
+            "Reopening SourceForm resets advanced panel to collapsed state",
+            adv_header.get_attribute("aria-expanded") == "false",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+
+        post_count_before = len(post_requests)
+        page.locator(".source-form-modal #source_code").fill("cam_folded_create_99")
+        page.locator(".source-form-modal #name").fill("折叠态新增测试通道")
+        page.locator(".source-form-modal #source_url").fill("rtsp://10.0.12.199:554/h264/ch1")
+        page.locator(".source-form-modal .ant-modal-footer button.app-button--solid").click()
+        page.locator(".ant-modal-wrap:visible .source-form-modal").wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(200)
+        created_payload = post_requests[-1] if len(post_requests) > post_count_before else {}
+        check(
+            "Submitting Create SourceForm while collapsed preserves default decode params, decode_keyframes_only=None and enabled=True",
+            len(post_requests) == post_count_before + 1
+            and created_payload.get("source_decode_width") == 640
+            and created_payload.get("source_decode_height") == 360
+            and created_payload.get("source_fps") == 5
+            and "decode_keyframes_only" in created_payload
+            and created_payload.get("decode_keyframes_only") is None
+            and created_payload.get("enabled") is True,
+            str(created_payload),
+        )
+
+        first_source_row = page.locator(".source-table tbody tr.ant-table-row").first
+        first_source_row.get_by_role("button", name="编辑").click()
+        page.wait_for_timeout(350)
+        edit_summary_text = adv_summary.inner_text().strip()
+        check(
+            "Edit SourceForm displays read-only runtime StatusBadge, collapsed advanced panel and 1920 / 1080 / 15fps summary",
+            page.locator(".source-form-modal .source-schedule-row .status-badge").is_visible()
+            and adv_header.get_attribute("aria-expanded") == "false"
+            and all(tok in edit_summary_text for tok in ("1920", "1080", "15fps")),
+            f"badge={page.locator('.source-form-modal .source-schedule-row .status-badge').is_visible()}, expanded={adv_header.get_attribute('aria-expanded')}, summary={edit_summary_text}",
+        )
+
+        put_count_before = len(put_requests)
+        page.locator(".source-form-modal .ant-modal-footer").get_by_role("button", name="保存视频源").click()
+        page.locator(".ant-modal-wrap:visible .source-form-modal").wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(200)
+        edited_entry = put_requests[-1] if len(put_requests) > put_count_before else (None, {})
+        edited_sid, edited_payload = edited_entry
+        check(
+            "Submitting Edit SourceForm while collapsed preserves existing 1920x1080@15fps decode params",
+            len(put_requests) == put_count_before + 1
+            and edited_sid == 1
+            and edited_payload.get("source_decode_width") == 1920
+            and edited_payload.get("source_decode_height") == 1080
+            and edited_payload.get("source_fps") == 15,
+            str(edited_entry),
+        )
+
+        # AC5: Validation failure in collapsed advanced section auto-expands panel and shows required error
+        page.get_by_role("button", name="添加视频源").click()
+        page.wait_for_timeout(350)
+        page.locator(".source-form-modal #source_code").fill("cam_adv_validation_01")
+        page.locator(".source-form-modal #name").fill("高级校验自动展开测试")
+        page.locator(".source-form-modal #source_url").fill("rtsp://10.0.12.201:554/h264/ch1")
+        adv_header.click()
+        page.wait_for_timeout(250)
+        decode_width_input.fill("")
+        adv_header.click()
+        page.wait_for_timeout(250)
+        check(
+            "Advanced panel collapsed before triggering validation error",
+            adv_header.get_attribute("aria-expanded") == "false",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+        page.locator(".source-form-modal .ant-modal-footer button.app-button--solid").click()
+        page.wait_for_timeout(350)
+        width_error = page.locator(".source-form-modal .ant-form-item-explain-error", has_text="请输入解码宽度")
+        check(
+            "Validation failure on hidden decode width auto-expands advanced panel and shows required error",
+            adv_header.get_attribute("aria-expanded") == "true" and width_error.is_visible(),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, error_visible={width_error.is_visible()}",
+        )
+        close_modal()
+
+        # Oversize detected resolution (4096x2304) must reject apply toast, auto-expand error, and block submit
+        page.get_by_role("button", name="添加视频源").click()
+        page.wait_for_timeout(350)
+        page.wait_for_function("() => document.querySelectorAll('.ant-message-notice').length === 0", timeout=5000)
+        check(
+            "SourceForm starts collapsed before oversize detection test",
+            adv_header.get_attribute("aria-expanded") == "false",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+        page.locator(".source-form-modal #source_code").fill("cam_oversize_detect_01")
+        page.locator(".source-form-modal #name").fill("超限分辨率拦截测试")
+        page.locator(".source-form-modal #source_url").fill("rtsp://10.0.12.202:554/oversize-4k")
+        page.locator(".source-form-modal .ant-input-group-addon").get_by_role("button", name="检测").click()
+        stream_alert.wait_for(state="visible", timeout=3000)
+        oversize_alert_text = stream_alert.inner_text()
+        check(
+            "Oversize stream detection displays 4096x2304 in stream alert",
+            "4096x2304" in oversize_alert_text,
+            oversize_alert_text,
+        )
+        stream_alert.get_by_role("button", name="应用检测参数").click()
+        page.wait_for_timeout(300)
+        applied_success_count = page.locator(".ant-message-notice", has_text="已应用检测参数").count()
+        height_range_error = page.locator(
+            ".source-form-modal .ant-form-item-explain-error",
+            has_text=re.compile(r"90.*2160"),
+        )
+        check(
+            "Applying oversize detected params suppresses success toast",
+            applied_success_count == 0,
+            f"applied_success_count={applied_success_count}",
+        )
+        check(
+            "Applying oversize detected params auto-expands advanced panel",
+            adv_header.get_attribute("aria-expanded") == "true",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+        check(
+            "Applying oversize detected params exposes #source_decode_height=2304 and range error (90-2160)",
+            decode_height_input.is_visible()
+            and decode_height_input.input_value() == "2304"
+            and height_range_error.is_visible(),
+            f"height_visible={decode_height_input.is_visible()}, height_val={decode_height_input.input_value()}, error_visible={height_range_error.is_visible()}",
+        )
+
+        adv_header.click()
+        page.wait_for_timeout(250)
+        check(
+            "Advanced panel collapses manually before oversize submit check",
+            adv_header.get_attribute("aria-expanded") == "false",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+        oversize_post_count_before = len(post_requests)
+        page.locator(".source-form-modal .ant-modal-footer button.app-button--solid").click()
+        page.wait_for_timeout(300)
+        check(
+            "Submitting oversize decode height is blocked and keeps modal open",
+            len(post_requests) == oversize_post_count_before
+            and page.locator(".ant-modal-wrap:visible .source-form-modal").is_visible(),
+            f"post_before={oversize_post_count_before}, post_after={len(post_requests)}, modal_visible={page.locator('.ant-modal-wrap:visible .source-form-modal').is_visible()}",
+        )
+        check(
+            "Blocked oversize submit re-expands advanced panel with visible #source_decode_height and range error",
+            adv_header.get_attribute("aria-expanded") == "true"
+            and decode_height_input.is_visible()
+            and height_range_error.is_visible(),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, height_visible={decode_height_input.is_visible()}, error_visible={height_range_error.is_visible()}",
+        )
+        close_modal()
+
+        # Edit existing oversize source (4096x2304@25fps):
+        # A) Preserve unchanged oversize decode params when collapsed and only renaming
+        # B) Re-applying oversize detected params still triggers range validation and blocks submit
+        oversize_existing_source = {
+            "id": 6,
+            "name": "超清全景通道",
+            "source_code": "cam_openapi_oversize_06",
+            "buffer_name": "shm_cam_openapi_oversize_06",
+            "source_url": "rtsp://10.0.12.106:554/h264/ch1",
+            "source_type": "rtsp",
+            "source_decode_width": 4096,
+            "source_decode_height": 2304,
+            "source_fps": 25,
+            "status": "STOPPED",
+            "enabled": True,
+            "webrtc_preview_supported": True,
+            "license_runtime_allowed": True,
+        }
+        sources_state.append(oversize_existing_source)
+        page.goto(f"{base_url}/video-sources", wait_until="networkidle")
+        page.wait_for_timeout(350)
+
+        oversize_row = page.locator(".source-table tbody tr.ant-table-row", has_text="cam_openapi_oversize_06")
+        oversize_row.get_by_role("button", name="编辑").click()
+        page.wait_for_timeout(350)
+        oversize_edit_summary = adv_summary.inner_text().strip()
+        check(
+            "Edit SourceForm for oversize 4096x2304 source opens collapsed with 4096 / 2304 / 25fps summary",
+            adv_header.get_attribute("aria-expanded") == "false"
+            and not decode_width_input.is_visible()
+            and all(tok in oversize_edit_summary for tok in ("4096", "2304", "25fps")),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, summary={oversize_edit_summary}",
+        )
+
+        oversize_put_before = len(put_requests)
+        page.locator(".source-form-modal #name").fill("超清全景通道-已改名")
+        page.locator(".source-form-modal .ant-modal-footer").get_by_role("button", name="保存视频源").click()
+        page.locator(".ant-modal-wrap:visible .source-form-modal").wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(200)
+        oversize_put_entry = put_requests[-1] if len(put_requests) > oversize_put_before else (None, {})
+        oversize_put_sid, oversize_put_payload = oversize_put_entry
+        check(
+            "Submitting renamed oversize Edit SourceForm while collapsed closes modal and preserves 4096x2304@25fps",
+            not page.locator(".ant-modal-wrap:visible .source-form-modal").is_visible()
+            and len(put_requests) == oversize_put_before + 1
+            and oversize_put_sid == 6
+            and oversize_put_payload.get("name") == "超清全景通道-已改名"
+            and oversize_put_payload.get("source_decode_width") == 4096
+            and oversize_put_payload.get("source_decode_height") == 2304
+            and oversize_put_payload.get("source_fps") == 25,
+            str(oversize_put_entry),
+        )
+
+        oversize_row.get_by_role("button", name="编辑").click()
+        page.wait_for_timeout(350)
+        page.wait_for_function("() => document.querySelectorAll('.ant-message-notice').length === 0", timeout=6000)
+        page.locator(".source-form-modal #source_url").fill("rtsp://10.0.12.206:554/oversize-4k")
+        page.locator(".source-form-modal .ant-input-group-addon").get_by_role("button", name="检测").click()
+        stream_alert.wait_for(state="visible", timeout=3000)
+        edit_oversize_alert_text = stream_alert.inner_text()
+        check(
+            "Edit oversize source detection displays 4096x2304 in stream alert",
+            "4096x2304" in edit_oversize_alert_text,
+            edit_oversize_alert_text,
+        )
+        stream_alert.get_by_role("button", name="应用检测参数").click()
+        page.wait_for_timeout(300)
+        edit_applied_success_count = page.locator(".ant-message-notice", has_text="已应用检测参数").count()
+        check(
+            "Applying oversize detected params in Edit mode suppresses success toast",
+            edit_applied_success_count == 0,
+            f"edit_applied_success_count={edit_applied_success_count}",
+        )
+        check(
+            "Applying oversize detected params in Edit mode auto-expands advanced panel",
+            adv_header.get_attribute("aria-expanded") == "true",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+        check(
+            "Applying oversize detected params in Edit mode exposes #source_decode_height=2304 and range error (90-2160)",
+            decode_height_input.is_visible()
+            and decode_height_input.input_value() == "2304"
+            and height_range_error.is_visible(),
+            f"height_visible={decode_height_input.is_visible()}, height_val={decode_height_input.input_value()}, error_visible={height_range_error.is_visible()}",
+        )
+
+        adv_header.click()
+        page.wait_for_timeout(250)
+        check(
+            "Edit oversize advanced panel collapses manually before submit check",
+            adv_header.get_attribute("aria-expanded") == "false",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+        edit_oversize_put_before = len(put_requests)
+        page.locator(".source-form-modal .ant-modal-footer").get_by_role("button", name="保存视频源").click()
+        page.wait_for_timeout(300)
+        check(
+            "Submitting applied oversize decode height in Edit mode is blocked and keeps modal open",
+            len(put_requests) == edit_oversize_put_before
+            and page.locator(".ant-modal-wrap:visible .source-form-modal").is_visible(),
+            f"put_before={edit_oversize_put_before}, put_after={len(put_requests)}, modal_visible={page.locator('.ant-modal-wrap:visible .source-form-modal').is_visible()}",
+        )
+        check(
+            "Blocked oversize Edit submit re-expands advanced panel with visible #source_decode_height and range error",
+            adv_header.get_attribute("aria-expanded") == "true"
+            and decode_height_input.is_visible()
+            and height_range_error.is_visible(),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, height_visible={decode_height_input.is_visible()}, error_visible={height_range_error.is_visible()}",
+        )
+        close_modal()
+        sources_state[:] = [s for s in sources_state if s["id"] != 6]
+        page.goto(f"{base_url}/video-sources", wait_until="networkidle")
+        page.wait_for_timeout(350)
+
+        # === QA 补充回归：AC2 摘要策略标识 / AC3 折叠态字段保全 / AC5 切换重置 / 边界值 ===
+        keyframe_source = {
+            "id": 7,
+            "name": "关键帧策略通道",
+            "source_code": "cam_keyframe_07",
+            "buffer_name": "shm_cam_keyframe_07",
+            "source_url": "rtsp://10.0.12.107:554/h264/ch1",
+            "source_type": "rtsp",
+            "source_decode_width": 1280,
+            "source_decode_height": 720,
+            "source_fps": 12,
+            "decode_keyframes_only": True,
+            "status": "RUNNING",
+            "enabled": True,
+            "webrtc_preview_supported": True,
+            "license_runtime_allowed": True,
+        }
+        v4l2_source = {
+            "id": 8,
+            "name": "HDMI 采集通道",
+            "source_code": "hdmi_in_08",
+            "buffer_name": "shm_hdmi_in_08",
+            "source_url": "/dev/v4l/by-path/platform-hdmirx-video-index0",
+            "source_type": "v4l2",
+            "source_decode_width": 1920,
+            "source_decode_height": 1080,
+            "source_fps": 30,
+            "decode_keyframes_only": None,
+            "source_config": {
+                "pixel_format": "nv12",
+                "capture_backend": "v4l2_mmap",
+                "sync_dv_timings": False,
+            },
+            "status": "STOPPED",
+            "enabled": True,
+            "webrtc_preview_supported": True,
+            "license_runtime_allowed": True,
+        }
+        sources_state.extend([keyframe_source, v4l2_source])
+        page.goto(f"{base_url}/video-sources", wait_until="networkidle")
+        page.wait_for_timeout(400)
+
+        # G1（AC2 + AC3）：编辑态「仅关键帧」策略 —— 折叠态摘要标识 + 折叠态提交保留 decode_keyframes_only=True
+        kf_row = page.locator(".source-table tbody tr.ant-table-row", has_text="cam_keyframe_07")
+        kf_row.get_by_role("button", name="编辑").click()
+        page.wait_for_timeout(350)
+        kf_summary = adv_summary.inner_text().strip()
+        check(
+            "Edit keyframe source opens collapsed with 1280 / 720 / 12fps summary and 仅关键帧 policy marker",
+            adv_header.get_attribute("aria-expanded") == "false"
+            and not decode_width_input.is_visible()
+            and all(tok in kf_summary for tok in ("1280", "720", "12fps", "仅关键帧")),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, summary={kf_summary}",
+        )
+        kf_put_before = len(put_requests)
+        page.locator(".source-form-modal .ant-modal-footer").get_by_role("button", name="保存视频源").click()
+        page.locator(".ant-modal-wrap:visible .source-form-modal").wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(200)
+        kf_sid, kf_payload = put_requests[-1] if len(put_requests) > kf_put_before else (None, {})
+        check(
+            "Submitting keyframe Edit SourceForm while collapsed preserves decode_keyframes_only=True and 1280x720@12fps",
+            len(put_requests) == kf_put_before + 1
+            and kf_sid == 7
+            and kf_payload.get("decode_keyframes_only") is True
+            and kf_payload.get("source_decode_width") == 1280
+            and kf_payload.get("source_decode_height") == 720
+            and kf_payload.get("source_fps") == 12,
+            str((kf_sid, kf_payload)),
+        )
+
+        # G2（AC2 + AC3）：编辑态 V4L2 —— 折叠态摘要含像素格式/采集引擎/时序同步标识，折叠态提交保留 source_config
+        v4l2_row = page.locator(".source-table tbody tr.ant-table-row", has_text="hdmi_in_08")
+        v4l2_row.get_by_role("button", name="编辑").click()
+        page.wait_for_timeout(400)
+        v4l2_summary = adv_summary.inner_text().strip()
+        check(
+            "Edit V4L2 source opens collapsed with 1920 / 1080 / 30fps summary plus NV12 / MMAP / 关闭时序同步 markers",
+            adv_header.get_attribute("aria-expanded") == "false"
+            and not decode_width_input.is_visible()
+            and all(tok in v4l2_summary for tok in ("1920", "1080", "30fps", "NV12", "MMAP", "关闭时序同步")),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, summary={v4l2_summary}",
+        )
+        v4l2_put_before = len(put_requests)
+        page.locator(".source-form-modal .ant-modal-footer").get_by_role("button", name="保存视频源").click()
+        page.locator(".ant-modal-wrap:visible .source-form-modal").wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(200)
+        v4l2_sid, v4l2_payload = put_requests[-1] if len(put_requests) > v4l2_put_before else (None, {})
+        v4l2_cfg = v4l2_payload.get("source_config") if isinstance(v4l2_payload, dict) else None
+        check(
+            "Submitting V4L2 Edit SourceForm while collapsed preserves source_config and nulls decode_keyframes_only",
+            len(put_requests) == v4l2_put_before + 1
+            and v4l2_sid == 8
+            and v4l2_payload.get("source_type") == "v4l2"
+            and v4l2_payload.get("decode_keyframes_only") is None
+            and v4l2_payload.get("source_decode_width") == 1920
+            and v4l2_payload.get("source_decode_height") == 1080
+            and v4l2_payload.get("source_fps") == 30
+            and isinstance(v4l2_cfg, dict)
+            and v4l2_cfg.get("pixel_format") == "nv12"
+            and v4l2_cfg.get("capture_backend") == "v4l2_mmap"
+            and v4l2_cfg.get("sync_dv_timings") is False,
+            str((v4l2_sid, v4l2_payload)),
+        )
+
+        # G3（AC5）：展开后关闭弹窗，再编辑另一视频源时高级配置必须重置为收起
+        v4l2_row.get_by_role("button", name="编辑").click()
+        page.wait_for_timeout(400)
+        adv_header.click()
+        page.wait_for_timeout(250)
+        check(
+            "V4L2 Edit SourceForm advanced panel is expanded before switching to another source",
+            adv_header.get_attribute("aria-expanded") == "true",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+        close_modal()
+        kf_row.get_by_role("button", name="编辑").click()
+        page.wait_for_timeout(400)
+        switched_summary = adv_summary.inner_text().strip()
+        check(
+            "Switching to another editing source resets advanced panel to collapsed and shows that source's summary",
+            adv_header.get_attribute("aria-expanded") == "false"
+            and not decode_width_input.is_visible()
+            and all(tok in switched_summary for tok in ("1280", "720", "12fps")),
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}, summary={switched_summary}",
+        )
+        close_modal()
+
+        # G4（AC3）：新增 V4L2 源，折叠态直接提交应携带默认 source_config 与默认解码参数
+        page.get_by_role("button", name="添加视频源").click()
+        page.wait_for_timeout(400)
+        page.locator(".source-form-modal .ant-form-item", has_text="源类型").locator(".ant-select-selector").click()
+        page.wait_for_timeout(200)
+        page.locator(".ant-select-dropdown:visible .ant-select-item-option", has_text="本地设备").click()
+        page.wait_for_timeout(350)
+        page.locator(".source-form-modal #source_code").fill("hdmi_in_folded_09")
+        page.locator(".source-form-modal #name").fill("折叠态新增 V4L2 通道")
+        page.locator(".source-form-modal #source_url").fill("/dev/video0")
+        check(
+            "Create V4L2 SourceForm keeps advanced panel collapsed before submit",
+            adv_header.get_attribute("aria-expanded") == "false",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+        v4l2_post_before = len(post_requests)
+        page.locator(".source-form-modal .ant-modal-footer button.app-button--solid").click()
+        page.locator(".ant-modal-wrap:visible .source-form-modal").wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(200)
+        v4l2_created = post_requests[-1] if len(post_requests) > v4l2_post_before else {}
+        v4l2_created_cfg = v4l2_created.get("source_config") if isinstance(v4l2_created, dict) else None
+        check(
+            "Submitting Create V4L2 SourceForm while collapsed preserves default decode params and default source_config",
+            len(post_requests) == v4l2_post_before + 1
+            and v4l2_created.get("source_type") == "v4l2"
+            and v4l2_created.get("source_url") == "/dev/video0"
+            and v4l2_created.get("source_decode_width") == 640
+            and v4l2_created.get("source_decode_height") == 360
+            and v4l2_created.get("source_fps") == 5
+            and v4l2_created.get("decode_keyframes_only") is None
+            and isinstance(v4l2_created_cfg, dict)
+            and v4l2_created_cfg.get("pixel_format") == "auto"
+            and v4l2_created_cfg.get("capture_backend") == "auto"
+            and v4l2_created_cfg.get("sync_dv_timings") is True,
+            str(v4l2_created),
+        )
+
+        # G5（边界值）：数值输入框越界输入被钳制到 min/max，折叠态提交不得携带越界值；边界合法值可正常提交
+        decode_fps_input = page.locator(".source-form-modal #source_fps")
+        page.get_by_role("button", name="添加视频源").click()
+        page.wait_for_timeout(400)
+        page.locator(".source-form-modal #source_code").fill("cam_boundary_clamp_10")
+        page.locator(".source-form-modal #name").fill("越界钳制校验通道")
+        page.locator(".source-form-modal #source_url").fill("rtsp://10.0.12.110:554/h264/ch1")
+        adv_header.click()
+        page.wait_for_timeout(250)
+        decode_width_input.fill("159")
+        decode_fps_input.fill("61")
+        adv_header.click()
+        page.wait_for_timeout(250)
+        check(
+            "Advanced panel is collapsed before out-of-range boundary submit",
+            adv_header.get_attribute("aria-expanded") == "false",
+            f"aria-expanded={adv_header.get_attribute('aria-expanded')}",
+        )
+        clamp_post_before = len(post_requests)
+        page.locator(".source-form-modal .ant-modal-footer button.app-button--solid").click()
+        page.locator(".ant-modal-wrap:visible .source-form-modal").wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(200)
+        clamp_payload = post_requests[-1] if len(post_requests) > clamp_post_before else {}
+        check(
+            "Out-of-range typed decode width / fps are clamped to min/max and never sent out of range",
+            len(post_requests) == clamp_post_before + 1
+            and clamp_payload.get("source_decode_width") == 160
+            and clamp_payload.get("source_decode_height") == 360
+            and clamp_payload.get("source_fps") == 60,
+            str(clamp_payload),
+        )
+
+        page.get_by_role("button", name="添加视频源").click()
+        page.wait_for_timeout(400)
+        page.locator(".source-form-modal #source_code").fill("cam_boundary_valid_11")
+        page.locator(".source-form-modal #name").fill("边界合法值通道")
+        page.locator(".source-form-modal #source_url").fill("rtsp://10.0.12.111:554/h264/ch1")
+        adv_header.click()
+        page.wait_for_timeout(250)
+        decode_width_input.fill("160")
+        decode_height_input.fill("90")
+        decode_fps_input.fill("60")
+        page.wait_for_timeout(200)
+        boundary_summary = adv_summary.inner_text().strip()
+        check(
+            "Boundary-valid decode params update collapsed summary to 160 / 90 / 60fps",
+            all(tok in boundary_summary for tok in ("160", "90", "60fps")),
+            boundary_summary,
+        )
+        boundary_ok_before = len(post_requests)
+        page.locator(".source-form-modal .ant-modal-footer button.app-button--solid").click()
+        page.locator(".ant-modal-wrap:visible .source-form-modal").wait_for(state="hidden", timeout=3000)
+        page.wait_for_timeout(200)
+        boundary_payload = post_requests[-1] if len(post_requests) > boundary_ok_before else {}
+        check(
+            "Boundary-valid decode params (160x90@60fps) submit successfully and are preserved in payload",
+            len(post_requests) == boundary_ok_before + 1
+            and boundary_payload.get("source_decode_width") == 160
+            and boundary_payload.get("source_decode_height") == 90
+            and boundary_payload.get("source_fps") == 60,
+            str(boundary_payload),
+        )
+        sources_state[:] = [s for s in sources_state if s["id"] not in (7, 8)]
+        page.goto(f"{base_url}/video-sources", wait_until="networkidle")
+        page.wait_for_timeout(350)
 
         page.get_by_role("button", name="批量导入").click()
         page.wait_for_timeout(350)
@@ -1665,6 +2429,105 @@ def run_suite():
             page.get_by_role("button", name="添加视频源").click()
             page.wait_for_timeout(350)
             verify_modal_shell(f"SourceForm @ {vp_w}x{vp_h}", expect_primary_right=True, expect_footer=True)
+            vp_basic_grid = page.evaluate(
+                """() => {
+                  const code = document.querySelector('.source-form-modal #source_code');
+                  const name = document.querySelector('.source-form-modal #name');
+                  if (!code || !name) return { found: false };
+                  const cr = code.getBoundingClientRect();
+                  const nr = name.getBoundingClientRect();
+                  return {
+                    found: true,
+                    topDiff: Math.abs(cr.top - nr.top),
+                    sideBySide: cr.right < nr.left,
+                    stacked: nr.top >= cr.bottom - 2,
+                    alignedLeft: Math.abs(cr.left - nr.left) <= 4,
+                    codeRect: { top: Math.round(cr.top), bottom: Math.round(cr.bottom), left: Math.round(cr.left), right: Math.round(cr.right) },
+                    nameRect: { top: Math.round(nr.top), bottom: Math.round(nr.bottom), left: Math.round(nr.left), right: Math.round(nr.right) },
+                  };
+                }"""
+            )
+            if vp_w <= 640:
+                check(
+                    f"SourceForm stacks source_code and name into single column @ {vp_w}x{vp_h}",
+                    vp_basic_grid.get("found")
+                    and vp_basic_grid.get("stacked")
+                    and vp_basic_grid.get("alignedLeft"),
+                    str(vp_basic_grid),
+                )
+            else:
+                check(
+                    f"SourceForm renders source_code and name side-by-side in 2 columns @ {vp_w}x{vp_h}",
+                    vp_basic_grid.get("found")
+                    and vp_basic_grid.get("topDiff", 999) <= 4
+                    and vp_basic_grid.get("sideBySide"),
+                    str(vp_basic_grid),
+                )
+            vp_adv_header = page.locator(".source-form-modal .source-advanced-collapse .ant-collapse-header")
+            vp_adv_header.click()
+            page.wait_for_timeout(250)
+            check(
+                f"SourceForm advanced panel expands cleanly @ {vp_w}x{vp_h}",
+                vp_adv_header.get_attribute("aria-expanded") == "true",
+                f"aria-expanded={vp_adv_header.get_attribute('aria-expanded')}",
+            )
+            verify_modal_shell(f"SourceForm expanded @ {vp_w}x{vp_h}", expect_primary_right=True, expect_footer=True)
+            vp_adv_layout = page.evaluate(
+                """() => {
+                  const w = document.querySelector('.source-form-modal .decode-params #source_decode_width');
+                  const h = document.querySelector('.source-form-modal .decode-params #source_decode_height');
+                  const f = document.querySelector('.source-form-modal .decode-params #source_fps');
+                  const sched = document.querySelector('.source-form-modal .source-schedule-row');
+                  const summary = document.querySelector('.source-form-modal .source-advanced-summary');
+                  if (!w || !h || !f || !sched || !summary) return { found: false };
+                  const wr = w.getBoundingClientRect();
+                  const hr = h.getBoundingClientRect();
+                  const fr = f.getBoundingClientRect();
+                  return {
+                    found: true,
+                    threeCol: (
+                      Math.abs(wr.top - hr.top) <= 4 &&
+                      Math.abs(hr.top - fr.top) <= 4 &&
+                      wr.right < hr.left &&
+                      hr.right < fr.left
+                    ),
+                    singleCol: (
+                      hr.top >= wr.bottom - 2 &&
+                      fr.top >= hr.bottom - 2 &&
+                      Math.abs(wr.left - hr.left) <= 4 &&
+                      Math.abs(hr.left - fr.left) <= 4
+                    ),
+                    schedOverflowX: sched.scrollWidth > sched.clientWidth + 2,
+                    summaryOverflowX: summary.scrollWidth > summary.clientWidth + 2,
+                    schedScroll: { sw: sched.scrollWidth, cw: sched.clientWidth },
+                    summaryScroll: { sw: summary.scrollWidth, cw: summary.clientWidth },
+                    rects: {
+                      w: { top: Math.round(wr.top), bottom: Math.round(wr.bottom), left: Math.round(wr.left), right: Math.round(wr.right) },
+                      h: { top: Math.round(hr.top), bottom: Math.round(hr.bottom), left: Math.round(hr.left), right: Math.round(hr.right) },
+                      f: { top: Math.round(fr.top), bottom: Math.round(fr.bottom), left: Math.round(fr.left), right: Math.round(fr.right) },
+                    },
+                  };
+                }"""
+            )
+            if vp_w <= 768:
+                check(
+                    f"SourceForm decode params degrade to single column @ {vp_w}x{vp_h}",
+                    vp_adv_layout.get("found") and vp_adv_layout.get("singleCol"),
+                    str(vp_adv_layout),
+                )
+            else:
+                check(
+                    f"SourceForm decode params align in 3 columns @ {vp_w}x{vp_h}",
+                    vp_adv_layout.get("found") and vp_adv_layout.get("threeCol"),
+                    str(vp_adv_layout),
+                )
+            check(
+                f"SourceForm schedule row and advanced summary have no horizontal overflow @ {vp_w}x{vp_h}",
+                vp_adv_layout.get("found")
+                and not vp_adv_layout.get("schedOverflowX")
+                and not vp_adv_layout.get("summaryOverflowX"),
+                str(vp_adv_layout),
+            )
             close_modal()
 
             page.locator(".source-table tbody tr.ant-table-row").first.get_by_role("button", name=re.compile("实时预览")).click()
@@ -1812,6 +2675,73 @@ def run_suite():
             )
             check(f"BatchConfigDrawer TimeScheduleEditor has no horizontal overflow @ {vp_w}x{vp_h}", drawer_sched_ok)
             close_drawer()
+
+        # 9.11 SourceForm en-US i18n completeness regression (AC6)
+        page.set_viewport_size({"width": 1440, "height": 900})
+        page.evaluate("localStorage.setItem('umi_locale', 'en-US')")
+        page.goto(f"{base_url}/video-sources", wait_until="networkidle")
+        page.wait_for_timeout(350)
+        page.get_by_role("button", name=re.compile(r"Add video source", re.I)).first.click()
+        page.wait_for_timeout(350)
+        verify_modal_shell("SourceForm en-US collapsed @ 1440x900", expect_primary_right=True, expect_footer=True)
+
+        en_modal = page.locator(".ant-modal-wrap:visible .source-form-modal")
+        en_collapsed_text = en_modal.inner_text()
+        check(
+            "SourceForm en-US collapsed state renders English headings and contains zero CJK characters",
+            "Basic Information" in en_collapsed_text
+            and "Advanced Settings" in en_collapsed_text
+            and not re.search(r"[\u4e00-\u9fff]", en_collapsed_text),
+            en_collapsed_text[:300],
+        )
+
+        # Trigger stream detection in en-US and verify alert copy has no CJK characters
+        en_modal.locator("#source_url").fill("rtsp://10.0.12.208:554/h264/ch1")
+        en_modal.locator(".ant-input-group-addon button").click()
+        en_stream_alert = en_modal.locator(".source-stream-alert")
+        en_stream_alert.wait_for(state="visible", timeout=3000)
+        en_alert_text = en_stream_alert.inner_text()
+        check(
+            "SourceForm en-US stream detection alert renders English copy without CJK characters",
+            "Flow information detected" in en_alert_text
+            and "Apply detection parameters" in en_alert_text
+            and not re.search(r"[\u4e00-\u9fff]", en_alert_text),
+            en_alert_text,
+        )
+
+        # Expand advanced settings in en-US
+        en_adv_header = en_modal.locator(".source-advanced-collapse .ant-collapse-header")
+        en_adv_header.click()
+        page.wait_for_timeout(250)
+        verify_modal_shell("SourceForm en-US expanded @ 1440x900", expect_primary_right=True, expect_footer=True)
+        en_expanded_text = en_modal.inner_text()
+        check(
+            "SourceForm en-US expanded state renders English decode & keyframe labels without CJK characters",
+            "Decoding width" in en_expanded_text
+            and "Decoding height" in en_expanded_text
+            and "Decoding frame rate" in en_expanded_text
+            and "Decode keyframes only" in en_expanded_text
+            and not re.search(r"[\u4e00-\u9fff]", en_expanded_text),
+            en_expanded_text[:400],
+        )
+
+        # Switch to v4l2 in en-US and verify V4L2 advanced fields & zero CJK characters
+        en_modal.locator(".ant-form-item", has_text="Source type").locator(".ant-select-selector").click()
+        page.wait_for_timeout(200)
+        page.locator(".ant-select-dropdown:visible .ant-select-item-option", has_text="Local Device").click()
+        page.wait_for_timeout(300)
+        verify_modal_shell("SourceForm en-US v4l2 expanded @ 1440x900", expect_primary_right=True, expect_footer=True)
+        en_v4l2_text = en_modal.inner_text()
+        check(
+            "SourceForm en-US v4l2 expanded state renders English V4L2 labels without CJK characters",
+            "Input pixel format" in en_v4l2_text
+            and "Capture engine" in en_v4l2_text
+            and "Auto-sync HDMI timing" in en_v4l2_text
+            and not re.search(r"[\u4e00-\u9fff]", en_v4l2_text),
+            en_v4l2_text[:400],
+        )
+        close_modal()
+        page.evaluate("localStorage.setItem('umi_locale', 'zh-CN')")
 
         check("Zero browser console/page errors across entire suite", len(console_errors) == 0, "; ".join(console_errors[:5]))
         check("Zero browser console warnings across entire suite", len(console_warnings) == 0, "; ".join(console_warnings[:5]))

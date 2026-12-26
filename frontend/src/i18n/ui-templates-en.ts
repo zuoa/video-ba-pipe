@@ -274,5 +274,8 @@ export const uiTemplatesEnglish: Record<string, string> = {
   "，__VAR0__ 个失败": ", __VAR0__ failed",
   "已解锁账号 __VAR0__": "Unlocked account __VAR0__",
   "锁定至 __VAR0__": "Locked until __VAR0__",
-  "__VAR0__ 测试失败: __VAR1__": "__VAR0__ test failed: __VAR1__"
+  "__VAR0__ 测试失败: __VAR1__": "__VAR0__ test failed: __VAR1__",
+  "解码宽度需在 __VAR0__ - __VAR1__ px 之间": "Decode width must be between __VAR0__ and __VAR1__ px",
+  "解码高度需在 __VAR0__ - __VAR1__ px 之间": "Decode height must be between __VAR0__ and __VAR1__ px",
+  "解码帧率需在 __VAR0__ - __VAR1__ fps 之间": "Decode FPS must be between __VAR0__ and __VAR1__ fps"
 };

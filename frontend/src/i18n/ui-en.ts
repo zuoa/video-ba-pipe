@@ -3517,5 +3517,13 @@ export const uiEnglish: Record<string, string> = {
   "支持 HTTP 或 HTTPS，例如 http://1.2.3.4:9000 或 https://minio.example.com": "Supports HTTP or HTTPS, e.g. http://1.2.3.4:9000 or https://minio.example.com",
   "建议使用仅允许 PutObject 的只写凭证": "Recommend using write-only credentials restricted to PutObject",
   "上传超时（秒）": "Upload timeout (seconds)",
-  "请输入上传超时": "Please enter the upload timeout"
+  "请输入上传超时": "Please enter the upload timeout",
+  "已应用检测参数": "Detected parameters applied",
+  "开启后允许该视频源参与解码与工作流调度": "When enabled, this video source can participate in decoding and workflow scheduling",
+  "高级配置": "Advanced Settings",
+  "输出尺寸、像素格式与采集引擎": "Output resolution, pixel format, and capture backend",
+  "解码尺寸、帧率与关键帧策略": "Decode resolution, frame rate, and keyframe policy",
+  "仅关键帧": "Keyframes only",
+  "完整解码": "Full decode",
+  "关闭时序同步": "Timing sync off"
 };
