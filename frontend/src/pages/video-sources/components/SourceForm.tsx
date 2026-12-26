@@ -1,12 +1,12 @@
 import { tr, trf } from '@/i18n/tr';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Form,
   Input,
   InputNumber,
   Switch,
   Select,
-  Divider,
+  Collapse,
   Space,
   message,
   Upload,
@@ -21,7 +21,6 @@ import {
   ScanOutlined,
   InfoCircleOutlined,
   SettingOutlined,
-  ControlOutlined,
   UploadOutlined,
   FileOutlined,
   DeleteOutlined,
@@ -42,6 +41,39 @@ import { AppModal, StatusBadge, useAppConfirm } from '@/components/common';
 import './SourceForm.css';
 
 const { Option } = Select;
+
+const DEFAULT_DECODE_WIDTH = 640;
+const DEFAULT_DECODE_HEIGHT = 360;
+const DEFAULT_SOURCE_FPS = 5;
+
+const DECODE_WIDTH_MIN = 160;
+const DECODE_WIDTH_MAX = 4096;
+const DECODE_HEIGHT_MIN = 90;
+const DECODE_HEIGHT_MAX = 2160;
+const SOURCE_FPS_MIN = 1;
+const SOURCE_FPS_MAX = 60;
+const AUTO_APPLY_FPS_MAX = 30;
+
+type DecodeRangeField = 'source_decode_width' | 'source_decode_height' | 'source_fps';
+
+const DECODE_RANGE_FIELDS: DecodeRangeField[] = [
+  'source_decode_width',
+  'source_decode_height',
+  'source_fps',
+];
+
+const ADVANCED_FIELD_NAMES = new Set([
+  'source_decode_width',
+  'source_decode_height',
+  'source_fps',
+  'decode_keyframes_only',
+  'v4l2_pixel_format',
+  'v4l2_capture_backend',
+  'v4l2_sync_dv_timings',
+]);
+
+const formatMetricValue = (value: number | string | null | undefined) =>
+  value === null || value === undefined || value === '' ? '--' : String(value);
 
 const inferSourceType = (source: any): VideoSourceType => {
   const explicit = String(source?.source_type || '').toLowerCase();
@@ -79,6 +111,14 @@ const SourceForm: React.FC<SourceFormProps> = ({
 }) => {
   const [form] = Form.useForm();
   const watchedSourceUrl = Form.useWatch('source_url', form);
+  const watchedDecodeWidth = Form.useWatch('source_decode_width', form);
+  const watchedDecodeHeight = Form.useWatch('source_decode_height', form);
+  const watchedFps = Form.useWatch('source_fps', form);
+  const watchedKeyframesOnly = Form.useWatch('decode_keyframes_only', form);
+  const watchedV4l2PixelFormat = Form.useWatch('v4l2_pixel_format', form);
+  const watchedV4l2CaptureBackend = Form.useWatch('v4l2_capture_backend', form);
+  const watchedV4l2SyncDvTimings = Form.useWatch('v4l2_sync_dv_timings', form);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [detecting, setDetecting] = useState(false);
   const [streamInfo, setStreamInfo] = useState<any>(null);
   const [sourceType, setSourceType] = useState<VideoSourceType>('rtsp');
@@ -90,9 +130,60 @@ const SourceForm: React.FC<SourceFormProps> = ({
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [saving, setSaving] = useState(false);
+  const scrollTimerRef = useRef<number | null>(null);
+  const preservedDecodeValuesRef = useRef<Partial<Record<DecodeRangeField, number>>>({});
   const confirmAction = useAppConfirm();
 
   const isEdit = !!editingSource;
+
+  const clearPreservedDecodeField = useCallback((field: DecodeRangeField) => {
+    delete preservedDecodeValuesRef.current[field];
+  }, []);
+
+  const handleFormValuesChange = useCallback(
+    (changedValues: Record<string, unknown>) => {
+      for (const field of DECODE_RANGE_FIELDS) {
+        if (Object.prototype.hasOwnProperty.call(changedValues, field)) {
+          clearPreservedDecodeField(field);
+        }
+      }
+    },
+    [clearPreservedDecodeField],
+  );
+
+  const createDecodeRangeRule = useCallback(
+    (field: DecodeRangeField, min: number, max: number, rangeMessage: string) => ({
+      validator: (_: unknown, value: unknown) => {
+        if (value === null || value === undefined || value === '') {
+          return Promise.resolve();
+        }
+        const preserved = preservedDecodeValuesRef.current[field];
+        if (
+          preserved !== undefined
+          && value === preserved
+          && typeof value === 'number'
+          && Number.isInteger(value)
+          && value > 0
+        ) {
+          return Promise.resolve();
+        }
+        if (typeof value !== 'number' || Number.isNaN(value) || value < min || value > max) {
+          return Promise.reject(new Error(rangeMessage));
+        }
+        return Promise.resolve();
+      },
+    }),
+    [],
+  );
+
+  const clearScrollTimer = useCallback(() => {
+    if (scrollTimerRef.current !== null) {
+      window.clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => clearScrollTimer, [clearScrollTimer]);
 
   const loadVideoFiles = useCallback(async () => {
     setLoadingFiles(true);
@@ -129,14 +220,26 @@ const SourceForm: React.FC<SourceFormProps> = ({
     }
   }, []);
 
-  // 当弹窗打开或 editingSource 变化时，回填表单数据
+  // 当弹窗打开或 editingSource 变化时，回填表单数据并重置高级面板折叠状态
   useEffect(() => {
+    clearScrollTimer();
+    setAdvancedOpen(false);
     if (visible && editingSource) {
+      const nextPreserved: Partial<Record<DecodeRangeField, number>> = {};
+      for (const field of DECODE_RANGE_FIELDS) {
+        const raw = editingSource[field];
+        if (typeof raw === 'number' && Number.isInteger(raw) && raw > 0) {
+          nextPreserved[field] = raw;
+        }
+      }
+      preservedDecodeValuesRef.current = nextPreserved;
+
       const type = inferSourceType(editingSource);
       const cfg = editingSource.source_config || {};
       setSourceType(type);
       setStreamInfo(null);
 
+      form.resetFields();
       form.setFieldsValue({
         source_code: editingSource.source_code,
         name: editingSource.name,
@@ -162,15 +265,18 @@ const SourceForm: React.FC<SourceFormProps> = ({
       } else if (type === 'v4l2') {
         loadLocalDevices();
       }
-    } else if (visible && !editingSource) {
-      form.resetFields();
-      setStreamInfo(null);
-      setSourceType('rtsp');
-      setVideoFiles([]);
-      setLocalDevices([]);
-      setDevicesError(null);
+    } else {
+      preservedDecodeValuesRef.current = {};
+      if (visible && !editingSource) {
+        form.resetFields();
+        setStreamInfo(null);
+        setSourceType('rtsp');
+        setVideoFiles([]);
+        setLocalDevices([]);
+        setDevicesError(null);
+      }
     }
-  }, [visible, editingSource, form, loadVideoFiles, loadLocalDevices]);
+  }, [visible, editingSource, form, loadVideoFiles, loadLocalDevices, clearScrollTimer]);
 
   useEffect(() => {
     if (!visible) return;
@@ -225,6 +331,53 @@ const SourceForm: React.FC<SourceFormProps> = ({
     }
   };
 
+  const revealAdvancedFieldError = useCallback(
+    (error: any): boolean => {
+      const errorFields: Array<{ name?: Array<string | number> }> = error?.errorFields || [];
+      const firstAdvancedField = errorFields.find((field) => {
+        const fieldName = Array.isArray(field?.name) ? String(field.name[0] ?? '') : '';
+        return ADVANCED_FIELD_NAMES.has(fieldName);
+      });
+      if (!firstAdvancedField?.name) {
+        return false;
+      }
+      setAdvancedOpen(true);
+      clearScrollTimer();
+      scrollTimerRef.current = window.setTimeout(() => {
+        form.scrollToField(firstAdvancedField.name!, { block: 'nearest' });
+        scrollTimerRef.current = null;
+      }, 80);
+      return true;
+    },
+    [clearScrollTimer, form],
+  );
+
+  const handleApplyDetectedParams = async () => {
+    if (!streamInfo || !(streamInfo.width > 0 && streamInfo.height > 0)) {
+      return;
+    }
+    const nextFps =
+      streamInfo.fps > 0
+        ? Math.min(Math.max(Math.round(streamInfo.fps), SOURCE_FPS_MIN), AUTO_APPLY_FPS_MAX)
+        : DEFAULT_SOURCE_FPS;
+    preservedDecodeValuesRef.current = {};
+    form.setFieldsValue({
+      source_decode_width: streamInfo.width,
+      source_decode_height: streamInfo.height,
+      source_fps: nextFps,
+    });
+    try {
+      await form.validateFields([
+        'source_decode_width',
+        'source_decode_height',
+        'source_fps',
+      ]);
+      message.success(tr('已应用检测参数'));
+    } catch (error: any) {
+      revealAdvancedFieldError(error);
+    }
+  };
+
   const handleSubmit = async () => {
     setSaving(true);
     try {
@@ -254,18 +407,24 @@ const SourceForm: React.FC<SourceFormProps> = ({
         };
       }
       await onSubmit(payload);
+      clearScrollTimer();
+      preservedDecodeValuesRef.current = {};
       form.resetFields();
       setStreamInfo(null);
-    } catch (error) {
-      // Validation or submit failed
+      setAdvancedOpen(false);
+    } catch (error: any) {
+      revealAdvancedFieldError(error);
     } finally {
       setSaving(false);
     }
   };
 
   const handleCancel = () => {
+    clearScrollTimer();
+    preservedDecodeValuesRef.current = {};
     form.resetFields();
     setStreamInfo(null);
+    setAdvancedOpen(false);
     setVideoFiles([]);
     setLocalDevices([]);
     setDevicesError(null);
@@ -351,6 +510,31 @@ const SourceForm: React.FC<SourceFormProps> = ({
     });
   };
 
+  const handleAdvancedCollapseKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== ' ' && event.code !== 'Space') {
+      return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey) {
+      return;
+    }
+    const target = event.target;
+    if (!(target instanceof HTMLElement)) {
+      return;
+    }
+    if (
+      !target.matches('.ant-collapse-header[role="button"]')
+      || target.parentElement !== event.currentTarget
+      || target.getAttribute('aria-disabled') === 'true'
+    ) {
+      return;
+    }
+    event.preventDefault();
+    if (event.repeat) {
+      return;
+    }
+    setAdvancedOpen((prev) => !prev);
+  }, []);
+
   const isNetworkStream = sourceType === 'rtsp' || sourceType === 'http_flv' || sourceType === 'hls';
   const networkUrlPlaceholder =
     sourceType === 'rtsp'
@@ -358,6 +542,55 @@ const SourceForm: React.FC<SourceFormProps> = ({
       : sourceType === 'hls'
         ? 'http://192.168.1.100:8080/live/stream.m3u8'
         : 'http://192.168.1.100:8080/live/stream.flv';
+
+  const fallbackDecodeWidth = isEdit ? editingSource?.source_decode_width : DEFAULT_DECODE_WIDTH;
+  const fallbackDecodeHeight = isEdit ? editingSource?.source_decode_height : DEFAULT_DECODE_HEIGHT;
+  const fallbackSourceFps = isEdit ? editingSource?.source_fps : DEFAULT_SOURCE_FPS;
+  const fallbackKeyframeMode = isEdit
+    ? editingSource?.decode_keyframes_only == null
+      ? 'inherit'
+      : editingSource.decode_keyframes_only
+        ? 'enabled'
+        : 'disabled'
+    : 'inherit';
+  const fallbackV4l2PixelFormat = editingSource?.source_config?.pixel_format || 'auto';
+  const fallbackV4l2CaptureBackend = editingSource?.source_config?.capture_backend || 'auto';
+  const fallbackV4l2SyncDvTimings = editingSource?.source_config?.sync_dv_timings !== false;
+
+  const summaryWidth =
+    watchedDecodeWidth === undefined ? fallbackDecodeWidth : watchedDecodeWidth;
+  const summaryHeight =
+    watchedDecodeHeight === undefined ? fallbackDecodeHeight : watchedDecodeHeight;
+  const summaryFps =
+    watchedFps === undefined ? fallbackSourceFps : watchedFps;
+  const summaryKeyframeMode =
+    watchedKeyframesOnly === undefined ? fallbackKeyframeMode : watchedKeyframesOnly;
+  const summaryPixelFormat =
+    watchedV4l2PixelFormat === undefined ? fallbackV4l2PixelFormat : watchedV4l2PixelFormat;
+  const summaryCaptureBackend =
+    watchedV4l2CaptureBackend === undefined ? fallbackV4l2CaptureBackend : watchedV4l2CaptureBackend;
+  const summarySyncDvTimings =
+    watchedV4l2SyncDvTimings === undefined ? fallbackV4l2SyncDvTimings : watchedV4l2SyncDvTimings;
+
+  const advancedSummaryParts = [
+    `${formatMetricValue(summaryWidth)}×${formatMetricValue(summaryHeight)} @ ${formatMetricValue(summaryFps)}fps`,
+  ];
+  if (sourceType === 'v4l2') {
+    advancedSummaryParts.push(String(summaryPixelFormat || 'auto').toUpperCase());
+    if (summaryCaptureBackend === 'v4l2_mmap') {
+      advancedSummaryParts.push('MMAP');
+    } else if (summaryCaptureBackend === 'ffmpeg_v4l2') {
+      advancedSummaryParts.push('FFmpeg');
+    }
+    if (summarySyncDvTimings === false) {
+      advancedSummaryParts.push(tr('关闭时序同步'));
+    }
+  } else if (summaryKeyframeMode === 'enabled') {
+    advancedSummaryParts.push(tr('仅关键帧'));
+  } else if (summaryKeyframeMode === 'disabled') {
+    advancedSummaryParts.push(tr('完整解码'));
+  }
+  const advancedSummaryText = advancedSummaryParts.join(' · ');
 
   return (
     <AppModal
@@ -380,26 +613,27 @@ const SourceForm: React.FC<SourceFormProps> = ({
       <Form
         form={form}
         layout="vertical"
+        onValuesChange={handleFormValuesChange}
         initialValues={{
           enabled: true,
           source_type: 'rtsp',
-          source_decode_width: 640,
-          source_decode_height: 360,
-          source_fps: 5,
+          source_decode_width: DEFAULT_DECODE_WIDTH,
+          source_decode_height: DEFAULT_DECODE_HEIGHT,
+          source_fps: DEFAULT_SOURCE_FPS,
           decode_keyframes_only: 'inherit',
           v4l2_pixel_format: 'auto',
           v4l2_capture_backend: 'auto',
           v4l2_sync_dv_timings: true,
         }}
       >
-        {/* 基本信息 */}
+        {/* 第 1 层：基本信息（2 列网格） */}
         <div className="form-section">
           <div className="form-section-header">
             <InfoCircleOutlined className="section-icon" />
             <span className="section-title">{tr('基本信息')}</span>
           </div>
 
-          <div className="form-section-content">
+          <div className="form-section-content basic-info-grid">
             <Form.Item
               label={tr('视频源编码')}
               name="source_code"
@@ -420,7 +654,7 @@ const SourceForm: React.FC<SourceFormProps> = ({
           </div>
         </div>
 
-        {/* 视频源配置 */}
+        {/* 第 2 层：视频源接入主区 */}
         <div className="form-section">
           <div className="form-section-header">
             <VideoCameraOutlined className="section-icon" />
@@ -431,7 +665,6 @@ const SourceForm: React.FC<SourceFormProps> = ({
             <Form.Item
               label={tr('源类型')}
               name="source_type"
-              initialValue="rtsp"
               rules={[{ required: true, message: tr('请选择源类型') }]}
             >
               <Select onChange={handleSourceTypeChange}>
@@ -602,48 +835,6 @@ const SourceForm: React.FC<SourceFormProps> = ({
                     />
                   </div>
                 </Form.Item>
-
-                <div className="decode-params">
-                  <Form.Item
-                    label={tr('输入像素格式')}
-                    name="v4l2_pixel_format"
-                    extra={tr('推荐自动，优先 NV12 零拷贝')}
-                  >
-                    <Select>
-                      <Option value="auto">{tr('自动协商（推荐）')}</Option>
-                      <Option value="nv12">NV12</Option>
-                      <Option value="nv21">NV21</Option>
-                      <Option value="yuyv">YUYV (4:2:2)</Option>
-                      <Option value="uyvy">UYVY (4:2:2)</Option>
-                      <Option value="bgr24">BGR24</Option>
-                      <Option value="rgb24">RGB24</Option>
-                      <Option value="nv16">NV16</Option>
-                      <Option value="nv24">NV24</Option>
-                      <Option value="mjpeg">MJPEG</Option>
-                    </Select>
-                  </Form.Item>
-
-                  <Form.Item
-                    label={tr('采集引擎')}
-                    name="v4l2_capture_backend"
-                    extra={tr('自动兼容 MPLANE 与 RKMPP')}
-                  >
-                    <Select>
-                      <Option value="auto">{tr('自动选择（推荐）')}</Option>
-                      <Option value="v4l2_mmap">{tr('原生 V4L2 mmap（零拷贝）')}</Option>
-                      <Option value="ffmpeg_v4l2">FFmpeg V4L2</Option>
-                    </Select>
-                  </Form.Item>
-
-                  <Form.Item
-                    label={tr('HDMI 时序自动同步')}
-                    name="v4l2_sync_dv_timings"
-                    valuePropName="checked"
-                    extra={tr('HDMI-IN 必开')}
-                  >
-                    <Switch />
-                  </Form.Item>
-                </div>
               </>
             )}
 
@@ -739,13 +930,7 @@ const SourceForm: React.FC<SourceFormProps> = ({
                       size="small"
                       variant="outline"
                       tone="info"
-                      onClick={() =>
-                        form.setFieldsValue({
-                          source_decode_width: streamInfo.width,
-                          source_decode_height: streamInfo.height,
-                          source_fps: Math.min(Math.max(streamInfo.fps || 5, 1), 30),
-                        })
-                      }
+                      onClick={handleApplyDetectedParams}
                     >
                       {tr('应用检测参数')}
                     </Button>
@@ -753,110 +938,231 @@ const SourceForm: React.FC<SourceFormProps> = ({
                 }
               />
             )}
+          </div>
+        </div>
 
-            <Divider orientation="left" plain>
-              <Space>
-                <SettingOutlined />
-                {sourceType === 'v4l2' ? tr('输出分析参数') : tr('解码参数')}
-              </Space>
-            </Divider>
-
-            <div className="decode-params">
-              <Form.Item
-                label={tr('解码宽度')}
-                name="source_decode_width"
-                rules={[{ required: true, message: tr('请输入解码宽度') }]}
-                extra="px"
-              >
-                <InputNumber min={160} max={4096} style={{ width: '100%' }} />
-              </Form.Item>
-
-              <Form.Item
-                label={tr('解码高度')}
-                name="source_decode_height"
-                rules={[{ required: true, message: tr('请输入解码高度') }]}
-                extra="px"
-              >
-                <InputNumber min={90} max={2160} style={{ width: '100%' }} />
-              </Form.Item>
-
-              <Form.Item
-                label={tr('解码帧率')}
-                name="source_fps"
-                rules={[{ required: true, message: tr('请输入解码帧率') }]}
-                extra="fps"
-              >
-                <InputNumber min={1} max={60} style={{ width: '100%' }} />
-              </Form.Item>
+        {/* 第 3 层：紧凑启用调度状态行 */}
+        <div className="source-schedule-row">
+          <div className="source-schedule-row__info">
+            <div className="source-schedule-row__title-line">
+              <span className="source-schedule-row__title">{tr('启用')}</span>
+              {isEdit && (
+                <span className="source-schedule-row__status">
+                  <span className="source-schedule-row__status-label">{tr('运行状态')}</span>
+                  <StatusBadge status={editingSource?.status || 'STOPPED'} size="small" />
+                </span>
+              )}
             </div>
+            <div className="source-schedule-row__desc">
+              {isEdit
+                ? tr('运行状态由轮转调度器自动维护；“启用”仅表示允许该视频源参与调度。')
+                : tr('开启后允许该视频源参与解码与工作流调度')}
+            </div>
+          </div>
+          <div className="source-schedule-row__control">
+            <Form.Item name="enabled" valuePropName="checked" noStyle>
+              <Switch aria-label={tr('启用')} />
+            </Form.Item>
+          </div>
+        </div>
 
-            {sourceType !== 'v4l2' && (
-              <Form.Item
-                label={tr('仅解码关键帧')}
-                name="decode_keyframes_only"
-                extra={tr('默认继承系统设置（系统默认关闭）。RKMPP 开启后可能产生多 GOP 延迟。')}
-              >
-                <Select>
-                  <Option value="inherit">{tr('继承系统设置')}</Option>
-                  <Option value="disabled">{tr('关闭（完整解码）')}</Option>
-                  <Option value="enabled">{tr('开启（仅关键帧）')}</Option>
-                </Select>
-              </Form.Item>
-            )}
-
-            <Alert
-              type="info"
-              showIcon
-              className="form-tips-alert"
-              message={tr('提示：')}
-              description={
-                <div className="tips-list">
-                  {sourceType === 'v4l2' ? (
-                    <>
-                      <div>{tr('• 本地直连设备直接通过 V4L2 零拷贝读取，实时画面请使用「最新检测帧」预览')}</div>
-                      <div>{tr('• 同一物理设备节点同时只能被一个已启用的视频源独占采集')}</div>
-                      <div>{tr('• 推荐使用 /dev/v4l/by-path/... 稳定路径，避免重启后设备编号漂移')}</div>
-                    </>
-                  ) : (
-                    <>
-                      <div>{tr('• 点击"检测"按钮可自动获取流信息')}</div>
-                      <div>{tr('• 较低的分辨率和帧率能提高处理效率')}</div>
-                      <div>{tr('• 默认配置: 640x360@5fps | 可按算力和检测精度需求调高')}</div>
-                    </>
-                  )}
+        {/* 第 4 层：默认收起的高级配置折叠面板 */}
+        <Collapse
+          ghost
+          activeKey={advancedOpen ? ['advanced'] : []}
+          onChange={(keys) =>
+            setAdvancedOpen(Array.isArray(keys) ? keys.includes('advanced') : Boolean(keys))
+          }
+          className="source-advanced-collapse"
+          items={[
+            {
+              key: 'advanced',
+              forceRender: true,
+              onKeyDown: handleAdvancedCollapseKeyDown,
+              label: (
+                <div className="source-advanced-header">
+                  <div className="source-advanced-header__main">
+                    <SettingOutlined className="section-icon" aria-hidden="true" />
+                    <span className="source-advanced-header__text">
+                      <span className="source-advanced-header__title">{tr('高级配置')}</span>
+                      <span className="source-advanced-header__subtitle">
+                        {sourceType === 'v4l2'
+                          ? tr('输出尺寸、像素格式与采集引擎')
+                          : tr('解码尺寸、帧率与关键帧策略')}
+                      </span>
+                    </span>
+                  </div>
+                  <code className="source-advanced-summary">{advancedSummaryText}</code>
                 </div>
-              }
-            />
-          </div>
-        </div>
+              ),
+              children: (
+                <div className="source-advanced-body">
+                  <div className="decode-params">
+                    <Form.Item
+                      label={tr('解码宽度')}
+                      name="source_decode_width"
+                      rules={[
+                        { required: true, message: tr('请输入解码宽度') },
+                        createDecodeRangeRule(
+                          'source_decode_width',
+                          DECODE_WIDTH_MIN,
+                          DECODE_WIDTH_MAX,
+                          trf('解码宽度需在 __VAR0__ - __VAR1__ px 之间', [
+                            DECODE_WIDTH_MIN,
+                            DECODE_WIDTH_MAX,
+                          ]),
+                        ),
+                      ]}
+                      extra="px"
+                    >
+                      <InputNumber
+                        min={DECODE_WIDTH_MIN}
+                        max={DECODE_WIDTH_MAX}
+                        onInput={() => clearPreservedDecodeField('source_decode_width')}
+                        onStep={() => clearPreservedDecodeField('source_decode_width')}
+                        style={{ width: '100%' }}
+                      />
+                    </Form.Item>
 
-        {/* 控制 */}
-        <div className="form-section">
-          <div className="form-section-header">
-            <ControlOutlined className="section-icon" />
-            <span className="section-title">{tr('控制')}</span>
-          </div>
+                    <Form.Item
+                      label={tr('解码高度')}
+                      name="source_decode_height"
+                      rules={[
+                        { required: true, message: tr('请输入解码高度') },
+                        createDecodeRangeRule(
+                          'source_decode_height',
+                          DECODE_HEIGHT_MIN,
+                          DECODE_HEIGHT_MAX,
+                          trf('解码高度需在 __VAR0__ - __VAR1__ px 之间', [
+                            DECODE_HEIGHT_MIN,
+                            DECODE_HEIGHT_MAX,
+                          ]),
+                        ),
+                      ]}
+                      extra="px"
+                    >
+                      <InputNumber
+                        min={DECODE_HEIGHT_MIN}
+                        max={DECODE_HEIGHT_MAX}
+                        onInput={() => clearPreservedDecodeField('source_decode_height')}
+                        onStep={() => clearPreservedDecodeField('source_decode_height')}
+                        style={{ width: '100%' }}
+                      />
+                    </Form.Item>
 
-          <div className="form-section-content">
-            <div className="control-items">
-              <Form.Item
-                label={tr('启用')}
-                name="enabled"
-                valuePropName="checked"
-                extra={tr('是否激活')}
-              >
-                <Switch />
-              </Form.Item>
+                    <Form.Item
+                      label={tr('解码帧率')}
+                      name="source_fps"
+                      rules={[
+                        { required: true, message: tr('请输入解码帧率') },
+                        createDecodeRangeRule(
+                          'source_fps',
+                          SOURCE_FPS_MIN,
+                          SOURCE_FPS_MAX,
+                          trf('解码帧率需在 __VAR0__ - __VAR1__ fps 之间', [
+                            SOURCE_FPS_MIN,
+                            SOURCE_FPS_MAX,
+                          ]),
+                        ),
+                      ]}
+                      extra="fps"
+                    >
+                      <InputNumber
+                        min={SOURCE_FPS_MIN}
+                        max={SOURCE_FPS_MAX}
+                        onInput={() => clearPreservedDecodeField('source_fps')}
+                        onStep={() => clearPreservedDecodeField('source_fps')}
+                        style={{ width: '100%' }}
+                      />
+                    </Form.Item>
+                  </div>
 
-              <Form.Item
-                label={tr('运行状态')}
-                extra={tr('运行状态由轮转调度器自动维护；“启用”仅表示允许该视频源参与调度。')}
-              >
-                <StatusBadge status={editingSource?.status || 'STOPPED'} />
-              </Form.Item>
-            </div>
-          </div>
-        </div>
+                  {sourceType !== 'v4l2' && (
+                    <Form.Item
+                      label={tr('仅解码关键帧')}
+                      name="decode_keyframes_only"
+                      extra={tr('默认继承系统设置（系统默认关闭）。RKMPP 开启后可能产生多 GOP 延迟。')}
+                    >
+                      <Select>
+                        <Option value="inherit">{tr('继承系统设置')}</Option>
+                        <Option value="disabled">{tr('关闭（完整解码）')}</Option>
+                        <Option value="enabled">{tr('开启（仅关键帧）')}</Option>
+                      </Select>
+                    </Form.Item>
+                  )}
+
+                  {sourceType === 'v4l2' && (
+                    <div className="decode-params">
+                      <Form.Item
+                        label={tr('输入像素格式')}
+                        name="v4l2_pixel_format"
+                        extra={tr('推荐自动，优先 NV12 零拷贝')}
+                      >
+                        <Select>
+                          <Option value="auto">{tr('自动协商（推荐）')}</Option>
+                          <Option value="nv12">NV12</Option>
+                          <Option value="nv21">NV21</Option>
+                          <Option value="yuyv">YUYV (4:2:2)</Option>
+                          <Option value="uyvy">UYVY (4:2:2)</Option>
+                          <Option value="bgr24">BGR24</Option>
+                          <Option value="rgb24">RGB24</Option>
+                          <Option value="nv16">NV16</Option>
+                          <Option value="nv24">NV24</Option>
+                          <Option value="mjpeg">MJPEG</Option>
+                        </Select>
+                      </Form.Item>
+
+                      <Form.Item
+                        label={tr('采集引擎')}
+                        name="v4l2_capture_backend"
+                        extra={tr('自动兼容 MPLANE 与 RKMPP')}
+                      >
+                        <Select>
+                          <Option value="auto">{tr('自动选择（推荐）')}</Option>
+                          <Option value="v4l2_mmap">{tr('原生 V4L2 mmap（零拷贝）')}</Option>
+                          <Option value="ffmpeg_v4l2">FFmpeg V4L2</Option>
+                        </Select>
+                      </Form.Item>
+
+                      <Form.Item
+                        label={tr('HDMI 时序自动同步')}
+                        name="v4l2_sync_dv_timings"
+                        valuePropName="checked"
+                        extra={tr('HDMI-IN 必开')}
+                      >
+                        <Switch />
+                      </Form.Item>
+                    </div>
+                  )}
+
+                  <Alert
+                    type="info"
+                    showIcon
+                    className="form-tips-alert"
+                    message={tr('提示：')}
+                    description={
+                      <div className="tips-list">
+                        {sourceType === 'v4l2' ? (
+                          <>
+                            <div>{tr('• 本地直连设备直接通过 V4L2 零拷贝读取，实时画面请使用「最新检测帧」预览')}</div>
+                            <div>{tr('• 同一物理设备节点同时只能被一个已启用的视频源独占采集')}</div>
+                            <div>{tr('• 推荐使用 /dev/v4l/by-path/... 稳定路径，避免重启后设备编号漂移')}</div>
+                          </>
+                        ) : (
+                          <>
+                            <div>{tr('• 点击"检测"按钮可自动获取流信息')}</div>
+                            <div>{tr('• 较低的分辨率和帧率能提高处理效率')}</div>
+                            <div>{tr('• 默认配置: 640x360@5fps | 可按算力和检测精度需求调高')}</div>
+                          </>
+                        )}
+                      </div>
+                    }
+                  />
+                </div>
+              ),
+            },
+          ]}
+        />
       </Form>
     </AppModal>
   );
