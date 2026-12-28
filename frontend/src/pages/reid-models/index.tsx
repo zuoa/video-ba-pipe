@@ -30,6 +30,7 @@ import {
   uploadReIdModelArtifact,
   validateReIdModelBundle,
 } from '@/services/api';
+import { getVisibleImportJobs, isActiveImport } from './importJobs';
 import './index.css';
 
 type SourceMode = 'upload' | 'huggingface';
@@ -109,10 +110,6 @@ function batchMetadata(values: Record<string, any>) {
 
 function errorText(error: any, fallback: string) {
   return error?.response?.data?.error || error?.data?.error || error?.message || fallback;
-}
-
-function isActiveImport(job: ReIdImportJob) {
-  return job.status === 'pending' || job.status === 'running' || job.status === 'validating';
 }
 
 function importStatus(job: ReIdImportJob) {
@@ -724,18 +721,18 @@ const ReIdModelsPage: React.FC = () => {
         <li><span>2</span><div><strong>{tr("检查可用")}</strong><small>{tr("系统会在当前设备上试运行")}</small></div></li>
         <li><span>3</span><div><strong>{tr("用于追踪")}</strong><small>{tr("在目标追踪算法中选择模型")}</small></div></li>
       </ol>
-      {loadError ? <Alert style={{ marginBottom: 20 }} showIcon type="error"
+      {loadError ? <Alert className="reid-page__alert" showIcon type="error"
         message={tr("加载模型包失败")} description={loadError}
         action={<Button size="small" onClick={() => load()}>{tr("重试")}</Button>} /> : null}
-      {runtimeError ? <Alert style={{ marginBottom: 20 }} showIcon type="warning"
+      {runtimeError ? <Alert className="reid-page__alert" showIcon type="warning"
         message={tr("无法确认 ReID 推理环境")} description={runtimeError}
         action={<Button size="small" onClick={loadRuntime}>{tr("重试")}</Button>} /> : null}
       {runtime && !runtime.capabilities.available_runtimes?.length ? (
-        <Alert style={{ marginBottom: 20 }} showIcon type="warning"
+        <Alert className="reid-page__alert" showIcon type="warning"
           message={tr("当前设备还没有可用的 ReID 推理环境")}
           description={tr("可以先添加模型文件，随后安装对应的推理运行时再检查。")} />
       ) : null}
-      {catalogError ? <Alert style={{ marginBottom: 16 }} showIcon type="error"
+      {catalogError ? <Alert className="reid-page__alert" showIcon type="error"
         message={tr("加载推荐模型失败")} description={catalogError}
         action={<Button size="small" onClick={loadCatalog}>{tr("重试")}</Button>} /> : null}
       {catalog.length ? (
@@ -777,13 +774,13 @@ const ReIdModelsPage: React.FC = () => {
             placeholder={tr("搜索模型名称、备注或文件名")}
             value={searchText}
             onChange={(event) => setSearchText(event.target.value)}
-            style={{ width: 260 }}
+            className="reid-toolbar__search"
           />
           <Select
             aria-label={tr("按校验状态筛选")}
             value={statusFilter}
             onChange={setStatusFilter}
-            style={{ width: 152 }}
+            className="reid-toolbar__filter"
             options={[
               { value: 'all', label: tr("全部校验状态") },
               { value: 'passed', label: tr("检查通过") },
@@ -871,14 +868,14 @@ const ReIdModelsPage: React.FC = () => {
                 <p className="reid-model-card__desc">{bundle.description}</p>
               ) : null}
               {runtimeIssue && bundle.artifacts.length ? (
-                <Alert style={{ marginBottom: 12 }} showIcon type="warning"
+                <Alert className="reid-model-card__alert" showIcon type="warning"
                   message={tr("当前设备还不能使用这个模型")} description={runtimeIssue} />
               ) : null}
               {validationStatus === 'failed' && bundle.validation_error ? (
-                <Alert style={{ marginBottom: 12 }} showIcon type="error"
+                <Alert className="reid-model-card__alert" showIcon type="error"
                   message={tr("最近一次模型检查未通过")} description={bundle.validation_error} />
               ) : null}
-              <Descriptions size="small" column={2} className="reid-model-card__meta">
+              <Descriptions size="small" column={{ xs: 1, sm: 2 }} className="reid-model-card__meta">
                 <Descriptions.Item label={tr("模型规格")}>
                   <span className="reid-mono">{bundle.input_size} · {bundle.embedding_dimension}D</span>
                 </Descriptions.Item>
@@ -954,8 +951,8 @@ const ReIdModelsPage: React.FC = () => {
                   </List.Item>
                 )}
               />
-              {(bundle.import_jobs || []).map((job) => (
-                <Alert key={job.id} style={{ marginTop: 8 }} showIcon
+              {getVisibleImportJobs(bundle).map((job) => (
+                <Alert key={job.id} className="reid-model-card__job-alert" showIcon
                   type={job.status === 'failed' ? 'error' : job.status === 'completed' ? 'success' : 'info'}
                   message={trf("下载任务 #__VAR0__ · __VAR1__", [
                     job.id,

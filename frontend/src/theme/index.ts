@@ -9,12 +9,16 @@ export const appPalette = {
   lineSoft: '#e2e8eb',
   info: '#397083',
   infoSoft: '#eaf3f5',
+  infoBorder: 'rgba(57, 112, 131, 0.26)',
   success: '#2f6b4f',
   successSoft: '#edf6f1',
+  successBorder: 'rgba(47, 107, 79, 0.26)',
   warning: '#9a681f',
   warningSoft: '#fbf5e8',
+  warningBorder: 'rgba(154, 104, 31, 0.28)',
   danger: '#b54743',
   dangerSoft: '#fbefee',
+  dangerBorder: 'rgba(181, 71, 67, 0.28)',
 } as const;
 
 export const appTheme = {
@@ -45,6 +49,25 @@ export const appTheme = {
     boxShadowSecondary: '0 18px 40px rgba(15, 23, 42, 0.08)',
   },
   components: {
+    Alert: {
+      defaultPadding: '10px 14px',
+      withDescriptionPadding: '12px 16px',
+      borderRadiusLG: 12,
+      colorText: appPalette.ink,
+      colorTextHeading: appPalette.ink,
+      colorSuccess: appPalette.success,
+      colorSuccessBg: appPalette.successSoft,
+      colorSuccessBorder: appPalette.successBorder,
+      colorInfo: appPalette.info,
+      colorInfoBg: appPalette.infoSoft,
+      colorInfoBorder: appPalette.infoBorder,
+      colorWarning: appPalette.warning,
+      colorWarningBg: appPalette.warningSoft,
+      colorWarningBorder: appPalette.warningBorder,
+      colorError: appPalette.danger,
+      colorErrorBg: appPalette.dangerSoft,
+      colorErrorBorder: appPalette.dangerBorder,
+    },
     Button: {
       controlHeight: 40,
       controlHeightSM: 32,

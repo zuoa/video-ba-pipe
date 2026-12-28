@@ -149,6 +149,8 @@ export interface ReIdImportJob {
   status: 'pending' | 'running' | 'validating' | 'completed' | 'failed';
   progress: number;
   error?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 export interface ReIdBundleReference {
