@@ -48,8 +48,22 @@
   font-size: 11px;
 }
 
+.reid-page__alert {
+  margin-bottom: 16px;
+}
+
 .reid-toolbar {
   margin-bottom: 16px;
+}
+
+.reid-toolbar__search {
+  width: 260px;
+  max-width: 100%;
+}
+
+.reid-toolbar__filter {
+  width: 152px;
+  max-width: 100%;
 }
 
 .reid-loading-state {
@@ -141,6 +155,29 @@
 
 .reid-model-card__meta {
   margin-bottom: 8px;
+}
+
+.reid-model-card__meta .ant-descriptions-item-content,
+.reid-model-card__meta .ant-descriptions-item-container .ant-descriptions-item-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.reid-model-card__alert {
+  margin-bottom: 12px;
+}
+
+.reid-model-card__job-alert {
+  margin-top: 8px;
+}
+
+.reid-model-card .ant-alert,
+.reid-model-card .ant-alert .ant-alert-content,
+.reid-model-card .ant-alert .ant-alert-message,
+.reid-model-card .ant-alert .ant-alert-description {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .reid-mono {
@@ -242,5 +279,14 @@
 
   .reid-page__steps li {
     padding: 10px 13px;
+  }
+}
+
+@media (max-width: 576px) {
+  .reid-toolbar .ant-space,
+  .reid-toolbar .ant-space-item,
+  .reid-toolbar__search,
+  .reid-toolbar__filter {
+    width: 100%;
   }
 }

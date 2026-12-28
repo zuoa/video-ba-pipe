@@ -2,13 +2,15 @@
   "name": "video-ba-frontend",
   "version": "1.0.0",
   "scripts": {
-    "dev": "max dev",
     "build": "max build",
     "check:i18n": "node scripts/check-i18n.cjs",
     "check:modals": "node scripts/check-modal-standards.cjs",
+    "test:reid-alerts": "node scripts/test-reid-alert-styles.cjs",
+    "test:reid-imports": "node scripts/test-reid-import-jobs.cjs",
     "test:roi-roundtrip": "node scripts/test-roi-editor-roundtrip.cjs",
     "postinstall": "max setup",
-    "start": "npm run dev"
+    "start": "npm run dev",
+    "dev": "max dev"
   },
   "dependencies": {
     "@ant-design/icons": "^5.2.6",

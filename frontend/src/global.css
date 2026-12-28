@@ -21,15 +21,19 @@
   --app-info: #397083;
   --app-info-hover: #305f70;
   --app-info-soft: #eaf3f5;
+  --app-info-border: rgba(57, 112, 131, 0.26);
   --app-success: #2f6b4f;
   --app-success-hover: #285c44;
   --app-success-soft: #edf6f1;
+  --app-success-border: rgba(47, 107, 79, 0.26);
   --app-warning: #9a681f;
   --app-warning-hover: #835819;
   --app-warning-soft: #fbf5e8;
+  --app-warning-border: rgba(154, 104, 31, 0.28);
   --app-danger: #b54743;
   --app-danger-hover: #9d3d3a;
   --app-danger-soft: #fbefee;
+  --app-danger-border: rgba(181, 71, 67, 0.28);
   --app-on-solid: #ffffff;
   --app-control-hover-line: #b8c0cc;
   --app-control-disabled-text: #9aa1ab;
@@ -391,6 +395,90 @@ button,
 
 .ant-alert {
   border-radius: var(--app-radius-s);
+  padding: 10px 14px;
+  color: var(--app-text);
+  line-height: 1.5;
+  box-shadow: none;
+}
+
+.ant-alert.ant-alert-with-description {
+  padding: 12px 16px;
+}
+
+.ant-alert.ant-alert-success {
+  background: var(--app-success-soft);
+  border-color: var(--app-success-border);
+}
+
+.ant-alert.ant-alert-success .ant-alert-icon {
+  color: var(--app-success);
+}
+
+.ant-alert.ant-alert-info {
+  background: var(--app-info-soft);
+  border-color: var(--app-info-border);
+}
+
+.ant-alert.ant-alert-info .ant-alert-icon {
+  color: var(--app-info);
+}
+
+.ant-alert.ant-alert-warning {
+  background: var(--app-warning-soft);
+  border-color: var(--app-warning-border);
+}
+
+.ant-alert.ant-alert-warning .ant-alert-icon {
+  color: var(--app-warning);
+}
+
+.ant-alert.ant-alert-error {
+  background: var(--app-danger-soft);
+  border-color: var(--app-danger-border);
+}
+
+.ant-alert.ant-alert-error .ant-alert-icon {
+  color: var(--app-danger);
+}
+
+.ant-alert .ant-alert-icon {
+  flex-shrink: 0;
+}
+
+.ant-alert .ant-alert-content {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ant-alert .ant-alert-content .ant-alert-message {
+  min-width: 0;
+  color: var(--app-text);
+  font-size: 13px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ant-alert.ant-alert-with-description .ant-alert-content .ant-alert-message {
+  margin-bottom: 4px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--app-text);
+}
+
+.ant-alert .ant-alert-content .ant-alert-description {
+  min-width: 0;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ant-alert .ant-alert-action {
+  flex-shrink: 0;
+  margin-inline-start: var(--app-space-2);
 }
 
 .ant-spin .ant-spin-dot-item {
