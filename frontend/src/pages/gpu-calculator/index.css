@@ -1,0 +1,1303 @@
+.gpu-calc-page {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.gpu-calc-mono {
+  font-family: var(--app-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.gpu-calc-eyebrow {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--app-info);
+  font-family: var(--app-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+}
+
+/* ==================== Section Header ==================== */
+.gpu-calc-section {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gpu-calc-section__head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.gpu-calc-section__title {
+  margin: 0;
+  color: var(--app-text);
+  font-size: 18px;
+  font-weight: 660;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+}
+
+.gpu-calc-section__hint {
+  color: var(--app-text-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* ==================== Scenario Presets ==================== */
+.gpu-calc-presets {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.gpu-calc-preset-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface);
+  color: var(--app-text);
+  text-align: left;
+  box-shadow: var(--app-shadow-sm);
+  transition:
+    border-color var(--app-motion-fast) ease,
+    background-color var(--app-motion-fast) ease,
+    box-shadow var(--app-motion-fast) ease;
+}
+
+.gpu-calc-preset-card:hover {
+  border-color: var(--app-control-hover-line);
+  background: var(--app-surface-strong);
+}
+
+.gpu-calc-preset-card.is-active {
+  border-color: var(--app-signal);
+  background: var(--app-surface-strong);
+  box-shadow:
+    inset 0 2px 0 0 var(--app-signal),
+    var(--app-shadow-sm);
+}
+
+.gpu-calc-preset-card__top {
+  display: flex;
+  width: 100%;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gpu-calc-preset-card__name {
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 640;
+  line-height: 1.35;
+}
+
+.gpu-calc-preset-card__active-tag {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--app-signal-soft);
+  color: var(--app-success);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.gpu-calc-preset-card__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.gpu-calc-preset-card__meta > span {
+  padding: 1px 7px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-family: var(--app-font-mono);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.gpu-calc-preset-card__desc {
+  margin: 0;
+  color: var(--app-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ==================== Config Panels ==================== */
+.gpu-calc-config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.gpu-calc-panel {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-m);
+  background: var(--app-surface-strong);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.gpu-calc-panel__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--app-line-soft);
+}
+
+.gpu-calc-panel__icon {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  place-items: center;
+  border: 1px solid var(--app-line-soft);
+  border-radius: 10px;
+  background: var(--app-surface-muted);
+  color: var(--app-info);
+  font-size: 16px;
+}
+
+.gpu-calc-panel__title {
+  margin: 0;
+  color: var(--app-text);
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.gpu-calc-panel__desc {
+  margin: 3px 0 0;
+  color: var(--app-text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.gpu-calc-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+}
+
+.gpu-calc-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.gpu-calc-field--full {
+  grid-column: 1 / -1;
+}
+
+.gpu-calc-field--compact {
+  flex: 1 1 200px;
+}
+
+.gpu-calc-field__label {
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.gpu-calc-field__hint {
+  color: var(--app-text-muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.gpu-calc-field__hint.is-warning {
+  color: var(--app-warning);
+}
+
+.gpu-calc-field__hint.is-danger {
+  color: var(--app-danger);
+}
+
+.gpu-calc-resolution-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.gpu-calc-resolution-custom {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+
+.gpu-calc-resolution-custom .ant-input-number {
+  width: 100%;
+}
+
+.gpu-calc-resolution-sep {
+  color: var(--app-text-muted);
+  font-family: var(--app-font-mono);
+  font-size: 12px;
+}
+
+.gpu-calc-radio-group {
+  display: flex;
+  width: 100%;
+}
+
+.gpu-calc-radio-group .ant-radio-button-wrapper {
+  flex: 1 1 0;
+  text-align: center;
+  padding-inline: 10px;
+  border-color: var(--app-line);
+  color: var(--app-text-secondary);
+}
+
+.gpu-calc-radio-group .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+  border-color: var(--app-accent);
+  background: var(--app-accent);
+  color: var(--app-on-solid);
+}
+
+.gpu-calc-radio-group--wrap {
+  flex-wrap: wrap;
+}
+
+.gpu-calc-inline-metric {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-control);
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-size: 12px;
+}
+
+.gpu-calc-inline-metric strong {
+  color: var(--app-text);
+  font-size: 14px;
+}
+
+.gpu-calc-inline-metric__sub {
+  color: var(--app-text-muted);
+}
+
+.gpu-calc-inline-metric--compact {
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 2px;
+  min-width: 140px;
+}
+
+/* Sliders */
+.gpu-calc-sliders {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+}
+
+.gpu-calc-slider-row {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gpu-calc-slider-row__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.gpu-calc-slider-row__head strong {
+  color: var(--app-text);
+}
+
+.gpu-calc-slider-row .ant-slider {
+  margin: 8px 4px 6px;
+}
+
+.gpu-calc-panel__footer-row {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--app-line-soft);
+}
+
+.gpu-calc-panel__shm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 16px;
+  padding-top: 10px;
+  border-top: 1px solid var(--app-line-soft);
+}
+
+.gpu-calc-conflict-inline {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--app-warning-border);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-warning-soft);
+  color: var(--app-warning);
+  line-height: 1.5;
+}
+
+.gpu-calc-conflict-inline .anticon {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.gpu-calc-conflict-alert {
+  border-radius: var(--app-radius-s);
+}
+
+.gpu-calc-conflict-alert__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gpu-calc-conflict-alert__body p {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.gpu-calc-conflict-alert__suggestion {
+  color: var(--app-text);
+  font-weight: 500;
+}
+
+/* ==================== Summary Strip (Dark Anchor) ==================== */
+.gpu-calc-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--app-signal) 26%, var(--app-night));
+  border-radius: var(--app-radius-m);
+  background: color-mix(in srgb, var(--app-signal) 16%, var(--app-night));
+  box-shadow: var(--app-shadow-md);
+}
+
+.gpu-calc-summary-strip__item {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 20px;
+  background: linear-gradient(180deg, var(--app-night-soft) 0%, var(--app-night) 100%);
+  color: var(--app-on-solid);
+}
+
+.gpu-calc-summary-strip__eyebrow {
+  color: var(--app-signal-bright);
+  font-family: var(--app-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  line-height: 1.2;
+}
+
+.gpu-calc-summary-strip__label {
+  color: color-mix(in srgb, var(--app-on-solid) 78%, transparent);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.gpu-calc-summary-strip__value {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--app-on-solid);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.gpu-calc-summary-strip__unit {
+  color: var(--app-signal-bright);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.gpu-calc-summary-strip__sub {
+  margin-top: 4px;
+  color: color-mix(in srgb, var(--app-on-solid) 64%, transparent);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* ==================== Recommendation Cards ==================== */
+.gpu-calc-recommendations {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.gpu-calc-rec-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-m);
+  background: var(--app-surface-strong);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.gpu-calc-rec-card--balanced {
+  border-top: 3px solid var(--app-signal);
+}
+
+.gpu-calc-rec-card--powerEfficient {
+  border-top: 3px solid var(--app-info);
+}
+
+.gpu-calc-rec-card--highDensity {
+  border-top: 3px solid var(--app-accent);
+}
+
+.gpu-calc-rec-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.gpu-calc-rec-card__title {
+  margin: 0;
+  color: var(--app-text);
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.gpu-calc-rec-card__hw-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gpu-calc-rec-card__hw-name {
+  color: var(--app-text);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.gpu-calc-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: 999px;
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.gpu-calc-rec-card__metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface-muted);
+}
+
+.gpu-calc-rec-card__metric {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gpu-calc-rec-card__metric > span {
+  color: var(--app-text-muted);
+  font-size: 11px;
+}
+
+.gpu-calc-rec-card__metric > strong {
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.gpu-calc-rec-card__reason {
+  margin: 0;
+  flex: 1 1 auto;
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.gpu-calc-rec-card__footer {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid var(--app-line-soft);
+}
+
+/* ==================== Toolbar ==================== */
+.gpu-calc-toolbar__filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+}
+
+.gpu-calc-category-tabs .ant-radio-button-wrapper {
+  border-color: var(--app-line);
+  color: var(--app-text-secondary);
+}
+
+.gpu-calc-category-tabs .ant-radio-button-wrapper-checked:not(.ant-radio-button-wrapper-disabled) {
+  border-color: var(--app-accent);
+  background: var(--app-accent);
+  color: var(--app-on-solid);
+}
+
+.gpu-calc-search-input {
+  width: 240px;
+}
+
+.gpu-calc-sort-select {
+  min-width: 196px;
+}
+
+.gpu-calc-toggle-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-control);
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* ==================== Comparison Table ==================== */
+.gpu-calc-table-card {
+  min-width: 0;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-m);
+  background: var(--app-surface-strong);
+  box-shadow: var(--app-shadow-sm);
+  overflow: hidden;
+}
+
+.gpu-calc-table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.gpu-calc-table {
+  width: 100%;
+  min-width: 1120px;
+  border-collapse: collapse;
+  text-align: left;
+}
+
+.gpu-calc-table thead th {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--app-line-soft);
+  background: var(--app-surface-muted);
+  color: var(--app-text-muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.gpu-calc-row {
+  cursor: pointer;
+  transition: background-color var(--app-motion-fast) ease;
+}
+
+.gpu-calc-row > td {
+  padding: 14px;
+  border-bottom: 1px solid var(--app-line-soft);
+  vertical-align: middle;
+  color: var(--app-text);
+  font-size: 13px;
+}
+
+.gpu-calc-row:hover > td {
+  background: var(--app-bg-soft);
+}
+
+.gpu-calc-row.is-expanded > td {
+  background: color-mix(in srgb, var(--app-signal-soft) 55%, var(--app-surface-strong));
+}
+
+.gpu-calc-row.is-unsupported > td {
+  background: color-mix(in srgb, var(--app-surface-muted) 65%, var(--app-surface-strong));
+  color: var(--app-text-secondary);
+}
+
+.gpu-calc-hw-cell {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 220px;
+}
+
+.gpu-calc-expand-btn {
+  display: inline-grid;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  place-items: center;
+  border: 1px solid var(--app-line);
+  border-radius: 8px;
+  background: var(--app-surface-strong);
+  color: var(--app-text-secondary);
+  font-size: 11px;
+  transition:
+    border-color var(--app-motion-fast) ease,
+    color var(--app-motion-fast) ease,
+    background-color var(--app-motion-fast) ease;
+}
+
+.gpu-calc-expand-btn:hover {
+  border-color: var(--app-accent);
+  color: var(--app-text);
+}
+
+.gpu-calc-hw-cell__info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.gpu-calc-hw-cell__name {
+  color: var(--app-text);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.3;
+}
+
+.gpu-calc-hw-cell__meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--app-text-muted);
+  font-size: 11px;
+}
+
+.gpu-calc-cat-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--app-radius-xs);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.gpu-calc-cat-tag.is-datacenter {
+  background: var(--app-info-soft);
+  color: var(--app-info);
+}
+
+.gpu-calc-cat-tag.is-consumer {
+  background: var(--app-accent-soft);
+  color: var(--app-text-secondary);
+}
+
+.gpu-calc-cat-tag.is-edge {
+  background: var(--app-success-soft);
+  color: var(--app-success);
+}
+
+.gpu-calc-vram-cell,
+.gpu-calc-compute-cell,
+.gpu-calc-cards-cell,
+.gpu-calc-cpu-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gpu-calc-cell-sub {
+  color: var(--app-text-muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.gpu-calc-decode-spec {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 190px;
+}
+
+.gpu-calc-decode-spec__engine {
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.gpu-calc-codec-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.gpu-calc-codec-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: 999px;
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.gpu-calc-codec-pill.is-supported {
+  color: var(--app-success);
+  background: var(--app-success-soft);
+  border-color: var(--app-success-border);
+}
+
+.gpu-calc-codec-pill.is-missing {
+  color: var(--app-danger);
+  background: var(--app-danger-soft);
+  border-color: var(--app-danger-border);
+}
+
+.gpu-calc-codec-pill.is-selected {
+  box-shadow: 0 0 0 1.5px var(--app-accent);
+  font-weight: 700;
+}
+
+/* Three-Dimension Bars */
+.gpu-calc-dims {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 210px;
+}
+
+.gpu-calc-dim-row {
+  display: grid;
+  grid-template-columns: 36px minmax(64px, 1fr) 68px;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 6px;
+  border-radius: var(--app-radius-xs);
+}
+
+.gpu-calc-dim-row.is-bottleneck {
+  background: var(--app-warning-soft);
+  box-shadow: inset 2px 0 0 0 var(--app-warning);
+}
+
+.gpu-calc-dim-row__label {
+  color: var(--app-text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.gpu-calc-dim-row.is-bottleneck .gpu-calc-dim-row__label {
+  color: var(--app-warning);
+  font-weight: 700;
+}
+
+.gpu-calc-dim-row__bar {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--app-line-soft);
+  overflow: hidden;
+}
+
+.gpu-calc-dim-row__fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width var(--app-motion-base) ease;
+}
+
+.gpu-calc-dim-row__fill.is-ok {
+  background: var(--app-signal);
+}
+
+.gpu-calc-dim-row__fill.is-warn {
+  background: var(--app-warning);
+}
+
+.gpu-calc-dim-row__fill.is-danger {
+  background: var(--app-danger);
+}
+
+.gpu-calc-dim-row__val {
+  text-align: right;
+  color: var(--app-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gpu-calc-cards-cell__top {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.gpu-calc-cards-cell__num {
+  color: var(--app-text);
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.gpu-calc-cards-cell__cap {
+  color: var(--app-text-secondary);
+  font-size: 12px;
+}
+
+.gpu-calc-unsupported-text {
+  color: var(--app-danger);
+  font-weight: 600;
+}
+
+.gpu-calc-cpu-cell.is-warn strong {
+  color: var(--app-warning);
+}
+
+.gpu-calc-cpu-cell.is-danger strong {
+  color: var(--app-danger);
+}
+
+.gpu-calc-cpu-cell.is-neutral strong {
+  color: var(--app-text-secondary);
+  font-weight: 600;
+}
+
+/* ==================== Expanded Row Detail ==================== */
+.gpu-calc-detail-row > td {
+  padding: 0;
+  border-bottom: 1px solid var(--app-line);
+  background: var(--app-bg-soft);
+}
+
+.gpu-calc-detail {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.gpu-calc-detail__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.gpu-calc-detail__eyebrow {
+  display: block;
+  color: var(--app-info);
+  font-family: var(--app-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.gpu-calc-detail__title {
+  margin: 2px 0 0;
+  color: var(--app-text);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.gpu-calc-detail__sparse-note {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--app-info-border);
+  border-radius: var(--app-radius-xs);
+  background: var(--app-info-soft);
+  color: var(--app-info);
+  font-size: 12px;
+}
+
+.gpu-calc-detail__grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.gpu-calc-detail__card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface-strong);
+}
+
+.gpu-calc-detail__card.is-bottleneck {
+  border-color: var(--app-warning-border);
+  box-shadow: inset 0 2px 0 0 var(--app-warning);
+}
+
+.gpu-calc-detail__card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.gpu-calc-detail__step-tag {
+  padding: 2px 7px;
+  border-radius: var(--app-radius-xs);
+  background: var(--app-night);
+  color: var(--app-signal-bright);
+  font-family: var(--app-font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.gpu-calc-detail__card-title {
+  color: var(--app-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.gpu-calc-detail__formula {
+  padding: 6px 8px;
+  border-radius: var(--app-radius-xs);
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-family: var(--app-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.gpu-calc-detail__result {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--app-line-soft);
+  font-size: 12px;
+  color: var(--app-text-secondary);
+}
+
+.gpu-calc-detail__result strong {
+  color: var(--app-text);
+  font-family: var(--app-font-mono);
+  font-size: 13px;
+}
+
+.gpu-calc-detail__result strong.gpu-calc-detail__danger {
+  color: var(--app-danger);
+}
+
+.gpu-calc-detail__note {
+  margin: 0;
+  color: var(--app-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.gpu-calc-detail__note.is-danger {
+  color: var(--app-danger);
+  font-weight: 500;
+}
+
+/* ==================== Global Formula & Methodology ==================== */
+.gpu-calc-formula-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.gpu-calc-formula-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-s);
+  background: var(--app-surface-strong);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.gpu-calc-formula-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.gpu-calc-formula-card__title {
+  margin: 0;
+  color: var(--app-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.gpu-calc-formula-card__result {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--app-signal-soft);
+  color: var(--app-success);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.gpu-calc-formula-card__expr,
+.gpu-calc-formula-card__sub {
+  padding: 6px 8px;
+  border-radius: var(--app-radius-xs);
+  background: var(--app-surface-muted);
+  color: var(--app-text-secondary);
+  font-family: var(--app-font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.gpu-calc-formula-card__note {
+  margin: 0;
+  color: var(--app-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.gpu-calc-methodology-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.gpu-calc-method-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px 20px;
+  border: 1px solid var(--app-line-soft);
+  border-radius: var(--app-radius-m);
+  background: var(--app-surface);
+  box-shadow: var(--app-shadow-sm);
+}
+
+.gpu-calc-method-card__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--app-info);
+  font-size: 15px;
+}
+
+.gpu-calc-method-card__head h3 {
+  margin: 0;
+  color: var(--app-text);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.gpu-calc-method-card p {
+  margin: 0;
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.gpu-calc-sources-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--app-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* ==================== Responsive Breakpoints ==================== */
+/* 1240px & 1024px Tablet / Narrow Desktop */
+@media (max-width: 1240px) {
+  .gpu-calc-presets {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .gpu-calc-detail__grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gpu-calc-formula-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1024px) {
+  .gpu-calc-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gpu-calc-summary-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gpu-calc-recommendations {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gpu-calc-config-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* 768px Tablet Portrait */
+@media (max-width: 768px) {
+  .gpu-calc-page {
+    gap: 18px;
+  }
+
+  .gpu-calc-presets {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gpu-calc-recommendations,
+  .gpu-calc-methodology-grid,
+  .gpu-calc-detail__grid,
+  .gpu-calc-formula-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gpu-calc-resolution-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gpu-calc-search-input,
+  .gpu-calc-sort-select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .gpu-calc-toolbar__filters {
+    width: 100%;
+  }
+
+  .gpu-calc-category-tabs {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .gpu-calc-panel__footer-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .gpu-calc-inline-metric--compact {
+    align-items: flex-start;
+  }
+}
+
+/* 390px Mobile */
+@media (max-width: 576px) {
+  .gpu-calc-presets,
+  .gpu-calc-summary-strip,
+  .gpu-calc-form-grid,
+  .gpu-calc-sliders,
+  .gpu-calc-panel__shm-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .gpu-calc-panel,
+  .gpu-calc-rec-card,
+  .gpu-calc-method-card {
+    padding: 14px;
+    border-radius: var(--app-radius-s);
+  }
+
+  .gpu-calc-summary-strip__item {
+    padding: 14px 16px;
+  }
+
+  .gpu-calc-summary-strip__value {
+    font-size: 22px;
+  }
+
+  .gpu-calc-rec-card__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gpu-calc-radio-group .ant-radio-button-wrapper {
+    flex: 1 1 auto;
+    font-size: 12px;
+    padding-inline: 8px;
+  }
+
+  .gpu-calc-table-card {
+    border-radius: var(--app-radius-s);
+  }
+
+  .gpu-calc-detail {
+    padding: 14px;
+  }
+}

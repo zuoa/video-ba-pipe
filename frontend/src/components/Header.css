@@ -303,6 +303,13 @@
   background: rgba(98, 212, 187, 0.12);
 }
 
+.site-tools__button.active {
+  border-color: var(--app-signal-bright);
+  color: var(--app-signal-bright);
+  background: rgba(98, 212, 187, 0.16);
+  box-shadow: 0 0 10px rgba(98, 212, 187, 0.22);
+}
+
 .site-user {
   display: inline-flex;
   height: 38px;

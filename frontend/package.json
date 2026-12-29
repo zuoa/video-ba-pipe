@@ -8,6 +8,7 @@
     "test:reid-alerts": "node scripts/test-reid-alert-styles.cjs",
     "test:reid-imports": "node scripts/test-reid-import-jobs.cjs",
     "test:roi-roundtrip": "node scripts/test-roi-editor-roundtrip.cjs",
+    "test:gpu-calculator": "node scripts/test-gpu-calculator.cjs && node scripts/test-gpu-calculator-qa.cjs && node scripts/test-gpu-calculator-crosscheck.cjs",
     "postinstall": "max setup",
     "start": "npm run dev",
     "dev": "max dev"
