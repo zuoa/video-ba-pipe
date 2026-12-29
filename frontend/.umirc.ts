@@ -140,6 +140,16 @@ export default defineConfig({
       icon: 'ReadOutlined',
     },
     {
+      path: '/admin/gpu-calculator',
+      redirect: '/gpu-calculator',
+    },
+    {
+      name: '算力计算器',
+      path: '/gpu-calculator',
+      component: './gpu-calculator',
+      icon: 'CalculatorOutlined',
+    },
+    {
       name: '用户管理',
       path: '/users',
       component: './users',

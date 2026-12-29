@@ -1,14 +1,18 @@
 import os
 import base64
+import re
 from datetime import datetime
 from pathlib import Path
+import urllib.error
+import urllib.request
+from urllib.parse import urlsplit
 from werkzeug.utils import secure_filename
 import subprocess
 import json
 import threading
 import time
 
-from flask import Flask, jsonify, request, render_template, send_file, abort, Response
+from flask import Flask, jsonify, request, render_template, redirect, send_file, abort, Response
 from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
 
@@ -2626,9 +2630,237 @@ def admin_video_sources():
 def admin_alerts():
     return render_template('alerts.html')
 
+def _normalize_frontend_base_url(raw_url):
+    candidate = str(raw_url or '').strip().rstrip('/')
+    if not candidate or any(ord(ch) <= 32 for ch in candidate):
+        return ''
+    try:
+        parsed = urlsplit(candidate)
+        port = parsed.port
+    except ValueError:
+        return ''
+    if (
+        parsed.scheme not in ('http', 'https')
+        or not parsed.hostname
+        or (port is not None and not (1 <= port <= 65535))
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        return ''
+    return candidate
+
+
+def _resolve_frontend_port():
+    for env_name in ('FRONTEND_PORT', 'HTTP_PORT'):
+        raw = str(os.getenv(env_name) or '').strip()
+        if not raw or not (raw.isascii() and raw.isdigit()):
+            continue
+        port = int(raw)
+        if 1 <= port <= 65535:
+            return port
+    return 8080
+
+
+_LOCAL_LOOPBACK_ADDRS = ('127.0.0.1', '::1', '::ffff:127.0.0.1')
+_FRONTEND_ASSET_FILENAME_RE = re.compile(r'^[A-Za-z0-9._-]+$')
+_FRONTEND_PROXY_TIMEOUT_SECONDS = 5.0
+_FRONTEND_PROXY_SAFE_RESPONSE_HEADERS = ('Content-Type', 'Cache-Control')
+_FRONTEND_PROXY_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+
+
+def _sanitize_request_query_string():
+    raw_query = request.query_string.decode('utf-8', errors='ignore')
+    if '\r' in raw_query or '\n' in raw_query:
+        return ''
+    return raw_query
+
+
+def _resolve_frontend_gpu_calculator_url():
+    raw_query = _sanitize_request_query_string()
+    query_suffix = f'?{raw_query}' if raw_query else ''
+
+    for env_name in ('FRONTEND_PUBLIC_URL', 'FRONTEND_BASE_URL'):
+        base_url = _normalize_frontend_base_url(os.getenv(env_name))
+        if base_url:
+            return f'{base_url}/gpu-calculator{query_suffix}'
+
+    try:
+        media_config = get_public_media_config()
+        public_base_url = _normalize_frontend_base_url(
+            getattr(media_config, 'public_base_url', '')
+        )
+    except Exception as exc:
+        app.logger.warning(f'读取公共访问地址配置失败，回退默认前端重定向策略: {exc}')
+        public_base_url = ''
+
+    if public_base_url:
+        return f'{public_base_url}/gpu-calculator{query_suffix}'
+
+    remote_addr = str(request.remote_addr or '').strip().lower()
+    if remote_addr in _LOCAL_LOOPBACK_ADDRS:
+        frontend_port = _resolve_frontend_port()
+        netloc = 'localhost' if frontend_port == 80 else f'localhost:{frontend_port}'
+        return f'http://{netloc}/gpu-calculator{query_suffix}'
+
+    return f'/gpu-calculator{query_suffix}'
+
+
+def _resolve_internal_frontend_base_url():
+    for env_name in ('FRONTEND_INTERNAL_URL', 'FRONTEND_PUBLIC_URL', 'FRONTEND_BASE_URL'):
+        base_url = _normalize_frontend_base_url(os.getenv(env_name))
+        if base_url:
+            return base_url
+
+    try:
+        media_config = get_public_media_config()
+        public_base_url = _normalize_frontend_base_url(
+            getattr(media_config, 'public_base_url', '')
+        )
+    except Exception as exc:
+        app.logger.warning(f'读取公共访问地址配置失败，回退本机前端转发地址: {exc}')
+        public_base_url = ''
+
+    if public_base_url:
+        return public_base_url
+
+    return f'http://127.0.0.1:{_resolve_frontend_port()}'
+
+
+def _is_safe_frontend_asset_filename(filename):
+    if not filename or filename.startswith('.') or '..' in filename:
+        return False
+    if '/' in filename or '\\' in filename:
+        return False
+    return bool(_FRONTEND_ASSET_FILENAME_RE.fullmatch(filename))
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _fetch_internal_frontend_resource(
+    target_url,
+    method='GET',
+    timeout=_FRONTEND_PROXY_TIMEOUT_SECONDS,
+):
+    req = urllib.request.Request(
+        target_url,
+        headers={'Accept-Encoding': 'identity'},
+        method=method,
+    )
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _NoRedirectHandler(),
+    )
+    try:
+        with opener.open(req, timeout=timeout) as upstream_resp:
+            body = b'' if method == 'HEAD' else upstream_resp.read()
+            headers = dict(upstream_resp.headers.items())
+            return upstream_resp.status, body, headers
+    except urllib.error.HTTPError as exc:
+        try:
+            body = b'' if method == 'HEAD' else exc.read()
+            headers = dict(exc.headers.items()) if exc.headers else {}
+            return exc.code, body, headers
+        finally:
+            exc.close()
+
+
+def _proxy_internal_frontend_request(target_path, expect_static_asset=False):
+    base_url = _resolve_internal_frontend_base_url()
+    raw_query = _sanitize_request_query_string()
+    query_suffix = f'?{raw_query}' if raw_query else ''
+    target_url = f'{base_url}{target_path}{query_suffix}'
+    method = 'HEAD' if request.method == 'HEAD' else 'GET'
+
+    try:
+        status_code, body, upstream_headers = _fetch_internal_frontend_resource(
+            target_url,
+            method=method,
+        )
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        app.logger.warning(f'转发前端资源失败 ({target_path}): {exc}')
+        return Response(
+            b'' if method == 'HEAD' else 'Frontend service unavailable',
+            status=502,
+            mimetype='text/plain',
+        )
+
+    if status_code in _FRONTEND_PROXY_REDIRECT_STATUSES:
+        app.logger.warning(f'前端上游返回非预期重定向 ({target_path}): status={status_code}')
+        return Response(
+            b'' if method == 'HEAD' else 'Frontend upstream returned unexpected redirect',
+            status=502,
+            mimetype='text/plain',
+        )
+
+    headers_lower = {str(k).lower(): str(v) for k, v in (upstream_headers or {}).items()}
+    raw_content_type = headers_lower.get('content-type', '')
+    media_type = raw_content_type.split(';', 1)[0].strip().lower()
+
+    if (
+        expect_static_asset
+        and status_code < 400
+        and media_type in ('text/html', 'application/xhtml+xml')
+    ):
+        return Response(
+            b'' if method == 'HEAD' else 'Not Found',
+            status=404,
+            mimetype='text/plain',
+        )
+
+    safe_headers = {}
+    for header_name in _FRONTEND_PROXY_SAFE_RESPONSE_HEADERS:
+        header_value = headers_lower.get(header_name.lower())
+        if header_value and '\r' not in header_value and '\n' not in header_value:
+            safe_headers[header_name] = header_value
+
+    return Response(
+        b'' if method == 'HEAD' else body,
+        status=status_code,
+        headers=safe_headers,
+    )
+
+
 @app.route('/admin/gpu-calculator')
 def admin_gpu_calculator():
-    return render_template('gpu_benchmark.html')
+    return redirect(_resolve_frontend_gpu_calculator_url(), code=302)
+
+
+@app.route('/gpu-calculator', methods=['GET', 'HEAD'])
+def frontend_gpu_calculator():
+    return _proxy_internal_frontend_request('/gpu-calculator', expect_static_asset=False)
+
+
+@app.route('/umi.js', methods=['GET', 'HEAD'])
+@app.route('/umi.css', methods=['GET', 'HEAD'])
+@app.route('/preload_helper.js', methods=['GET', 'HEAD'])
+@app.route('/favicon.ico', methods=['GET', 'HEAD'])
+def frontend_static_root_asset():
+    target_path = request.path
+    return _proxy_internal_frontend_request(
+        target_path,
+        expect_static_asset=target_path.endswith(('.js', '.css')),
+    )
+
+
+@app.route('/<string:chunk_name>.async.js', methods=['GET', 'HEAD'])
+def frontend_async_js_asset(chunk_name):
+    filename = f'{chunk_name}.async.js'
+    if not _is_safe_frontend_asset_filename(filename):
+        abort(404)
+    return _proxy_internal_frontend_request(f'/{filename}', expect_static_asset=True)
+
+
+@app.route('/<string:chunk_name>.chunk.css', methods=['GET', 'HEAD'])
+def frontend_chunk_css_asset(chunk_name):
+    filename = f'{chunk_name}.chunk.css'
+    if not _is_safe_frontend_asset_filename(filename):
+        abort(404)
+    return _proxy_internal_frontend_request(f'/{filename}', expect_static_asset=True)
 
 @app.route('/admin/roi-config')
 def admin_roi_config():

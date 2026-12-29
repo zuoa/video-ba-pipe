@@ -323,16 +323,15 @@ const Header: React.FC = () => {
 
         <div className="site-tools">
           <LanguageSwitch className="site-language-switch" />
-          <a
-            href="/gpu-calculator"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="site-tools__button"
+          <Link
+            to="/gpu-calculator"
+            className={`site-tools__button ${isActive('/gpu-calculator') ? 'active' : ''}`}
+            aria-current={isActive('/gpu-calculator') ? 'page' : undefined}
             title={t('nav.gpuCalculator')}
             aria-label={t('nav.gpuCalculator')}
           >
             <CalculatorOutlined />
-          </a>
+          </Link>
 
           <a
             href="/alert-wall"
